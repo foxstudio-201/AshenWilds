@@ -1,0 +1,1062 @@
+#include "world/VoxelWorld.h"
+#include "world/Overworld263.h"
+#include "world/Ecology.h"
+#include "world/ForestLayouts.h"
+#include "world/PlayerMotion.h"
+#include "render/FootEffects.h"
+#include "render/WeatherEffects.h"
+#include <cmath>
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+using namespace wilds;
+static void require(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
+static Cell caveTrials(VoxelWorld& w){
+    std::vector<Cell> portals;
+    for(int z=3;z<Side-3;++z)for(int x=3;x<Side-3;++x){
+        int h=w.At(x,z).height;
+        if(h>RiverCellY+2&&w.Get(x,h,z)==Block::Air&&w.CaveAir(x,h-3,z))
+            portals.push_back({x,h,z});
+    }
+    require(!portals.empty(),"natural opening to daylight");
+    Cell mouth=portals[portals.size()/2];std::vector<Cell> queue;std::set<VoxelWorld::KeyType> seen;
+    auto visit=[&](int x,int z,VoxelWorld::CaveSpan span){
+        if(seen.insert(VoxelWorld::Key(x,span.bottom,z)).second)queue.push_back({x,span.bottom,z});
+    };
+    for(auto span:w.CavesAt(mouth.x,mouth.z))if(span.top>=mouth.y&&span.bottom<=mouth.y)visit(mouth.x,mouth.z,span);
+    int lowest=mouth.y,height=0;Cell hall=mouth;
+    for(size_t i=0;i<queue.size();++i){auto p=queue[i];int top=p.y;
+        for(auto span:w.CavesAt(p.x,p.z))if(span.bottom==p.y)top=span.top;
+        top=std::min(top,int(w.At(p.x,p.z).height));lowest=std::min(lowest,p.y);
+        if(top-p.y>height&&p.x>4&&p.x<Side-4&&p.z>4&&p.z<Side-4){height=top-p.y;hall=p;}
+        for(auto d:{Cell{1,0,0},Cell{-1,0,0},Cell{0,0,1},Cell{0,0,-1}}){
+            int x=p.x+d.x,z=p.z+d.z;if(x<0||z<0||x>=Side||z>=Side)continue;
+            for(auto span:w.CavesAt(x,z))if(std::min({int(span.top),top,int(w.At(x,z).height)})-std::max<int>(span.bottom,p.y)>=1)visit(x,z,span);
+        }
+    }
+    require(lowest<-60&&height>=10,"two-block air path links surface, chambers and deep galleries");
+    require(IsSolid(w.Get(hall.x,hall.y-1,hall.z)),"chamber floor");
+    std::cout<<"PASS: cave mouth "<<mouth.x<<" "<<mouth.y<<" "<<mouth.z<<", chamber "<<hall.x<<" "<<hall.y<<" "<<hall.z
+             <<", height "<<height<<", connected floor "<<lowest<<"."<<std::endl;
+    return hall;
+}
+static void playerTrials(VoxelWorld& world){
+    for(int x=60;x<91;++x)for(int z=60;z<64;++z)world.Set({x,200,z},Block::Stone);
+    PlayerMotion motion;auto& p=world.player;
+    auto spawn=[&](float x,float y,float z){p=Traveler{};p.x=x;p.y=y;p.z=z;p.yaw=1.5707963f;motion={};};
+    auto move=[&](MoveInput in,int ticks){for(int i=0;i<ticks;++i)motion.Update(world,in,1.f/60);};
+    auto distance=[&](MoveInput in){spawn(61.5f,201,61.5f);move({},4);move(in,120);return p.x-61.5f;};
+    MoveInput walk{1},run{1,0,false,false,true},sneak{1,0,false,true};
+    const float slow=distance(sneak),normal=distance(walk),fast=distance(run);
+    require(slow>2.3f&&slow<2.7f&&normal>8&&normal<8.8f&&fast>10.5f&&fast<11.3f,"crouch/walk/sprint speed");
+    spawn(88.5f,201,61.5f);move({},4);move(sneak,240);
+    require(p.y>=200.99f&&p.x<91.301f&&p.x>90.9f&&p.stance==Stance::Crouching,"sneak holds ledge");
+    spawn(61.5f,201,61.5f);move({},5);int arcs=0;float apex=p.y;bool above=false;
+    for(int i=0;i<180;++i){move({0,0,true},1);if(!above&&p.y>201.1f){above=true;++arcs;}if(p.y<201.06f)above=false;apex=std::max(apex,p.y);}
+    require(arcs>=4&&apex>202.2f&&apex<202.35f,"repeated held jump and apex");
+    for(int x=61;x<=82;++x)for(int z=68;z<=70;++z){
+        world.Set({x,190,z},Block::Stone);
+        for(int y=191;y<=195;++y)world.AddWater({x,y,z},Full);
+    }
+    require(std::abs(world.WaterHeight(77,195,69)-8.f/9)<.001f&&world.WaterHeight(77,194,69)==1,"liquid freeboard and covered cells");
+    spawn(65,193.2f,69.5f);move({},90);
+    require(p.y<192.4f&&p.air<14&&motion.Swimming()==WaterMotion::Tread,"idle treads and sinks");move({0,0,true},100);
+    require(p.y>195.1f&&p.air>14,"swim to surface and recover air");
+    spawn(65,193.2f,69.5f);move(walk,60);float paddle=p.x;require(motion.Swimming()==WaterMotion::Slow,"slow swimming");
+    spawn(65,193.2f,69.5f);move(run,60);require(p.x>paddle+1.8f && p.stance==Stance::Swimming&&motion.Swimming()==WaterMotion::Fast,"fast swim");
+    spawn(65,194,69.5f);p.pitch=-.65f;move(run,25);require(motion.Swimming()==WaterMotion::Dive,"pitched dive");
+    move(run,35);require(p.y<192.8f,"swim steers down");
+    spawn(65,194,69.5f);move({0,0,false,true},40);require(motion.Swimming()==WaterMotion::Dive,"descend key dive");
+    for(int x=83;x<89;++x)for(int z=68;z<=70;++z)for(int y=190;y<=196;++y)world.Set({x,y,z},Block::Stone);
+    spawn(81.8f,194.4f,69.5f);move({1,0,true},145);
+    if(p.x<=83.4f||p.y<196.99f)std::cerr<<"Bank exit ended at "<<p.x<<", "<<p.y<<", "<<p.z<<"\n";
+    require(p.x>83.4f&&p.y>=196.99f,"swim out over a full-height bank");
+    spawn(80.5f,193.3f,69.5f);move(run,22);
+    for(int i=0;i<180&&p.x<84.1f;++i)move({1,0,true,false,true},1);
+    if(p.x<=83.4f||p.y<196.99f)std::cerr<<"Fast bank exit ended at "<<p.x<<", "<<p.y<<"\n";
+    require(p.x>83.4f && p.y>=196.99f,"exit a sprint swim onto bank");
+    for(int z=68;z<=70;++z)for(int y=197;y<=199;++y)world.Set({83,y,z},Block::Stone);
+    spawn(81.8f,194.4f,69.5f);move({1,0,true},145);require(p.x<82.72f,"tall bank blocks swimmer");
+    for(int x=62;x<=74;++x)for(int z=74;z<=76;++z){
+        world.Set({x,190,z},Block::Stone);
+        for(int y=191;y<=195;++y)world.AddLava({x,y,z},Full);
+    }
+    spawn(65,193.2f,75.5f);move(walk,60);
+    require(p.x>65.5f&&p.x<65+(paddle-65)*.65f&&motion.Swimming()==WaterMotion::Slow,"lava paddling slower than water");
+    spawn(65,193.2f,75.5f);move(run,60);
+    require(p.x>66.45f&&p.x<67.4f&&motion.Swimming()==WaterMotion::Fast,"fast lava swimming remains viscous");
+    spawn(65,193.2f,75.5f);move({0,0,false,true},45);
+    require(p.y<192.5f&&motion.Swimming()==WaterMotion::Dive&&p.health<100,"lava dive and heat damage");
+    move({0,0,true},60);require(p.y>193.1f,"ascend through lava");
+    for(int x=75;x<=82;++x)for(int z=74;z<=76;++z)for(int y=190;y<=195;++y)
+        world.Set({x,y,z},Block::Stone);
+    spawn(74.4f,194.8f,75.5f);move({1,0,true},105);
+    require(p.x>75.3f&&p.y>=195.99f,"leave lava over a bank");
+    spawn(61.5f,201,61.5f);world.recipe.mode=Mode::Creative;
+    motion.Update(world,{0,0,true,false,false,true},.02f);move({},5);motion.Update(world,{0,0,true,false,false,true},.02f);
+    require(p.flying,"creative double jump toggles flight");move({0,0,true},40);require(p.y>204,"creative ascend");
+    world.recipe.mode=Mode::Survival;p=Traveler{};
+    std::cout<<"PASS: walking, sprinting, sneak edge, held jumping, sinking, breath, sprint swimming, bank exit, tall wall and creative flight.\n";
+}
+static void bagTrials(){
+    Traveler p;p.belt[1]={Block::Wood,48};p.pack[0]={Block::Wood,25};p.pack[1]={Block::Soil,9};
+    require(p.Transfer(9,1)&&p.Slot(1).amount==64&&p.Slot(9).amount==9,"stack cap and remainder");
+    require(p.Transfer(10,1)&&p.Slot(1).type==Block::Soil&&p.Slot(10).amount==64,"swap bag to belt");
+    require(p.Transfer(1,20)&&!p.Slot(1).amount&&p.Slot(20).amount==9&&p.Count()==82,"empty transfer conserved");
+    Traveler split;Stack cursor;
+    split.Slot(0)={Block::Stone,9};
+    require(split.TakeSlot(0,cursor,true)&&cursor.amount==5&&split.Slot(0).amount==4,"round half up onto cursor");
+    require(split.PlaceSlot(1,cursor,1)&&split.PlaceSlot(2,cursor,1)&&cursor.amount==3,"right click takes one per destination");
+    split.Slot(1).amount=63;
+    require(split.PlaceSlot(1,cursor,3)&&split.Slot(1).amount==64&&cursor.amount==2,"deposit retains overflow");
+    require(!split.PlaceSlot(CraftStart+2,cursor,1)&&!split.PlaceSlot(TotalSlots,cursor,1),"locked and mismatched slots reject cursor");
+    split.Slot(3)={Block::Wood,8};
+    require(!split.PlaceSlot(3,cursor,1)&&split.PlaceSlot(3,cursor,2,true)&&cursor.type==Block::Wood&&cursor.amount==8,"single deposits preserve other items and full clicks swap");
+    require(!p.Transfer(20,20)&&!p.Transfer(-1,0)&&p.StorageFor(Block::Wood)==9,"invalid moves and pickup");
+}
+static int chunkSlot(const VoxelWorld& w,int x,int z){
+    for(int i=0;i<Grid*Grid;++i){auto o=w.ChunkOrigin(i);if(x>=o.x&&x<o.x+Chunk&&z>=o.z&&z<o.z+Chunk)return i;}
+    return -1;
+}
+static void lightingInvalidationTrials(){
+    VoxelWorld w({"Lighting",Mode::Survival,319,1,1,TerrainPreset::Legacy});w.GenerateRows(Side);
+    Cell source{76,220,76};int east=chunkSlot(w,80,79),south=chunkSlot(w,79,80);
+    require(east>=0&&south>=0,"resident adjacent chunks");
+    w.Set({source.x,source.y-1,source.z},Block::Stone);
+    for(Block change:{TorchTop,Block::Air}){
+        w.dirty.clear();w.waterDirty.clear();w.lightingDirty.clear();
+        require(w.Set(source,change),"change torch source");
+        require(w.lightingDirty.contains(east)&&w.lightingDirty.contains(south),"torch light invalidates neighbor chunk meshes");
+        for(int slot:w.lightingDirty)require(w.dirty.contains(slot),"lighting dirty chunks rebuild their land meshes");
+    }
+    for(Block kind:{TorchTop,TorchNorth,TorchSouth,TorchEast,TorchWest}){
+        Cell p{50+4*(int(kind)-int(TorchTop)),230,70};
+        Cell d=AttachmentFor(kind)->towardSupport;
+        w.Set({p.x+d.x,p.y+d.y,p.z+d.z},Block::Stone);
+        auto drops=w.drops.size();
+        require(w.Set(p,kind),"dry torch placement");
+        require(w.AddWater({p.x,p.y+1,p.z},Full)==Full,"pour water above torch");
+        w.Flow();
+        require(w.Get(p.x,p.y,p.z)==Block::Air&&!w.Torches().contains(VoxelWorld::Key(p.x,p.y,p.z)),"flow removes emitter");
+        require(w.drops.size()==drops+1&&w.drops.back().kind==TorchItem,"flow drops canonical model exactly once");
+        require(!w.Set(p,kind),"cannot relight a flooded cell");
+    }
+    w.StreamAround(-4,32);
+    w.Set({-4,219,32},Block::Stone);
+    w.lightingDirty.clear();
+    require(w.Set({-4,220,32},TorchTop),"place streamed torch");
+    require(w.lightingDirty.contains(chunkSlot(w,1,32)),"relight across coordinate zero");
+    auto previous=w.LightRevision();
+    w.Set({-1601,219,32},Block::Stone);
+    require(w.Set({-1601,220,32},TorchTop),"place distant torch");
+    require(w.LightVersion({-100,2})>previous&&w.LightVersion({-97,2})==0,"invalidate nearby cached scenery only");
+    std::cout<<"PASS: torch add/remove marks neighboring light chunks.\n";
+}
+static void attachmentTrials(const std::filesystem::path& folder){
+    VoxelWorld w({"Mounts",Mode::Survival,413,1,1,TerrainPreset::Legacy});w.GenerateRows(Side);
+    const Cell support{47,218,47};
+    require(w.Set(support,Block::Stone),"make a support at a chunk corner");
+    for(const auto& mount:Attachments){
+        auto d=mount.towardSupport;
+        require(MountItem(mount.item,d)==mount.placed,"orient from support face");
+        require(w.Set({support.x-d.x,support.y-d.y,support.z-d.z},mount.placed),"place attachment");
+    }
+    require(MountItem(TorchItem,{0,1,0})==Block::Air,"underside rejects torch");
+    require(!w.Set({57,220,57},TorchTop),"floating placement rejected");
+    require(w.Set({49,218,47},Block::Stone)&&w.Set({49,219,47},TorchTop),"independent attachment");
+    require(w.Set(support,Block::Wood)&&w.drops.empty(),"solid replacement preserves mounts");
+    const auto file=folder/"mounts.realm";
+    require(w.Save(file)&&w.Restore(file),"restore attached items");
+    const auto legacy=folder/"legacy-mounts.realm";
+    {
+        std::ifstream input(file);
+        std::ofstream output(legacy);
+        std::string line;
+        auto key=std::to_string(VoxelWorld::Key(support.x,support.y,support.z));
+        while(std::getline(input,line))output<<(line==key+" "+std::to_string(int(Block::Wood))?key+" 0":line)<<'\n';
+    }
+    VoxelWorld repaired({});
+    require(repaired.Restore(legacy)&&repaired.Torches().size()==1&&repaired.drops.size()==Attachments.size(),"repair legacy floating mounts");
+    require(w.Set(support,Block::Air)&&w.drops.size()==Attachments.size(),"one item per detached mount");
+    for(const auto& mount:Attachments){
+        auto d=mount.towardSupport;Cell cell{support.x-d.x,support.y-d.y,support.z-d.z};
+        require(w.Get(cell.x,cell.y,cell.z)==Block::Air,"detached mount removed");
+        require(std::count_if(w.drops.begin(),w.drops.end(),[&](const auto& drop){
+            return drop.kind==mount.item&&int(drop.x)==cell.x&&int(drop.y)==cell.y&&int(drop.z)==cell.z;
+        })==1,"canonical item drops at its attachment");
+    }
+    require(!w.Set(support,Block::Air)&&w.Torches().size()==1,"repeat break and unrelated mount");
+    require(w.AddWater({48,218,47},Full)==Full&&w.drops.size()==Attachments.size(),"water after detachment does not drop again");
+    require(w.Save(file)&&w.Restore(file)&&w.drops.size()==Attachments.size(),"restore drops once");
+    std::cout<<"PASS: mounted items detach once from their own support across chunk borders.\n";
+}
+static void equipmentTrials(VoxelWorld& garden,const std::filesystem::path& dir){
+    std::set<Block> species;
+    for(int x=0;x<Side;++x)for(int z=0;z<Side;++z){
+        auto b=garden.Get(x,garden.At(x,z).height+1,z);if(IsPlant(b))species.insert(b);
+    }
+    require(species.size()>=6,"legacy meadow, woodland and highland support several wild species");
+    for(int x=0;x<Side;++x)for(int z=0;z<Side;++z){
+        int y=garden.At(x,z).height+1;auto plant=garden.Get(x,y,z);
+        if(IsPlant(plant))require(PlantSubstrate(plant,garden.Get(x,y-1,z),garden.Water(x,y,z)>0),"wild plant substrate");
+        if(plant==Block::Wood)require(garden.Get(x,y-1,z)==Block::Grass||garden.Get(x,y-1,z)==Block::Soil,"wild tree substrate");
+    }
+    Traveler p;
+    for(auto& recipe:CraftRecipes()){
+        p={};
+        for(int i=0;i<4;++i)if(recipe.ingredients[i]!=Block::Air)p.belt[i]={recipe.ingredients[i],2};
+        if(recipe.ingredients[2]!=Block::Air){
+            require(!p.Transfer(2,CraftStart+2),"expanded ingredient slot locked");
+            p.belt[8]={GearItem(Gear::FieldPack),1};
+            require(!p.Transfer(8,TotalSlots)&&p.Transfer(8,CraftStart-1),"field pack fits back only");
+        }
+        for(int i=0;i<4;++i)if(p.belt[i].amount)require(p.Transfer(i,CraftStart+i),"ingredient transfer");
+        int selected=int(&recipe-CraftRecipes().data());
+        require(p.BeginCraft(selected)&&!p.BeginCraft()&&p.craftRemaining==recipe.seconds,"single timed recipe");
+        require(!p.Transfer(CraftOutput,0),"unfinished output cannot be taken");
+        for(int i=0;i<4;++i)if(recipe.ingredients[i]!=Block::Air)require(p.Slot(CraftStart+i).amount==1,"one ingredient consumed per occupied cell");
+        if(p.ExpandedBench())require(!p.Transfer(CraftStart-1,8),"cannot lock occupied extra slots");
+        p.craftRemaining=0;
+        require(p.Transfer(CraftOutput,1)&&p.Slot(1).type==recipe.result&&p.Slot(1).amount==recipe.amount,"take correct completed output");
+    }
+    p.fittings[WornCount-1]={GearItem(Gear::FieldPack),1};
+    p.craftRemaining=1.25f;p.Slot(CraftOutput)={GearItem(Gear::Ring),1};
+    std::swap(garden.player,p);
+    auto file=dir/"field-pack.realm";require(garden.Save(file),"save equipped field pack");
+    std::swap(garden.player,p);
+    VoxelWorld restored({});require(restored.Restore(file),"restore equipped field pack");
+    require(restored.player.ExpandedBench()&&restored.player.craftRemaining==1.25f&&restored.player.Slot(CraftOutput).type==GearItem(Gear::Ring),"persist crafting and equipment");
+    require(!restored.Set({81,200,100},GearItem(Gear::Ring)),"jewelry cannot be placed as terrain");
+    std::cout<<"PASS: "<<species.size()<<" wild plant species, all recipes, gear compatibility, expansion and saved craft.\n";
+}
+static void miningTrials(const std::filesystem::path& directory){
+    VoxelWorld w({"Mining",Mode::Survival,913,1,1,TerrainPreset::Superflat});
+    w.GenerateRows(Side);
+    Cell source{43,40,43},empty{44,40,43},floor{44,39,43};
+    auto& hand=w.player.belt[0];
+    w.player.selected=0;hand={WoodBucket,1};
+    require(w.AddWater(source,9)==9&&w.UseWoodBucket(source,empty)&&hand.type==WaterBucket(9)&&!w.Water(43,40,43),"scoop partial flowing cell");
+    require(w.Set(floor,Block::Stone)&&w.UseWoodBucket(floor,empty)&&hand.type==WoodBucket&&w.Water(44,40,43)==9,"pour exact bucket volume");
+    require(w.AddLava(source,Full)==Full&&!w.UseWoodBucket(source,empty)&&hand.type==WoodBucket,"wood rejects lava");
+    for(int i=0;i<TotalSlots;++i)w.player.Slot(i)={Block::Soil,64};
+    hand={WoodBucket,2};
+    require(!w.UseWoodBucket(empty,source)&&w.Water(44,40,43)==9&&hand.amount==2,"full inventory does not consume fluid or stacked buckets");
+    w.player.belt[1]={};
+    require(w.UseWoodBucket(empty,source)&&hand.amount==1&&w.player.belt[1].type==WaterBucket(9),"stacked empty buckets produce exactly one filled item");
+    std::array<int,MineralCount> counts{};int boundary=0;
+    require(MiningSeconds(Block::Wood,IronAxe)<MiningSeconds(Block::Wood,StoneAxe)&&MiningSeconds(Block::Wood,StoneAxe)<MiningSeconds(Block::Wood,WoodAxe)&&MiningSeconds(Block::Wood,WoodAxe)<MiningSeconds(Block::Wood,IronPickaxe),"axe tiers only accelerate timber");
+    require(MiningSeconds(Block::Sand,IronShovel)<MiningSeconds(Block::Sand,StoneShovel)&&MiningSeconds(Block::Sand,WoodShovel)<MiningSeconds(Block::Sand,IronAxe),"shovels accelerate loose terrain");
+    require(MiningSeconds(MineralBlock(CoalIndex),IronPickaxe)<MiningSeconds(MineralBlock(CoalIndex),StonePickaxe)&&!MineralRadiance(MineralBlock(CoalIndex)),"coal responds to pick tiers and does not glow");
+    for(auto& tool:Tools)require(KnownItem(int(tool.id))&&!KnownBlock(int(tool.id))&&ChipIndex(tool.id)<0,"tools retain independent save IDs");
+    for(int x=-64;x<64;++x)for(int z=-32;z<48;++z)for(int y=-64;y<42;++y){
+        auto sample=[&](int wx){return VeinMaterial(wx,y,z,52-y,93041,Block::Deep);};
+        Block b=sample(x);
+        if(int i=MineralIndex(b);i>=0){
+            ++counts[i];require(52-y>=Minerals[i].minDepth,"mineral depth band");
+            if(x%16==0&&sample(x-1)==b)++boundary;
+        }
+    }
+    require(boundary>0,"veins continue across chunk faces");
+    for(int i=0;i<MineralCount;++i){
+        Block ore=MineralBlock(i);
+        require(counts[i]>0&&KnownBlock(int(ore))&&!IsStair(ore)&&KnownItem(int(MineralChip(i)))&&!KnownBlock(int(RawMineral(i))),"each mineral generated with distinct item IDs");
+        require(MiningSeconds(ore,Block::Air,80)>MiningSeconds(ore,WoodPickaxe,80)&&MiningSeconds(ore,WoodPickaxe,80)>MiningSeconds(ore,StonePickaxe,80)&&MiningSeconds(ore,WoodPickaxe,80)>MiningSeconds(ore,WoodPickaxe,20),"depth and tools change mining time");
+        for(int x=0;x<20;++x){
+            w.DropMined({x,41,43},ore,WoodPickaxe);
+            Block drop=w.drops.back().kind;
+            require(drop==RawMineral(i)||drop==MineralChip(i),"drop matches mined mineral");
+        }
+    }
+    auto file=directory/"mine.realm";
+    require(w.Set(empty,MineralBlock(7))&&w.Save(file),"save ore block, ore items and partial bucket");
+    VoxelWorld restored({});
+    require(restored.Restore(file)&&restored.Get(44,40,43)==MineralBlock(7)&&restored.player.belt[1].type==WaterBucket(9)&&restored.drops.size()==w.drops.size(),"restore mining items and partial water");
+    for(int i=0;i<MineralCount;++i){
+        require(MineralIndex(MineralBlock(i))==i&&RawIndex(RawMineral(i))==i&&ChipIndex(MineralChip(i))==i,"mineral item IDs round trip");
+        require(KnownItem(int(RawMineral(i)))&&KnownItem(int(MineralChip(i)))&&!KnownBlock(int(MineralChip(i))),"inventory materials cannot be placed as terrain");
+    }
+    for(int id=int(Sandstone);id<=int(RiverClay);++id){
+        Block ground=Block(id),slab=SlabFor(ground);
+        require(KnownBlock(id)&&MineralIndex(ground)<0&&IsGroundSlab(slab)&&SlabBase(slab)==ground,"natural terrain IDs and slabs");
+        if(ground==RiverClay)continue;
+        Block stair=StairItem(FirstGroundStairMaterial+id-int(Sandstone));
+        require(IsStair(stair)&&BuildingMaterial(StairState(stair,3,true,StairShape::OuterRight))==ground,"rock stair shapes keep their material");
+    }
+    std::set<Block> strata;
+    for(int y=-160;y<0;++y)strata.insert(VeinMaterial(38,y,53,48-y,93041,Block::Deep));
+    for(Block band:{Shale,Quartzite,Marble,Basalt})require(strata.contains(band),"buried rock forms distinct beds");
+    auto edge=Cell{47,40,43};require(w.Set(edge,MineralBlock(12)),"place radiant green deposit");
+    auto adjacent=w.LightVersion({3,2});
+    require(w.Set(edge,MineralBlock(6))&&w.LightVersion({3,2})>adjacent,"changing ore hue invalidates light in neighboring chunk");
+    std::cout<<"PASS: water volume, "<<MineralCount<<" ore veins, tools, mining saves and light invalidation.\n";
+}
+static void overworldTrials(const std::filesystem::path& directory){
+    constexpr uint64_t reference[][3]={{0x5fb38d324dc2baafULL,0xc1a9c177d066a4f1ULL,0xfbaad3584e406077ULL},{0x4908e8bbb0b69a36ULL,0x38ca9c8ff0828ca3ULL,0x102feca191147e0fULL},{0x6361c9438d5557cdULL,0xc1a9c177d066a4f1ULL,0xfbaad3584e406077ULL}};
+    constexpr int64_t seeds[]={0,1,-4172144997902289642LL};
+    constexpr TerrainPreset presets[]={TerrainPreset::Default,TerrainPreset::LargeBiomes,TerrainPreset::Amplified};
+    for(int preset=0;preset<3;++preset)for(int trial=0;trial<3;++trial){
+        Recipe recipe{"Oracle",Mode::Creative,seeds[trial],1,1,presets[preset]};
+        Overworld263 gen(recipe);
+        const auto chunk=gen.ChunkAt(trial-1,trial-1);
+        uint64_t sum=14695981039346656037ULL;
+        for(Block b:chunk->blocks){sum^=b==Block::Air?0:b==Block::Water?1:b==TerrainLava?2:3;sum*=1099511628211ULL;}
+        if(sum!=reference[preset][trial])std::cerr<<"preset "<<preset<<" seed "<<seeds[trial]<<" got "<<std::hex<<sum<<" expected "<<reference[preset][trial]<<std::dec<<'\n';
+        require(sum==reference[preset][trial],"26.3 vanilla terrain topology");
+    }
+    VoxelWorld ocean({"Ocean",Mode::Survival,-4172144997902289642LL,1,1,TerrainPreset::Default});
+    ocean.GenerateRows(Side);
+    Cell landing=ocean.spawn;
+    require(!ocean.Water(landing.x,landing.y,landing.z)&&IsSolid(ocean.Get(landing.x,landing.y-1,landing.z)),"dry supported ocean landing");
+    Recipe flat{"Flat",Mode::Creative,INT64_MIN,1,2,TerrainPreset::Superflat};
+    VoxelWorld w(flat);w.GenerateRows(Side);
+    for(int x:{-288,0,16,73,1789}){
+        require(w.At(x,-2).height==-61&&w.Get(x,-64,-2)==Block::Bedrock&&w.Get(x,-63,-2)==Block::Soil&&w.Get(x,-62,-2)==Block::Soil&&w.Get(x,-61,-2)==Block::Grass,"flat four layers");
+        require(w.Get(x,-60,-2)==Block::Air&&!w.Water(x,-60,-2)&&w.CavesAt(x,-2).empty(),"flat clear surface");
+    }
+    require(w.Set({15,150,32},Block::Sand)&&w.Set({15,151,32},CactusStem)&&w.Set({15,152,32},CactusStem),"cactus rooted in sand");
+    require(w.Set({16,152,32},CactusArm)&&w.Set({16,153,32},CactusCrown)&&w.Set({15,153,32},CactusCrown),"cactus across a chunk boundary");
+    require(!w.Set({14,152,32},CactusArm)&&!w.Set({18,152,32},CactusStem),"unattached cactus rejected");
+    auto cactusFile=directory/"cactus.realm";
+    require(w.Save(cactusFile),"save branched cactus");
+    VoxelWorld loaded({});require(loaded.Restore(cactusFile),"restore branched cactus");
+    require(loaded.Set({16,152,32},Block::Air)&&loaded.Get(15,153,32)==CactusCrown&&loaded.Get(16,153,32)==Block::Air&&loaded.drops.size()==1,"cutting arm preserves living trunk");
+    require(w.Set({15,152,32},Block::Air)&&w.Get(15,151,32)==CactusStem&&w.Get(16,152,32)==Block::Air&&w.Get(16,153,32)==Block::Air,"cut stem and release unsupported branches");
+    int arms=0,tips=0;for(auto d:w.drops){arms+=d.kind==CactusArm;tips+=d.kind==CactusCrown;}
+    require(arms==1&&tips==2&&w.drops.size()==3,"exact dependent item drops without duplicates");
+    require(w.Set({15,150,32},Block::Air)&&w.drops.back().kind==CactusStem,"breaking sand uproots cactus");
+    require(!PlantSubstrate(Block::MeadowGrass,Block::Sand,false)&&!PlantSubstrate(Block::Flower,Block::Stone,false)&&
+            !PlantSubstrate(Block::Pondweed,Block::Sand,false)&&PlantSubstrate(Block::Pondweed,Block::Gravel,true),"dry and aquatic ecosystems");
+    require(VegetationTint(Habitat::Savanna,true)!=VegetationTint(Habitat::Forest,true),"canopy colors reflect biome");
+    VoxelWorld desert({"Desert ecology",Mode::Creative,0,1,2,TerrainPreset::Default});
+    const Cell cactus{34667,77,19925};
+    auto scenery=desert.ScenerySnapshot({cactus.x/Chunk,cactus.z/Chunk});scenery.GenerateScenery();
+    require(scenery.At(cactus.x,cactus.z).habitat==Habitat::Desert&&scenery.Get(cactus.x,cactus.y-1,cactus.z)==Block::Sand&&
+            !scenery.Water(cactus.x,cactus.y,cactus.z)&&scenery.Get(cactus.x,cactus.y,cactus.z)==CactusStem,"natural desert cactus on dry sand");
+    int rocky=0,dry=0,dunes=0;
+    for(int z=19912;z<19952;++z)for(int x=34648;x<34688;++x){
+        int h=scenery.At(x,z).height;
+        if(scenery.At(x,z).habitat==Habitat::Desert&&scenery.Get(x,h,z)==Block::Sand&&!scenery.Water(x,h+1,z)){
+            Block b=scenery.Get(x,h+1,z);require(b==Block::Air||IsCactus(b)||b==PlantBlock(6)||b==PlantBlock(11)||b==SandSlab,"desert vegetation matches dry sand");
+            rocky+=b==PlantBlock(11);dry+=b==PlantBlock(6);dunes+=b==SandSlab;
+        }
+    }
+    require(rocky&&dry&&dunes,"natural dunes have both grasses and half steps");
+    for(Block excluded:{Block::Wood,Block::Leaves,Block::Pine,Block::RootE,TwigTip(2),CactusStem,Block::Air,Block::Water})
+        require(SlabFor(excluded)==Block::Air,"no slabs for plants, trees or fluid");
+    for(int i=0;i<int(std::size(SlabMaterials));++i){
+        auto material=SlabMaterials[i].base,slab=SlabFor(material);
+        require(IsSlab(slab)&&SolidHeight(slab)==.5f&&SlabBase(slab)==material&&KnownItem(int(slab)),"material-specific half height");
+        require(w.Set({i+20,180,20},slab),"place a material slab");
+    }
+    w.Set({50,160,50},Block::Stone);w.Set({51,161,50},SlabFor(Block::Stone));w.Set({52,161,50},Block::Stone);
+    w.player.x=50.5f;w.player.y=161;w.player.z=50.5f;w.player.yaw=1.5707963f;
+    PlayerMotion climb;for(int i=0;i<8;++i)climb.Update(w,{},1.f/60);
+    bool half=false;
+    for(int i=0;i<32;++i){climb.Update(w,{1},1.f/60);half|=std::abs(w.player.y-161.5f)<.003f;}
+    require(half&&w.player.x>52&&std::abs(w.player.y-162)<.01f,"walk up both half steps without jumping");
+    int blossomX=50;while(Hash(blossomX+152,50,uint32_t(w.recipe.seed))%3!=0)++blossomX;
+    w.Set({blossomX,150,50},Block::Sand);w.Set({blossomX,151,50},CactusStem);
+    require(w.Set({blossomX,152,50},FloweringCrown),"plant flowering crown");
+    w.StepDesert(45.1f);
+    require(w.Get(blossomX,152,50)==FruitingCrown&&w.HarvestCactus({blossomX,152,50})&&w.drops.back().kind==CactusFruit,"ripening and independent fruit harvest");
+    desert.GenerateRows(Side);
+    int upland=0;
+    for(int z=0;z<Side;z+=2)for(int x=0;x<Side;x+=2){
+        auto c=desert.At(x,z);auto slab=desert.Get(x,c.height+1,z);
+        if(c.habitat!=Habitat::Desert&&IsSlab(slab)&&slab!=SandSlab){
+            require(SlabBase(slab)==desert.Get(x,c.height,z),"natural half step uses its substrate outside desert");++upland;
+        }
+    }
+    require(upland>0,"natural half steps outside the desert");
+    desert.player.x=cactus.x+.5f;desert.player.y=cactus.y+2;desert.player.z=cactus.z+.5f;
+    desert.StreamAround(desert.player.x,desert.player.z);desert.StepDesert(.01f);
+    auto bushes=desert.Tumbleweeds();require(!bushes.empty(),"seed rolling desert bushes");
+    for(int i=0;i<30;++i)desert.StepDesert(1.f/60);
+    bool rolled=false;for(size_t i=0;i<bushes.size();++i){
+        auto t=desert.Tumbleweeds()[i];rolled|=t.x>bushes[i].x&&t.z>bushes[i].z&&t.roll!=bushes[i].roll;
+    }
+    auto home=bushes.front().home;
+    require(rolled&&desert.BreakTumbleweed(home)&&!desert.BreakTumbleweed(home)&&desert.drops.back().kind==StickItem,"wind rolls bush and one strike drops one stick");
+    auto bushFile=directory/"desert-life.realm";require(desert.Save(bushFile),"save desert life");
+    {VoxelWorld copy({});require(copy.Restore(bushFile),"restore desert life");copy.StepDesert(.02f);
+     require(copy.Tumbleweeds().size()==bushes.size()-1&&!copy.BreakTumbleweed(home)&&copy.drops.back().kind==StickItem,"broken bush stays harvested");}
+    std::cout<<"PASS: "<<dry<<" dry grasses, "<<rocky<<" rocky grasses, "<<dunes<<" sand steps, "<<upland<<" non-desert steps; cactus fruit and rolling bush drops.\n";
+    auto file=directory/"flat263.realm";
+    require(w.Set({3,-60,-2},Block::Stone)&&w.Save(file),"save flat edit");
+    VoxelWorld resumed({});require(resumed.Restore(file)&&resumed.recipe.seed==INT64_MIN&&resumed.recipe.terrain==TerrainPreset::Superflat&&resumed.Get(3,-60,-2)==Block::Stone,"flat terrain preset and seed round trip");
+    for(int i=0;i<int(std::size(SlabMaterials));++i)require(resumed.Get(i+20,180,20)==SlabFor(SlabMaterials[i].base),"preserve exact slab on reload");
+    std::cout<<"PASS: 884736 vanilla 26.3 terrain cells, Superflat layers and preset round trip.\n";
+}
+static void chatTrials(const std::filesystem::path& directory){
+    VoxelWorld w({"Journal",Mode::Creative,195,1,1,TerrainPreset::Superflat});
+    w.GenerateRows(Side);
+    auto send=[&](std::string value){w.SubmitChat("Rin",std::move(value));};
+    w.player.flying=true;
+    send("/gm 2");require(w.recipe.mode==Mode::Adventure&&!w.player.flying,"adventure clears creative flight");
+    send("/gamemode survival");send("/gamemode invalid");
+    require(w.recipe.mode==Mode::Survival&&w.chat.back().reply=="Usage","bad game mode cannot change world");
+    auto before=w.player.Count();send("/give @s torch 70");
+    require(w.player.Count()==before+70,"give stacks beyond one slot");
+    w.player.Slot(TotalSlots)={GearItem(Gear::Hood),1};
+    w.player.Slot(CraftOutput)={TorchItem,4};w.player.craftRemaining=1.2f;
+    send("/clear other");require(w.player.Count()==before+70&&w.chat.back().reply=="Usage","invalid clear leaves inventory intact");
+    send("/clear");require(w.player.Count()==0&&w.player.craftRemaining==0&&w.chat.back().reply=="Items cleared","clear cancels crafting and empties storage");
+    for(int i=0;i<AllSlots;++i)require(!w.player.Slot(i).amount&&w.player.Slot(i).type==Block::Air,"clear includes every slot");
+    require(w.chat.size()>1&&w.chat[w.chat.size()-2].input=="/clear other","clear retains chat history");
+    send("/time set midnight");require(w.dayTime==DaySeconds*.75,"command sets night");
+    float x=w.player.x;send("/tp ~2 21 ~");require(w.player.x==x+2&&w.player.y==21,"relative teleport");
+    send("/tp 8388609 22 nan");require(w.player.x==x+2&&w.player.y==21,"invalid teleport is atomic");
+    send("/weather thunder");require(FrontAt(w.recipe.seed,w.player.x,w.player.z,w.weatherTime,w.SeasonPhase()).storm>.75f,"weather command selects regional storm");
+    for(int i=0;i<ChatLimit+1;++i)send("note "+std::to_string(i));
+    send("A quoted \"note\"");
+    require(w.chat.size()==ChatLimit&&w.chat.front().input=="note 2"&&w.chat.back().input=="A quoted \"note\"","session history limit");
+    auto path=directory/"chat.realm";require(w.Save(path),"save changed world");
+    std::ifstream saved(path);
+    std::string contents((std::istreambuf_iterator<char>(saved)),{});saved.close();
+    require(contents.find("\nchat ")==std::string::npos,"chat stays out of the save");
+    {std::ofstream old(path,std::ios::app);old<<"chat 1\n\"Rin\" \"previous session\" \"\" \"\"\n";}
+    VoxelWorld copy({});require(copy.Restore(path),"reopen legacy chat save");
+    require(copy.chat.empty()&&copy.recipe.mode==Mode::Survival&&copy.player.Count()==w.player.Count(),"new session keeps world state and clears chat");
+    std::cout<<"PASS: chat commands, inventory, invalid input, history limit and save round trip.\n";
+}
+static void glacialTerrainTrials(const std::filesystem::path& dir){
+    Recipe recipe{"Eaturm frostlands",Mode::Creative,138921,1,2,TerrainPreset::Default};
+    Overworld263 terrain(recipe);
+    int keel=0,cap=0,weak=0;Cell peak{};
+    for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i){
+        auto sea=terrain.ChunkAt(108+i,-12+j);
+        for(int y=52;y<72;++y)for(int z=0;z<16;++z)for(int x=0;x<16;++x){
+            auto b=sea->At(x,y,z);
+            keel+=y<61&&b==BlueIce;cap+=y>=62&&b==PackedIce;weak+=b==FragileIce;
+        }
+        auto ridge=terrain.ChunkAt(114+i,90+j);
+        for(auto p:ridge->reflectiveIce)if(ridge->At(p.x,p.y,p.z)==CrystalIce&&p.y>peak.y)peak=p;
+    }
+    require(keel&&cap&&weak&&peak.y>64,"frozen-ocean floes, submerged blue ice and crystal spires");
+    VoxelWorld field(recipe);field.GenerateRows(Side);
+    auto low=ClimateAt(field,1160,64,-1720,{});
+    require(low.snow==1&&low.celsius<0,"natural lowland snowy biome");
+    int whiteGrass=0;
+    for(int z=-1734;z<-1706;++z)for(int x=1146;x<1174;++x){
+        auto h=field.At(x,z).height;auto p=field.PlantAt(x,h+1,z);
+        whiteGrass+=(p==PlantBlock(13)||p==PlantBlock(15));
+    }
+    require(whiteGrass>0,"snow-covered grass grows in lowland snow");
+    field.player.x=peak.x+.5f;field.player.z=peak.z+11.5f;
+    field.player.y=1.f+field.At(peak.x,peak.z+11).height;field.player.pitch=.16f;
+    field.calendarDay=29;field.dayTime=DaySeconds*.23;field.player.flying=true;
+    field.SubmitChat("Rin","/weather clear");field.StepWeather(20);
+    require(field.Save(dir/"frostlands.realm"),"save playable polar terrain");
+    std::cout<<"PASS: polar biome seed 138921, crystal tip at "<<peak.x<<","<<peak.y<<","<<peak.z<<", "<<whiteGrass<<" snowy plants; floes above and below sea level.\n";
+}
+static void seasonTrials(const std::filesystem::path& dir){
+    VoxelWorld w({"Ice field",Mode::Creative,138921,1,2,TerrainPreset::Superflat});w.GenerateRows(Side);
+    w.calendarDay=7;w.dayTime=DaySeconds-.5;w.AdvanceClock(1);
+    require(w.SeasonIndex()==1&&std::abs(w.dayTime-.5)<.001,"midnight advances into summer");
+    w.SubmitChat("Rin","/season set summer");float warm=ClimateAt(w,50,63,50,{}).celsius;
+    w.SubmitChat("Rin","/season set winter");float cold=ClimateAt(w,50,63,50,{}).celsius;
+    require(warm-cold>19&&SnowFraction(Habitat::Alpine,3,true)==1,"seasonal temperature and lowland polar snow");
+    auto green=SeasonPigment(1.5f),gold=SeasonPigment(2.5f);
+    require(green[1]>green[0]&&gold[0]>gold[1],"summer greens and autumn copper");
+    for(int i=0;i<4;++i){
+        auto ice=Block(int(FragileIce)+i),slab=SlabFor(ice),stair=StairState(StairItem(OriginalStairMaterials+i),2,true);
+        require(IsIce(ice)&&IsSlab(slab)&&IsStair(stair)&&BuildingMaterial(slab)==ice&&BuildingMaterial(stair)==ice,"ice building shapes");
+        require(w.Set({41+i,-60,51},stair)&&w.Set({41+i,-60,52},slab),"ice placement");
+    }
+    require(MiningSeconds(FragileIce)<MiningSeconds(PackedIce)&&MiningSeconds(PackedIce)<MiningSeconds(BlueIce),"ice hardness");
+    require(w.Save(dir/"ice-field.realm"),"save ice and season");VoxelWorld copy({});
+    require(copy.Restore(dir/"ice-field.realm")&&copy.calendarDay==w.calendarDay&&BuildingMaterial(copy.Get(44,-60,52))==CrystalIce,"restore season and crystalline slab");
+    w.calendarDay=31;w.dayTime=DaySeconds-1;w.AdvanceClock(1);
+    require(w.calendarDay==0&&w.SeasonIndex()==0,"winter wraps to spring");
+    std::cout<<"PASS: four-season calendar, lowland snowfall, temperature, foliage and twelve ice building pieces.\n";
+}
+static void weatherTrials(const std::filesystem::path& directory){
+    VoxelWorld w({"Rain shadow",Mode::Creative,794,1,1,TerrainPreset::Superflat});w.GenerateRows(Side);
+    auto& p=w.player;p.x=41.5f;p.z=54.5f;p.y=90;
+    auto rainfall=[&](double t){return FrontAt(w.recipe.seed,p.x,p.z,t,w.SeasonPhase());};
+    double peak=0;
+    while(peak<12000&&(rainfall(peak).storm<.9f||rainfall(peak+12).storm<.9f))peak+=3;
+    require(peak<12000,"a moving regional thunderstorm reaches the test site");
+    bool remoteDry=false;
+    for(int x=-550;x<550;x+=48)remoteDry|=FrontAt(w.recipe.seed,p.x+x,p.z+300,peak,w.SeasonPhase()).precipitation<.02f;
+    require(remoteDry,"clear region exists at the same instant as local storm");
+    require(SkyPigment(Habitat::Desert)[0]>1&&SkyPigment(Habitat::Taiga)[1]>SkyPigment(Habitat::Taiga)[0],"desert warmth and conifer green");
+    require(SnowFraction(Habitat::Forest,70,true)==0&&SnowFraction(Habitat::Forest,180,true)==1&&
+            SnowFraction(Habitat::Taiga,125,true)>SnowFraction(Habitat::Forest,125,true),"altitude and biome change rain into snow");
+    require(RainReserve(w.recipe.seed,p.x,p.z,peak,w.SeasonPhase())>.5f,"rain accumulates at the site");
+    bool dried=false;
+    for(int i=1;i<2600;i+=4)if(RainReserve(w.recipe.seed,p.x,p.z,peak+i,w.SeasonPhase())<.03f){dried=true;break;}
+    require(dried,"pools evaporate when the front has passed");
+    w.weatherTime=peak;WeatherEffects fx;
+    Camera3D camera{{p.x,p.y+p.Eye(),p.z},{p.x,p.y+p.Eye(),p.z-1},{0,1,0},60,CAMERA_PERSPECTIVE};
+    auto tick=[&](){w.weatherTime+=1./60;fx.Step(w,camera,1.f/60);};
+    auto lenses=[&](){return std::count_if(fx.look.lens.begin(),fx.look.lens.end(),[](Vector4 d){return d.w>0;});};
+    for(int i=0;i<80;++i)tick();
+    require(lenses()>0&&fx.rainAudio>.8f,"exposed eye receives rain");
+    w.Set({41,95,54},SlabFor(Block::Stone));Block hit{};
+    require(std::abs(w.RainSurface(41,54,hit)-95.5f)<.001f&&IsSlab(hit),"player-built slab roofs intercept precipitation");
+    tick();require(lenses()>0&&fx.rainAudio<.25f,"shelter muffles rain while existing drops remain");
+    for(int i=0;i<322;++i)tick();
+    require(lenses()==0,"no new lens droplets under a roof");
+    w.Set({41,95,54},Block::Air);
+    for(int i=0;i<65;++i)tick();
+    require(lenses()>0,"removing roof exposes player immediately");
+    bool flashed=false,rumbled=false;
+    for(int i=0;i<760&&!rumbled;++i){
+        tick();if(fx.look.flash>.3f){flashed=true;auto strike=fx.look.strike;
+            require(std::abs(w.RainSurface(int(std::floor(strike.x)),int(std::floor(strike.z)),hit)-strike.y)<.001f,"lightning reaches real world surface");}
+        if(fx.thunder>0){require(flashed,"thunder follows lightning");rumbled=true;}
+    }
+    require(flashed&&rumbled,"storm produces light and delayed thunder");
+    auto path=directory/"weather.realm";require(w.Save(path),"save weather clock");
+    VoxelWorld copy({});require(copy.Restore(path)&&std::abs(copy.weatherTime-w.weatherTime)<.0001,"resume regional weather from save");
+    std::cout<<"PASS: regional rain and snow, shelter, lens drainage, wet ground, lightning, delayed thunder and persistent weather.\n";
+}
+static void vortexTrials(const std::filesystem::path& dir){
+    VoxelWorld w({"Gale",Mode::Creative,13,1,1,TerrainPreset::Superflat});w.GenerateRows(Side);
+    auto& p=w.player;p.x=48.5f;p.z=58.5f;p.y=-60.f;
+    for(int t=0;t<20000;t+=3){
+        auto f=FrontAt(w.recipe.seed,p.x,p.z,t,w.SeasonPhase());
+        if(f.vortex>.93f&&f.grade>=2){w.weatherTime=t;p.x=f.centerX+.8f;p.z=f.centerZ;break;}
+    }
+    int x=int(std::floor(p.x)),z=int(std::floor(p.z));
+    require(w.WeatherAt(p.x,p.z).vortex>.9f,"find mature vortex");
+    for(int y=-60;y<-57;++y)require(w.Set({x+2,y,z},Block::Stone),"storm test tower");
+    PlayerMotion motion;float peak=p.y;bool expelled=false;
+    for(int i=0;i<365;++i){
+        w.StepWeather(1.f/60);motion.Update(w,{},1.f/60);peak=std::max(peak,p.y);
+        if(peak>-55&&std::hypot(p.x-w.vortex.x,p.z-w.vortex.z)>w.vortex.radius+5)expelled=true;
+    }
+    require(!w.debris.empty()&&w.Get(x+2,-58,z)==Block::Air,"vortex removes a tower and lifts its blocks");
+    require(peak>-55&&expelled,"vortex lifts player and throws them outside its core");
+    auto path=dir/"wind.realm";auto before=w.WeatherAt(p.x,p.z);
+    w.SubmitChat("Rin","/weather clear");auto first=w.WeatherAt(p.x,p.z);
+    require(std::abs(before.cloud-first.cloud)<.001f,"weather command starts with current sky");
+    for(int i=0;i<180;++i)w.StepWeather(1.f/60);
+    auto midway=w.WeatherAt(p.x,p.z);
+    w.SubmitChat("Rin","/weather rain");
+    require(std::abs(midway.cloud-w.WeatherAt(p.x,p.z).cloud)<.002f,"repeated command preserves blended sky");
+    require(w.Save(path),"save transition and airborne blocks");
+    VoxelWorld copy({});require(copy.Restore(path)&&copy.debris.size()==w.debris.size()&&
+        std::abs(copy.WeatherAt(p.x,p.z).cloud-w.WeatherAt(p.x,p.z).cloud)<.001f,"resume weather and debris");
+    for(int i=0;i<750;++i)copy.StepWeather(1.f/60);
+    require(copy.WeatherBlend()==1&&std::abs(copy.WeatherAt(p.x,p.z).cloud-FrontAt(copy.recipe.seed,p.x,p.z,copy.weatherTime,copy.SeasonPhase()).cloud)<.001f,"new front completes");
+    VoxelWorld still({"Landing",Mode::Creative,2,1,1,TerrainPreset::Superflat});still.GenerateRows(Side);
+    still.debris={{Block::Stone,23.5f,-56,23.5f,0,-1,0,5,2,false},{Block::Wood,26.5f,-56,24.5f,0,-1,0,5,2,true}};
+    for(int i=0;i<90;++i)still.StepWeather(1.f/60);
+    require(still.debris.empty()&&still.Get(23,-60,23)==Block::Stone&&std::any_of(still.drops.begin(),still.drops.end(),[](auto d){return d.kind==Block::Wood;}),"landing restores solid blocks or drops the matching item");
+    std::cout<<"PASS: tornado track, player lift and ejection, falling block placement and drops, smooth weather commands and save/load.\n";
+}
+static void treeFallTrials(const std::filesystem::path& directory){
+    VoxelWorld grove({"Forest trials",Mode::Survival,138921,1,1,TerrainPreset::Legacy});
+    grove.GenerateRows(Side);
+    std::array<int,3> species{};
+    Cell cherry{};int best=100000;
+    std::array<Cell,3> specimens{};
+    std::array<int,3> matched{};
+    auto nativeCell=[](Cell p, ForestVoxel v,Cell axis){
+        return Cell{p.x+axis.x*v.x-axis.z*v.z,p.y+v.y,p.z+axis.z*v.x+axis.x*v.z};
+    };
+    for(int z=0;z<Side;++z)for(int x=0;x<Side;++x){
+        int y=grove.At(x,z).height+1;
+        auto b=grove.Get(x,y,z);
+        if(ForestBlock(b)&&IsTrunk(b)){
+            int kind=int(SpeciesOf(b));++species[kind];
+            if(x>12&&x<145&&z>12&&z<145&&grove.HasTreeSeed(x,z,grove.At(x,z))){
+                const auto turn=(grove.At(x,z).decoration>>25)&3;
+                int score=0;
+                for(auto v:forestPatterns[kind+2]){
+                    auto p=nativeCell({x,y,z},v,Cardinal[turn]);
+                    auto found=grove.Get(p.x,p.y,p.z);
+                    if(!ForestBlock(found)||SpeciesOf(found)!=TreeSpecies(kind))continue;
+                    if(v.shape<0)score+=v.shape==-1?IsTrunk(found):IsCanopy(found);
+                    else score+=int(BranchMesh(found))==FirstTreeLink+4*v.shape+int((v.dir+turn)&3);
+                }
+                if(score>matched[kind]){matched[kind]=score;specimens[kind]={x,y,z};}
+            }
+            if(SpeciesOf(b)==TreeSpecies::Cherry&&x>10&&z>10&&
+               grove.Get(x,y+1,z)==b&&grove.Get(x,y+2,z)==b){
+                int score=0;
+                for(int dx=-4;dx<=9;++dx)for(int dz=-3;dz<=8;++dz){
+                    const int ground=grove.At(x+dx,z+dz).height;
+                    score+=std::abs(ground-y+1)+(IsTrunk(grove.Get(x+dx,ground+1,z+dz))?32:0);
+                }
+                for(int dz=1;dz<=5;++dz)if(IsSolid(grove.Get(x,y+1,z+dz)))score+=1000;
+                if(score<best){best=score;cherry={x,y,z};}
+            }
+        }
+    }
+    require(cherry.y&&species[0]&&species[1]&&species[2],"all three new wild species grow");
+    const Cell stump=cherry,cut{stump.x,stump.y+1,stump.z};
+    std::filesystem::create_directories(directory);
+    grove.recipe.mode=Mode::Creative;grove.player.flying=true;
+    grove.player.x=stump.x+.5f;grove.player.z=stump.z+4.6f;grove.player.y=cut.y-1.1f;
+    grove.player.yaw=0;grove.player.pitch=0;
+    require(grove.Save(directory/"standing-cherry.realm"),"save playable forest fixture");
+    VoxelWorld specimenGrove=grove;
+    auto cherryLog=grove.Get(stump.x,stump.y,stump.z);
+    require(grove.FellTree(cut,1,0)&&grove.Get(stump.x,stump.y,stump.z)==cherryLog,"natural tree leaves its stump");
+    auto& falling=grove.fallingTrees.front();
+    require(falling.cells.size()>10,"natural crown detached");
+    require(std::all_of(falling.cells.begin(),falling.cells.end(),[&](auto n){
+        auto live=grove.Get(n.cell.x,n.cell.y,n.cell.z);
+        bool ok=ForestBlock(n.type)&&SpeciesOf(n.type)==TreeSpecies::Cherry&&live==Block::Air;
+        if(!ok)std::cerr<<"tree cell "<<n.cell.x<<","<<n.cell.y<<","<<n.cell.z<<" detached "<<int(n.type)<<" live "<<int(live)<<"\n";
+        return ok;
+    }),"keeps exact wild blocks, isolated from neighbors");
+    grove.player.x=stump.x+8.f;grove.player.y=stump.y+3.3f;grove.player.z=stump.z+13.f;
+    grove.player.yaw=-.37f;grove.player.pitch=-.07f;
+    for(int i=0;i<70;++i)grove.StepFallingTrees(1.f/60);
+    require(grove.Save(directory/"falling-cherry.realm"),"save wild tree from the side");
+    VoxelWorld gallery({"Woodland",Mode::Creative,138921,1,0,TerrainPreset::Superflat});
+    gallery.GenerateRows(Side);
+    for(int i=0;i<3;++i){
+        auto p=specimens[i];
+        require(matched[i]>int(forestPatterns[i+2].size())*.95f,"native tree uses authored Blender coordinates and oriented branch models");
+        auto base=specimenGrove.Get(p.x,p.y,p.z);
+        require(specimenGrove.FellTree(p,1,0),"detach species specimen");
+        int bx=61+i*15;
+        gallery.Set({bx,-60,88},base);
+        int forks=0,sprays=0;
+        for(auto [c,b]:specimenGrove.fallingTrees.back().cells){
+            gallery.Set({bx+c.x-p.x,-60+c.y-p.y,88+c.z-p.z},b);
+            if(!ForestBlock(b)||SpeciesOf(b)!=TreeSpecies(i))continue;
+            int part=ForestPart(b);forks+=part>=18&&part<26;sprays+=part>=30;
+        }
+        require(sprays>0&&(i==0||forks>0),"species grows tapered spray or branching crown");
+    }
+    gallery.player.x=77;gallery.player.y=-53;gallery.player.z=120;gallery.player.flying=true;
+    gallery.player.yaw=0;gallery.player.pitch=0;gallery.calendarDay=4;gallery.dayTime=300;
+    require(gallery.Save(directory/"forest-gallery.realm"),"save standing tree silhouettes");
+    for(int run=0;run<3;++run){
+        VoxelWorld w({"Felling",Mode::Survival,138921,1,1,TerrainPreset::Legacy});w.GenerateRows(Side);
+        bool big=run==1,miss=run==2;
+        int height=big?13:6;
+        Block log=ForestPiece(big?TreeSpecies::Elder:TreeSpecies::Cherry,0);
+        Block leaves=Block(int(log)+1),branch=Block(int(log)+3);
+        for(int z=67;z<=77;++z)for(int x=60;x<=84;++x)w.Set({x,199,z},Block::Stone);
+        for(int i=0;i<height;++i)w.Set({63,200+i,72},log);
+        w.Set({63,197+height,71},branch);
+        w.Set({63,197+height,70},leaves);
+        for(int x=62;x<=64;++x)for(int z=71;z<=73;++z)w.Set({x,200+height,z},leaves);
+        if(miss){
+            auto pruned=w;
+            require(pruned.FellTree({63,197+height,71},0,-1),"unsupported branch detaches independently");
+            require(pruned.Get(63,200,72)==log&&pruned.Get(63,200+height,72)==leaves&&
+                pruned.Get(63,197+height,70)==Block::Air,"branch cut keeps trunk and supported crown");
+            auto building=w;
+            building.Set({90,205,90},log);building.Set({90,206,90},log);
+            require(!building.FellTree({90,205,90},1,0),"ordinary timber construction stays in place");
+        }
+        w.player.x=67.45f;w.player.z=miss?75.5f:72.5f;w.player.y=200.f;
+        require(w.FellTree({63,200,72},1,0),"fells constructed tree spanning chunk border");
+        auto total=w.fallingTrees.front().cells.size();
+        auto& released=w.fallingTrees.front().cells;
+        auto group=[](TreeCell n){return IsTrunk(n.type)?0:IsCanopy(n.type)?2:1;};
+        require(std::is_sorted(released.begin(),released.end(),[&](auto a,auto b){return group(a)<group(b);})
+            &&released.front().cell==Cell{63,201,72},"release starts above the cut and runs from trunk through branches to leaves");
+        std::map<Block,int> wanted,got;
+        for(auto n:w.fallingTrees.front().cells)++wanted[n.type];
+        require(total==height+10&&wanted[branch]==1&&wanted[leaves]==10,"keeps every upper log, exact branch and ten leaf blocks");
+        for(int i=0;i<40;++i)w.StepFallingTrees(1.f/60);
+        auto& t=w.fallingTrees.front();
+        auto a=t.Center({63,201,72}),b=t.Center({63,200+height,72});
+        require(std::abs(std::hypot(a[0]-b[0],a[1]-b[1])-(height-1))<.001f&&!t.landed&&w.drops.empty(),"rigid distances before impact, no premature drops");
+        if(miss){
+            auto path=directory/"falling-tree.realm";
+            require(w.Save(path),"save in flight");
+            VoxelWorld restored({});require(restored.Restore(path),"restore in flight");
+            require(restored.fallingTrees.size()==1&&restored.fallingTrees[0].cells.size()==total&&
+                restored.fallingTrees[0].angle==t.angle,"preserves shape and angle");
+            w=std::move(restored);
+        }
+        bool partial=false;
+        for(int i=0;i<1200&&!w.fallingTrees.empty();++i){
+            w.StepFallingTrees(1.f/60);
+            if(!w.drops.empty()&&w.drops.size()<total){
+                require(w.fallingTrees.front().landed,"drops occur only after ground contact");
+                if(!partial&&miss){
+                    auto after=directory/"grounded-tree.realm";
+                    require(w.Save(after),"save while dropping blocks");
+                    VoxelWorld resumed({});require(resumed.Restore(after)&&resumed.fallingTrees.front().first==w.fallingTrees.front().first&&
+                        resumed.fallingTrees.front().slide==w.fallingTrees.front().slide&&resumed.fallingTrees.front().spin==w.fallingTrees.front().spin,"restores next piece and active ground motion");
+                    w=std::move(resumed);
+                }
+                partial=true;
+            }
+        }
+        for(auto d:w.drops)got[d.kind]+=d.amount;
+        require(w.fallingTrees.empty()&&partial&&got==wanted,"release one matching item per block");
+        require(miss?w.player.health==100:big?w.player.health==0:w.player.health>0&&w.player.health<100,"crush damage reflects contact and tree size");
+    }
+    for(bool downhill:{false,true}){
+        VoxelWorld slope({"Slope",Mode::Creative,3,1,0,TerrainPreset::Superflat});
+        slope.GenerateRows(Side);
+        for(int x=38;x<=62;++x)for(int z=46;z<=50;++z){
+            int top=45+(downhill?-1:1)*std::clamp((x-42)/3,0,4);
+            for(int y=39;y<=top;++y)slope.Set({x,y,z},Block::Stone);
+        }
+        for(int y=46;y<60;++y)slope.Set({42,y,48},Block::Wood);
+        slope.Set({42,60,48},Block::Leaves);
+        slope.Set({43,59,48},Block::Leaves);
+        for(int y=47;y<=60;++y)slope.Set({47,y,48},Block::Wood);
+        slope.Set({47,61,48},Block::Leaves);
+        require(slope.FellTree({42,50,48},1,0),"cut elevated trunk toward neighboring tree");
+        auto& tree=slope.fallingTrees.front();
+        for(int i=0;i<12;++i)slope.StepFallingTrees(1.f/60);
+        require(tree.lift<-.20f&&tree.angle<.25f&&!tree.landed,"unhinged cut descends immediately");
+        for(int i=0;i<360&&!tree.landed;++i)slope.StepFallingTrees(1.f/60);
+        require(tree.landed&&tree.angle>(downhill?1.65f:1.f)&&tree.angle<(downhill?2.21f:1.55f),"rests along the incline through adjacent tree");
+        require(slope.Get(47,52,48)==Block::Wood&&slope.Get(47,61,48)==Block::Leaves&&slope.drops.empty(),"neighbor stands and drops wait for landing");
+        float clearance=100;
+        for(auto piece:tree.cells)if(IsTrunk(piece.type)){
+            auto c=tree.Center(piece.cell);
+            for(float probe:{-.28f,.28f}){
+                int x=int(std::floor(c[0]+probe)),y=45+(downhill?-1:1)*std::clamp((x-42)/3,0,4);
+                clearance=std::min(clearance,c[1]-.5f*(std::abs(std::cos(tree.angle))+std::sin(tree.angle))-(y+1));
+            }
+        }
+        require(std::abs(clearance)<.12f,"fallen timber rests directly on the terrain");
+        for(int i=0;i<90&&!tree.first;++i)slope.StepFallingTrees(1.f/60);
+        require(tree.first>0,"dismantling started before support was removed");
+        const auto tip=tree.cells.back().cell;
+        const float before=tree.Center(tip)[1];
+        for(int x=38;x<=62;++x)for(int z=46;z<=50;++z)for(int y=39;y<=50;++y)slope.Set({x,y,z},Block::Air);
+        for(int i=0;i<24;++i)slope.StepFallingTrees(1.f/60);
+        require(!slope.fallingTrees.empty()&&tree.Center(tip)[1]<before-.3f,"remaining crown falls under gravity while shedding after touchdown");
+    }
+    std::cout<<"PASS: fir, elderwood and cherry growth, rigid felling across chunks, matching drops, crushing, safe flank and save/load.\n";
+}
+static void environmentTrials(const std::filesystem::path& dir){
+    VoxelWorld w({"Thermal basin",Mode::Creative,12,1,0,TerrainPreset::Superflat});
+    w.GenerateRows(Side);
+    Cell grass{45,-61,48},lid{45,-60,48},other{46,-61,48};
+    w.Set(lid,Block::Stone);w.Set({46,-60,48},Block::Stone);
+    for(int i=0;i<40;++i)w.Flow();
+    require(w.Get(grass.x,grass.y,grass.z)==Block::Grass,"covered grass has a delay");
+    w.Set({other.x,other.y+1,other.z},Block::Air);
+    w.Set({48,-58,49},Block::Stone);
+    require(w.AddLava({48,-56,49},12)==12,"place finite lava");
+    require(w.Save(dir/"thermal.realm"),"save decay and lava");
+    VoxelWorld restored({});require(restored.Restore(dir/"thermal.realm"),"restore decay and lava");
+    require(restored.Lava({48,-56,49})==12,"partial lava volume survives reload");
+    for(int i=0;i<40;++i)restored.Flow();
+    require(restored.Get(grass.x,grass.y,grass.z)==Block::Soil&&restored.Get(other.x,other.y,other.z)==Block::Grass,"covered grass decays and uncovered grass survives");
+    int mass=0,spread=0;
+    for(int z=41;z<=57;++z)for(int x=40;x<=56;++x)for(int y=-60;y<=-56;++y){
+        int n=restored.Lava({x,y,z});mass+=n;if(n&&y<-56)++spread;
+    }
+    require(mass==12&&spread>1,"lava flows down and sideways conserving volume");
+    Cell source{68,-57,68};
+    require(restored.AddLava(source,10)==10&&restored.Set(source,Block::Stone),"solid displaces a partial lava cell");
+    int displaced=0;
+    for(auto d:std::array<Cell,6>{{{0,-1,0},{0,1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}}})
+        displaced+=restored.Lava({source.x+d.x,source.y+d.y,source.z+d.z});
+    require(displaced==10,"placing a block conserves displaced lava");
+    require(restored.AddLava({70,-59,70},8)==8&&restored.AddWater({70,-58,70},16)==16,"water above lava");
+    restored.Flow();
+    require(restored.Get(70,-59,70)==Block::Stone&&restored.Lava({70,-59,70})==0,"water cools lava to rock");
+    auto& p=w.player;p.x=48.5f;p.y=-56.f;p.z=49.5f;
+    w.StepTemperature(.5f);require(p.health==100&&p.bodyTemperature==37,"creative immune to lava");
+    for(auto mode:{Mode::Survival,Mode::Adventure}){
+        w.recipe.mode=mode;p.health=100;p.thermalDamage=0;p.bodyTemperature=37.f;
+        for(int i=0;i<4;++i)w.StepTemperature(.5f);
+        require(p.health<100&&p.bodyTemperature>39&&p.ThermalStress()>0,"hot exposure and contact damage");
+    }
+    p.x=48.8f;p.z=49.5f;p.y=-57.2f;p.health=100;p.bodyTemperature=37.f;
+    w.StepTemperature(.5f);require(p.health<100,"lava touching the upper body burns the traveler");
+    p.x=50.5f;p.y=-56.f;p.bodyTemperature=37.f;p.health=100;
+    for(int i=0;i<18;++i)w.StepTemperature(.5f);
+    require(p.bodyTemperature>37.5f,"a nearby lava cell heats without contact");
+    p.x=58.5f;p.z=58.5f;p.y=-59.f;p.bodyTemperature=37;p.health=100;
+    w.calendarDay=28;
+    for(int y=-60;y<=-40;++y)w.AddWater({58,y,58},Full);
+    for(int i=0;i<140;++i)w.StepTemperature(.5f);
+    require(p.bodyTemperature<34.3f&&p.health<100,"deep water chills the traveler and drains health");
+    float cold=p.bodyTemperature;w.Save(dir/"thermal-body.realm");
+    require(restored.Restore(dir/"thermal-body.realm")&&std::abs(restored.player.bodyTemperature-cold)<.001f,"body temperature survives reload");
+    float springRain=0,winterRain=0,summerStorm=0,winterStorm=0;
+    for(int t=0;t<4000;t+=4){
+        springRain+=FrontAt(12,50,50,t,.5f).precipitation;
+        auto winter=FrontAt(12,50,50,t,3.5f);winterRain+=winter.precipitation;winterStorm+=winter.storm;
+        summerStorm+=FrontAt(12,50,50,t,1.5f).storm;
+    }
+    require(springRain>winterRain&&summerStorm>winterStorm,"regional rain and storms respond to season");
+    std::cout<<"PASS: grass decay, seasonal fronts, lava transport, thermal damage and saves.\n";
+}
+int main(int argc,char** argv) try {
+    if(argc!=2)return 2;
+    environmentTrials(argv[1]);seasonTrials(argv[1]);glacialTerrainTrials(argv[1]);treeFallTrials(argv[1]);chatTrials(argv[1]);weatherTrials(argv[1]);vortexTrials(argv[1]);
+    miningTrials(argv[1]);overworldTrials(argv[1]);
+    VoxelWorld garden({"Grass catalogue",Mode::Creative,137,1,1,TerrainPreset::Legacy});garden.GenerateRows(Side);
+    require(garden.player.Count()==0,"new creative inventory is empty");
+    equipmentTrials(garden,argv[1]);
+    for(int i=OriginalPlants;i<PlantCount;++i){
+        Block plant=PlantBlock(i);
+        require(IsPlant(plant)&&!IsSolid(plant)&&PlantIndex(plant)==i,"grass variant is passable");
+        Cell base{30+i,250,30},tip{base.x,base.y+1,base.z};
+        require(garden.Set({base.x,base.y-1,base.z},Block::Grass),"root bed for planted grass");
+        require(garden.Set(tip,Block::Stone),"grass headroom fixture");
+        require(garden.Set(base,plant)!=TallGrass(plant),"authored grass fits headroom");
+        if(TallGrass(plant)){
+            require(garden.Set(tip,Block::Air)&&garden.Set(base,plant),"tall grass placement");
+            require(garden.Set(tip,Block::Air)&&garden.Get(base.x,base.y,base.z)==Block::Air,"break through upper cell");
+            require(garden.Set(base,plant)&&garden.Set(tip,Block::Stone)&&garden.Get(base.x,base.y,base.z)==Block::Air,"replace upper cell");
+            require(!garden.Set({base.x,Ceiling,base.z},plant),"tall grass at build limit");
+        }
+    }
+    attachmentTrials(argv[1]);
+    lightingInvalidationTrials();
+    VoxelWorld w({"Test valley",Mode::Survival,138921,1,1,TerrainPreset::Legacy});while(!w.Ready())w.GenerateRows(7);
+    Cell chamber=caveTrials(w);
+    w.player.x=chamber.x+.5f;w.player.y=chamber.y+1;w.player.z=chamber.z+.5f;
+    auto caveFile=std::filesystem::path(argv[1])/"underground.realm";
+    require(w.Save(caveFile),"save player inside a cave");VoxelWorld caveCopy({});
+    require(caveCopy.Restore(caveFile)&&caveCopy.CaveAir(chamber.x,chamber.y,chamber.z),"restore player and carved terrain inside a cave");
+    std::cout<<"PASS: save and restore while underground."<<std::endl;
+    std::array<int,5> regions{};int low=Ceiling,high=Bottom;int64_t fingerprint=0;
+    for(int z=0;z<Side;++z)for(int x=0;x<Side;++x){auto col=w.At(x,z);regions[int(col.region)]++;low=std::min(low,int(col.height));high=std::max(high,int(col.height));fingerprint+=int64_t(col.height)*(1+z*Side+x);
+        require(w.Get(x,Bottom,z)==Block::Bedrock&&w.Get(x,Bottom+1,z)==Block::Deep,"deep layers");}
+    require(std::all_of(regions.begin(),regions.end(),[](int n){return n>0;}),"biomes");
+    require(!w.Set({1,-301,1},Block::Stone)&&!w.Set({1,301,1},Block::Stone)&&!w.Set({1,-300,1},Block::Air),"vertical bounds");
+    require(w.Set({8,300,8},Block::Stone)&&w.Set({8,300,8},Block::Air),"ceiling block");
+    bool foundRiverFlow=false;
+    for(int z=2;z<Side-2&&!foundRiverFlow;++z)for(int x=46;x<90;++x)
+        if(w.Current(x,RiverCellY,z)[2]>.20f){foundRiverFlow=true;break;}
+    require(foundRiverFlow,"generated river carries current before a block is edited");
+    const int floor=200;
+    for(int z=40;z<=44;++z)for(int x=40;x<=44;++x){w.Set({x,floor,z},Block::Stone);
+        if(x==40||x==44||z==40||z==44)w.Set({x,floor+1,z},Block::Stone);}
+    auto mass=w.Volume();require(w.AddWater({42,204,42},Full)==Full,"pour");
+    require(w.AddWater({42,204,42},Full)==0&&w.AddWater({42,200,42},Full)==0,"capacity");
+    for(int n=0;n<42;++n){w.Flow();require(w.Volume()==mass+Full,"mass conservation");}
+    require(!w.Water(42,204,42)&&w.Water(41,201,42)>0,"gravity and spread");
+    int filled=0;for(int z=41;z<=43;++z)for(int x=41;x<=43;++x)filled+=w.Water(x,201,z);require(filled==Full,"sealed basin");
+    require(w.Set({42,floor,42},Block::Air),"open drain");for(int i=0;i<12;++i)w.Flow();
+    int inBasin=0;for(int z=41;z<=43;++z)for(int x=41;x<=43;++x)inBasin+=w.Water(x,201,z);
+    require(inBasin<Full&&w.Volume()==mass+Full,"water reacts to excavations");
+    require(w.AddWater({50,210,50},13)==13,"water for displacement");auto before=w.Volume();
+    require(w.Set({50,210,50},Block::Stone)&&w.Volume()==before&&!w.Water(50,210,50),"solid displaces water conservatively");
+    for(Cell d:{Cell{1,0,0},Cell{-1,0,0},Cell{0,1,0},Cell{0,-1,0},Cell{0,0,1},Cell{0,0,-1}})w.Set({55+d.x,210+d.y,55+d.z},Block::Stone);
+    require(w.AddWater({55,210,55},16)==16,"sealed water");
+    before=w.Volume();require(!w.Set({55,210,55},Block::Stone)&&w.Volume()==before&&w.Water(55,210,55)==16,"sealed displacement is atomic");
+    require(w.Set({50,202,50},Block::Mud)&&w.Set({51,202,50},Block::Gravel),"editable riverbank materials");
+    {
+        VoxelWorld frontier({"Frontier",Mode::Survival,95431,1,2,TerrainPreset::Legacy});frontier.GenerateRows(Side);
+        auto far=frontier.ScenerySnapshot({-6,13});far.GenerateScenery();
+        frontier.StreamAround(-84.5f,217.5f);
+        for(int z=13*Chunk;z<14*Chunk;++z)for(int x=-6*Chunk;x<-5*Chunk;++x){
+            require(far.At(x,z).height==frontier.At(x,z).height,"block-scale streaming uses exact procedural heights");
+            for(int y=far.At(x,z).height;y<=far.At(x,z).height+24;++y){
+                auto a=far.Get(x,y,z),b=frontier.Get(x,y,z);
+                if(a!=b)std::cerr<<"scenery mismatch at "<<x<<","<<y<<","<<z<<": "<<int(a)<<" vs "<<int(b)<<"\n";
+                require(a==b,"worker scenery matches generated in-world blocks");
+            }
+        }
+        auto chart=far.SurveySurface({-6,13});
+        for(int z=0;z<Chunk;++z)for(int x=0;x<Chunk;++x){int h;auto block=frontier.MapSurface(-6*Chunk+x,13*Chunk+z,h);
+            auto sample=chart[(z+SurveyHalo)*SurveyWidth+x+SurveyHalo];require(sample.surface==h&&sample.block==block,"map matches loaded scene material and exact canopy height");
+        }
+        Cell placed{-85,209,217};
+        require(frontier.Explored(placed.x,placed.z)&&VoxelWorld::Decode(VoxelWorld::Key(placed.x,placed.y,placed.z))==placed,"signed streamed cells");
+        require(frontier.Set({placed.x,placed.y-1,placed.z},Block::Sand),"pond bottom");
+        require(!frontier.Set(placed,Block::Flower)&&!frontier.Set(placed,Block::Pondweed),"sand excludes meadow flowers and dry pondweed");
+        require(frontier.AddWater(placed,Full)==Full&&frontier.Set(placed,Block::Pondweed),"submerged pondweed rooted in sand");
+        require(frontier.Set(placed,Block::Air)&&frontier.Water(placed.x,placed.y,placed.z)==Full,"harvest water plant");
+        frontier.player.x=-84.5f;frontier.player.z=217.5f;frontier.player.y=210;
+        auto path=std::filesystem::path(argv[1])/"frontier.realm";require(frontier.Save(path),"save frontier");
+        VoxelWorld copy({});require(copy.Restore(path)&&copy.Explored(-85,217)&&copy.Volume()==frontier.Volume()&&copy.player.x<0,"restore generated frontier and water");
+        Cell source{62,185,63};frontier.Set({62,184,63},Block::Stone);
+        for(auto wall:{Cell{61,185,63},Cell{62,185,62},Cell{62,185,64}})frontier.Set(wall,Block::Stone);
+        frontier.AddWater(source,Full);frontier.Flow();require(frontier.Current(62,185,63)[0]>0,"current follows open channel");
+        frontier.player={};frontier.player.x=62.5f;frontier.player.y=185.001f;frontier.player.z=63.5f;
+        PlayerMotion drift;for(int i=0;i<25;++i)drift.Update(frontier,{},1.f/120);
+        require(frontier.player.x>62.54f,"water pushes an idle swimmer");
+        std::cout<<"PASS: negative chunks, water plants, current, frontier save and restore.\n";
+    }
+    {
+        w.Set({62,200,64},Block::Sand);w.Set({63,200,64},Block::Mud);
+        FootEffects feet;
+        std::array<SoleContact,2> soles={SoleContact{{62.88f,201.003f,64.5f},-.12f},SoleContact{{63.12f,201.003f,64.5f},.12f}};
+        auto check=[&](Block left,Block right){
+            feet.Step(w,soles,0,true,1.f/60);
+            if(feet.Contacts()!=std::array<Block,2>{left,right})
+                std::cerr<<"sole expected "<<int(left)<<","<<int(right)<<" found "<<int(feet.Contacts()[0])<<","<<int(feet.Contacts()[1])<<"\n";
+            require(feet.Contacts()==std::array<Block,2>{left,right},"independent sole contact");
+        };
+        check(Block::Sand,Block::Mud);check(Block::Air,Block::Air);
+        soles[0].point.y+=.22f;check(Block::Air,Block::Air);
+        soles[0].point.y-=.22f;check(Block::Sand,Block::Air);
+        soles[1].point.y+=.22f;check(Block::Air,Block::Air);
+        soles[1].point.y-=.22f;check(Block::Air,Block::Mud);
+        std::cout<<"PASS: both standing soles, independently lifted and replanted feet.\n";
+    }
+    {
+        VoxelWorld grove({"Boughs",Mode::Survival,138921,1,2,TerrainPreset::Legacy});grove.GenerateRows(Side);
+        int boughs=0,roots=0,forks=0,twigForks=0;Cell legacyWater{};
+        std::array<int,2> joined{};
+        constexpr int dx[]={1,0,-1,0},dz[]={0,-1,0,1};
+        for(int ch=0;ch<Grid*Grid;++ch)for(auto k:grove.Extras(ch)){
+            auto c=VoxelWorld::Decode(k);auto b=grove.Get(c.x,c.y,c.z);
+            if(TreePart(b)){if(!IsRoot(b)){++boughs;legacyWater=c;}else ++roots;}
+            int id=int(b)-FirstTreeLink;if(id<0)continue;
+            int shape=id/4,stage=shape/9%3,dir=id%4,turn=shape/3%3-1,out=(dir+turn+4)%4;
+            if(shape>=56){
+                if(shape<58){int arm=(dir+(shape==56?3:1))%4;
+                    if(grove.Get(c.x+dx[dir],c.y,c.z+dz[dir])==TwigTip(dir)&&grove.Get(c.x+dx[arm],c.y,c.z+dz[arm])==TwigTip(arm))++twigForks;}
+                continue;
+            }
+            if(shape>=54){
+                int arm=(dir+(shape==54?3:1))%4;
+                auto terminal=[&](int d){int id=int(grove.Get(c.x+dx[d],c.y,c.z+dz[d]))-FirstTreeLink;return id>=72&&id<108&&id%4==d;};
+                if(terminal(dir)&&terminal(arm))++forks;
+                continue;
+            }
+            if(stage<2){
+                int next=int(grove.Get(c.x+dx[out],c.y+shape%3-1,c.z+dz[out]))-FirstTreeLink;
+                if(next>=0&&next%4==out&&next/36%3==stage+1&&next/108==id/108)++joined[IsRoot(b)];
+            }
+        }
+        require(joined[0]>100&&joined[1]>50,"both tree paths join successive size classes in generated terrain");
+        require(forks>5&&twigForks>5,"generated secondary forks feed two thinner twigs in different blocks");
+        require(boughs>0&&roots>0,"mature trees carry branches and buttress roots");
+        auto legacy=std::filesystem::path(argv[1])/"legacy-tree-water.realm";
+        {
+            std::ofstream fixture(legacy);
+            fixture<<"ASHEN_WORLD_2\n\"Grove\" 0 138921 1 2\n80.5 18 104.5 0 0 0 100 0\n0 1 0 0";
+            for(int i=0;i<BeltSlots;++i)fixture<<" 0 0";
+            fixture<<'\n'<<VoxelWorld::Key(legacyWater.x,legacyWater.y,legacyWater.z)<<" 12\n";
+        }
+        VoxelWorld old({});require(old.Restore(legacy)&&old.Water(legacyWater.x,legacyWater.y,legacyWater.z)==12&&!IsSolid(old.Get(legacyWater.x,legacyWater.y,legacyWater.z)),"saved water wins over newly generated branches");
+        grove.Set({89,199,85},Block::Sand);grove.Drop({89,202,85},Block::BranchW);
+        for(int i=0;i<180;++i)grove.StepDrops(1.f/60);
+        require(grove.drops.size()==1&&std::abs(grove.drops[0].y-200.005f)<.03f,"placed drop rests on surface");
+        auto path=std::filesystem::path(argv[1])/"loose.realm";grove.Chart(53);require(grove.Save(path),"save drops");
+        VoxelWorld resumed({});require(resumed.Restore(path)&&resumed.drops.size()==1&&resumed.drops[0].kind==Block::BranchW&&resumed.charted==grove.charted,"restore exact dropped variant and survey");
+        auto d=resumed.drops.front();resumed.player.x=d.x;resumed.player.y=d.y;resumed.player.z=d.z;
+        resumed.player.x+=1.85f;
+        require(resumed.StepDrops(.08f)==0&&resumed.drops.size()==1&&resumed.drops[0].x>d.x+.03f&&resumed.drops[0].y>d.y,"visible pickup flight before inventory changes");
+        require(resumed.StepDrops(.8f)==1&&resumed.drops.empty()&&resumed.player.belt[0].type==Block::BranchE,"pickup from almost two blocks away");
+        resumed.player.pack[0]={Block::Sand,12};
+        require(resumed.TossSlot(9,1)&&resumed.player.pack[0].amount==11,"Q removes one");
+        require(resumed.TossSlot(9,11)&&!resumed.player.pack[0].amount&&!resumed.TossSlot(9,1),"outside drop removes a stack once");
+        require(resumed.Save(path)&&resumed.Restore(path)&&resumed.drops.size()==2&&resumed.drops.back().amount==11,"restore thrown stacks");
+        auto& stackDrop=resumed.drops.back();
+        stackDrop.x=resumed.player.x;stackDrop.y=resumed.player.y+resumed.player.Height()*.55f-.15f;stackDrop.z=resumed.player.z;
+        require(!resumed.StepDrops(.01f),"thrown stack pickup delay");
+        for(int slot=0;slot<TotalSlots;++slot)resumed.player.Slot(slot)={Block::Stone,StackLimit};
+        resumed.player.pack[0]={Block::Sand,StackLimit-3};
+        stackDrop.age=2;
+        require(resumed.StepDrops(.01f)==3&&resumed.drops.back().amount==8,"partial pickup leaves correct remainder");
+        resumed.player.pack[1]={};
+        require(resumed.StepDrops(.01f)==8&&resumed.player.pack[1].amount==8,"pick up the remainder");
+        resumed.drops.clear();
+        auto& p=resumed.player;
+        p.x=-19.5f;p.y=200.f;p.z=30.5f;
+        for(int x=-21;x<=-14;++x)for(int z=29;z<=32;++z)resumed.Set({x,199,z},Block::Stone);
+        resumed.drops={{Block::MeadowGrass,-16.15f,200.005f,30.5f,0,0,0,3,63},
+                       {Block::MeadowGrass,-15.85f,200.005f,30.5f,0,0,0,3,6},
+                       {Block::Flower,-16.f,200.005f,30.5f,0,0,0,3,2},
+                       {Block::MeadowGrass,-17.85f,200.005f,32.5f,0,0,0,3,4}};
+        resumed.StepDrops(.26f);
+        require(resumed.drops.size()==4 && resumed.drops[0].amount==64 && resumed.drops[1].amount==5 &&
+                resumed.drops[2].kind==Block::Flower && resumed.drops[2].amount==2 && resumed.drops[3].amount==4,
+                "merge exact IDs across chunk seam within local cells, retain overflow and distant drops");
+        require(resumed.Save(path)&&resumed.Restore(path)&&resumed.drops[0].amount==64&&resumed.drops[1].amount==5,"restore merged stack counts");
+        for(int slot=0;slot<TotalSlots;++slot)p.Slot(slot)={Block::Stone,StackLimit};
+        p.x=-17.15f;
+        resumed.StepDrops(.4f);
+        require(resumed.drops.size()==4 && std::abs(resumed.drops[0].x+16.15f)<.001f,"full bag leaves drop on ground");
+        p.pack[0]={};p.x=-18.20f;
+        resumed.StepDrops(.4f);
+        require(std::abs(resumed.drops[0].x+16.15f)<.001f,"drop outside two blocks stays put");
+        resumed.Set({-18,200,30},Block::Stone);resumed.Set({-18,201,30},Block::Stone);
+        p.x=-18.1f;
+        resumed.StepDrops(.4f);
+        require(std::abs(resumed.drops[0].x+16.15f)<.001f,"wall blocks attraction within reach");
+        p.pack[0]={};resumed.drops.clear();
+        Cell base{-16,203,30};
+        for(auto b:{SlabFor(Block::Stone),StairState(FirstStair,0,false),StairState(FirstStair,0,true)}){
+            resumed.Set(base,b);
+            for(float u:{.25f,.75f}){
+                float x=base.x+u,z=base.z+.25f;
+                float top=base.y+BlockSurface(b,u,.25f);
+                p.x=x;p.y=top;p.z=z+4;
+                resumed.drops={{Block::Wood,x,top+.42f,z,0,0,0,2}};
+                resumed.StepDrops(.6f);
+                require(std::abs(resumed.drops[0].y-top)<.001f,"loose item settles on actual tread");
+                require(resumed.ClearDropPath({p.x,p.y+p.Eye(),p.z},{x,top+.16f,z}),"holo line reaches settled item");
+                p.z=z+1.5f;
+                require(resumed.StepDrops(1.f)==1&&resumed.drops.empty(),"attraction and pickup above either tread or slab");
+            }
+        }
+        require(resumed.ClearDropPath({-16.4f,203.25f,30.25f},{-15.75f,203.25f,30.25f})&&
+                !resumed.ClearDropPath({-16.4f,203.25f,30.25f},{-15.25f,203.25f,30.25f}),"clear below overhang, blocked by stair riser");
+        resumed.Set(base,SlabFor(Block::Grass));
+        p.z=36;
+        resumed.drops={{Block::Wood,-15.75f,203.505f,30.25f,0,0,0,2,3},{Block::Wood,-15.25f,203.505f,30.75f,0,0,0,2,2}};
+        resumed.StepDrops(.25f);
+        require(resumed.drops.size()==1&&resumed.drops[0].amount==5,"merge drops across top of a slab");
+        std::cout<<"PASS: "<<boughs<<" branches, "<<roots<<" roots, ground contact, persistent items and pickup.\n";
+    }
+    {
+        VoxelWorld state(w.recipe);state.GenerateRows(Side);auto& p=state.player;
+        require(p.SpendMana(37)&&!p.SpendMana(80)&&p.mana==63,"mana spending");
+        p.hunger=40;p.belt[0]={CactusFruit,2};p.selected=0;
+        require(p.EatSelected()&&p.hunger==64&&p.belt[0].amount==1,"consume one fruit");
+        for(int i=0;i<4;++i)p.fittings[i]={GearItem(WornKinds[i]),1};
+        require(p.Armor()==20,"armor from worn gear");p.Hit(20);require(p.health==92,"armor reduces damage");
+        p.GainExperience(227);p.stamina=23;
+        auto path=std::filesystem::path(argv[1])/"vitals.realm";
+        state.drops={{Block::Wood,p.x+5000,100,p.z,0,0,0,DropLifetime-1,2}};
+        require(state.Save(path),"save resources");VoxelWorld copy({});
+        require(copy.Restore(path)&&copy.player.mana==63&&copy.player.hunger==64&&copy.player.Level()==3&&copy.player.experience==227&&copy.player.stamina==23&&copy.player.Armor()==20,"restore all resources");
+        copy.StepDrops(.5f);require(copy.drops.size()==1,"drop kept before expiry");
+        copy.StepDrops(.5f);require(copy.drops.empty(),"remote stack expires at five minutes");
+        std::ifstream original(path);std::string legacy,line;
+        while(std::getline(original,line))if(!line.starts_with("vitals "))legacy+=line+"\n";
+        original.close();std::ofstream(path,std::ios::trunc)<<legacy;
+        require(copy.Restore(path)&&copy.player.experience==0&&copy.player.stamina==100&&copy.player.hunger==100&&copy.player.mana==100,"legacy vitals defaults");
+    }
+    {
+        auto stairs=StairItem(4);Cell p{63,205,64};
+        require(w.Set(p,StairState(stairs,0,false)),"place east stairs");
+        require(w.Set({64,205,64},StairState(StairItem(0),1,false))&&StairCorner(w.Get(63,205,64))==StairShape::OuterLeft,"outer corner across chunk border");
+        require(w.Set({64,205,64},Block::Air)&&StairCorner(w.Get(63,205,64))==StairShape::Straight,"remove stair restores straight");
+        require(w.Set({62,205,64},StairState(stairs,3,false))&&StairCorner(w.Get(63,205,64))==StairShape::InnerRight,"inner right stair");
+        require(w.Set({62,205,64},StairState(stairs,3,true))&&StairCorner(w.Get(63,205,64))==StairShape::Straight,"half separates stair corners");
+        for(int dir=0;dir<4;++dir)for(int shape=0;shape<5;++shape)for(bool top:{false,true}){
+            Block b=StairState(stairs,dir,top,StairShape(shape));int raised=0;
+            for(float x:{.25f,.75f})for(float z:{.25f,.75f}){
+                bool high=StairRaised(b,x,z);raised+=int(high);
+                require(BlockSurface(b,x,z)==(top||high?1.f:.5f)&&BlockBottom(b,x,z)==(top&&!high?.5f:0.f),"stair half occupancy");
+            }
+            require(raised==(shape==0?2:shape<=2?3:1),"stair corner footprint");
+        }
+        for(int i=0;i<9;++i)w.Set({100+i,199,73},Block::Stone);
+        for(int i=0;i<3;++i)w.Set({102+i,200+i,73},StairState(stairs,0,false));
+        auto& walker=w.player;walker=Traveler{};walker.x=101.35f;walker.y=200;walker.z=73.5f;walker.yaw=1.5707963f;
+        PlayerMotion climb;for(int tick=0;tick<48;++tick)climb.Update(w,{1},1.f/60);
+        require(walker.x>104.4f&&walker.y>=202.98f,"walk up successive stairs without jumping");
+        auto file=std::filesystem::path(argv[1])/"stairs.realm";require(w.Save(file),"stair save");
+        VoxelWorld restored({});require(restored.Restore(file)&&restored.Get(62,205,64)==w.Get(62,205,64),"inverted stair save round trip");
+        require(w.PlaceTimber({91,200,75},{90,200,75},Block::BranchE,0),"attach branch east");
+        require(w.PlaceTimber({91,200,74},{91,200,75},Block::BranchE,1),"turn north");
+        require(w.Get(91,200,75)==TreeLink(false,0,1,0,0)&&w.Get(91,200,74)==TreeLink(false,1,0,0,1),"branch sockets turn toward child");
+        require(w.PlaceTimber({91,201,75},{91,200,75},Block::BranchE,0)&&IsTimberJoint(w.Get(91,200,75))&&(TimberMask(w.Get(91,201,75))&32),"vertical branch connects both cells");
+        std::cout<<"PASS: stair corners, eight placements, half-step walking, saves and branch connections.\n";
+    }
+    playerTrials(w);bagTrials();w.player.pack[24]={Block::Wood,33};w.player.stance=Stance::Crouching;w.dayTime=897.625;
+    auto file=std::filesystem::path(argv[1])/"roundtrip.realm";w.player.belt[0]={Block::Stone,7};require(w.Save(file),"save");
+    w.player.belt[0].amount=12;w.player.selected=4;require(w.Save(file),"replace save");VoxelWorld back({});require(back.Restore(file),"load");
+    require(back.Get(50,202,50)==Block::Mud&&back.Get(51,202,50)==Block::Gravel,"riverbank save IDs");
+    require(back.Volume()==w.Volume()&&back.player.Count()==45&&back.player.pack[24].amount==33&&back.dayTime==897.625&&back.player.stance==Stance::Crouching&&back.player.selected==4&&back.player.belt[0].type==Block::Stone&&back.Get(42,200,42)==Block::Air&&back.Get(41,200,42)==Block::Stone,"saved changes");
+    VoxelWorld twin(w.recipe);twin.GenerateRows(Side);int64_t sig=0;for(int z=0;z<Side;++z)for(int x=0;x<Side;++x)sig+=int64_t(twin.At(x,z).height)*(1+z*Side+x);
+    require(sig==fingerprint,"repeatable seed");auto recipe=w.recipe;recipe.seed++;VoxelWorld other(recipe);other.GenerateRows(Side);sig=0;
+    for(int z=0;z<Side;++z)for(int x=0;x<Side;++x)sig+=int64_t(other.At(x,z).height)*(1+z*Side+x);require(sig!=fingerprint,"different seeds");
+    std::cout<<"PASS: terrain range "<<low<<".."<<high<<", five regions, voxel bounds, conserved "<<w.Volume()<<" fluid units, edited basin and save round trip.\n";
+} catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}

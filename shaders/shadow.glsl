@@ -1,0 +1,79 @@
+uniform sampler2D pointShadowAtlas;
+uniform int pointShadowPixels;
+uniform int shadowsEnabled;
+uniform int pcfRadius;
+
+float filteredShadow(sampler2D depthMap,vec2 uv,float compareDepth,vec2 gradient){
+    vec2 size=vec2(textureSize(depthMap,0));
+    vec2 pixel=uv*size-.5,base=floor(pixel+.5),fraction=pixel-base;
+    if(pcfRadius==0)return step(texelFetch(depthMap,ivec2(clamp(base,vec2(0.),size-1.)),0).r,compareDepth-dot(fraction,gradient));
+    float blocked=0.,weights=0.;
+    for(int x=-pcfRadius;x<=pcfRadius;++x)for(int y=-pcfRadius;y<=pcfRadius;++y){
+        vec2 offset=vec2(x,y);
+        vec2 kernel=max(vec2(0.),1.-abs(offset-fraction)/(float(pcfRadius)+.5));
+        float weight=kernel.x*kernel.y;
+        float depth=texelFetch(depthMap,ivec2(clamp(base+offset,vec2(0.),size-1.)),0).r;
+        blocked+=weight*step(depth,compareDepth+dot(offset-fraction,gradient));
+        weights+=weight;
+    }
+    return blocked/max(weights,.001);
+}
+
+float directionalShadow(sampler2D depthMap,mat4 lightVP,vec3 projected,vec3 faceNormal){
+    mat3 axes=transpose(mat3(lightVP));
+    vec3 u=axes[0],v=axes[1],z=axes[2];
+    float nz=dot(faceNormal,z);
+    if(abs(nz)<length(z)*.0001)return 0.;
+    vec2 size=vec2(textureSize(depthMap,0));
+    vec2 slope=vec2(dot(faceNormal,u)/dot(u,u),dot(faceNormal,v)/dot(v,v));
+    vec2 gradient=-slope*(dot(z,z)/nz)/size;
+    float bias=.00001+.006*(abs(gradient.x)+abs(gradient.y));
+    return filteredShadow(depthMap,projected.xy,projected.z-bias,gradient);
+}
+
+float pointShadow(vec4 source,vec3 position,vec3 N,vec3 L,int slot){
+    if(shadowsEnabled==0||pointShadowPixels==0)return 0.;
+    float pixels=float(pointShadowPixels);
+    vec3 ray=position-source.xyz;
+    vec3 magnitude=abs(ray);
+    float depth=max(magnitude.x,max(magnitude.y,magnitude.z));
+    float texel=2.*depth/(pixels-8.);
+    ray+=N*(.002+texel*(1.-max(dot(N,L),0.)));
+    magnitude=abs(ray);
+    depth=max(magnitude.x,max(magnitude.y,magnitude.z));
+    const float nearPlane=.035;
+    if(depth<=nearPlane||depth>=source.w)return 0.;
+    int face;
+    vec2 pos,plane;
+    if(magnitude.x>=magnitude.y&&magnitude.x>=magnitude.z){
+        face=ray.x>=0.?0:1;pos=vec2(face==0?-ray.z:ray.z,-ray.y);
+        plane=vec2(face==0?-N.z:N.z,-N.y);
+    }else if(magnitude.y>=magnitude.z){
+        face=ray.y>=0.?2:3;pos=vec2(ray.x,face==2?ray.z:-ray.z);
+        plane=vec2(N.x,face==2?N.z:-N.z);
+    }else{
+        face=ray.z>=0.?4:5;pos=vec2(face==4?ray.x:-ray.x,-ray.y);
+        plane=vec2(face==4?N.x:-N.x,-N.y);
+    }
+    vec2 uv=(vec2(face,slot)+.5+.5*pos/depth*(1.-8./pixels))/vec2(6.,float(textureSize(pointShadowAtlas,0).y)/pixels);
+    float compare=source.w/(source.w-nearPlane)*(1.-nearPlane/max(nearPlane,depth-.002));
+    vec2 gradient=source.w/(source.w-nearPlane)*nearPlane*2./(pixels-8.)*plane/max(.003,-dot(ray,N));
+    return filteredShadow(pointShadowAtlas,uv,compare,gradient);
+}
+
+uniform vec4 boltSource;
+float boltRadiance(vec3 position,vec3 normal,out vec3 L){
+    vec3 delta=boltSource.xyz-position;
+    float d=max(length(delta),.001);
+    L=delta/d;
+    if(d>=boltSource.w||dot(normal,L)<=0.)return 0.;
+    float visibility=1.-pointShadow(boltSource,position,normal,L,11);
+    return visibility*(1.-smoothstep(.70*boltSource.w,boltSource.w,d))*20./(1.+d*d*.00038);
+}
+
+const vec3 flameLight=vec3(4.5,1.95,.61);
+float directVisibility(float shadow){return 1.-shadow;}
+
+float flameFalloff(float distanceToSource,float radius){
+    return (1.-smoothstep(.75*radius,radius,distanceToSource))/(.35+.62*distanceToSource*distanceToSource);
+}

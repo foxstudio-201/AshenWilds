@@ -1,0 +1,744 @@
+Create world	Tạo thế giới
+Load world	Tải thế giới
+Character	Nhân vật
+Mods	Bản mod
+Settings	Cài đặt
+Quit game	Thoát game
+Display	Hiển thị
+Graphics	Đồ họa
+Advanced	Nâng cao
+Preferences	Tùy chọn
+Language	Ngôn ngữ
+Keyboard	Bàn phím
+Controller	Tay cầm
+Window	Cửa sổ
+Camera	Máy quay
+Quality	Chất lượng
+Lighting	Ánh sáng
+Effects	Hiệu ứng
+Image	Hình ảnh
+Sampling	Lấy mẫu
+Hardware	Phần cứng
+On	Bật
+Off	Tắt
+Walk forward	Đi tới
+Walk backward	Đi lùi
+Run forward	Chạy tới
+Run backward	Chạy lùi
+Fly forward	Bay tới
+Fly left	Bay sang trái
+Fly right	Bay sang phải
+Hover	Bay tại chỗ
+Crouch walk	Đi khom
+Lie on back	Nằm ngửa
+Lie face down	Nằm sấp
+Crawl prone	Trườn
+Idle	Đứng yên
+Crouch	Khom người
+Sit	Ngồi
+Jump	Nhảy
+Roll	Lộn người
+Fly	Bay
+Walk	Đi bộ
+Run	Chạy
+Neutral	Bình thường
+Smile	Mỉm cười
+Focused	Tập trung
+Surprised	Ngạc nhiên
+Sleepy	Buồn ngủ
+Blink	Chớp mắt
+Depth unavailable	Thiếu bộ đệm độ sâu
+Window mode	Chế độ cửa sổ
+Window size	Kích thước cửa sổ
+Borderless	Không viền
+Windowed	Cửa sổ
+Aspect ratio	Tỷ lệ khung hình
+Auto	Tự động
+Frame rate limit	Giới hạn FPS
+Unlimited	Không giới hạn
+Vertical sync	Đồng bộ dọc
+Show frame rate	Hiện FPS
+Camera drift	Chuyển động máy quay
+Follow cursor	Nhìn theo con trỏ
+Low	Thấp
+Medium	Trung bình
+High	Cao
+Ultra	Rất cao
+Custom	Tùy chỉnh
+Graphics preset	Cấu hình đồ họa
+Texture quality	Chất lượng vân bề mặt
+Low (original)	Thấp (gốc)
+Render scale	Tỷ lệ kết xuất
+Shadow maps	Bản đồ bóng đổ
+Indirect light (SSGI)	Ánh sáng gián tiếp (SSGI)
+Contact shadows (SSAO)	Bóng tiếp xúc (SSAO)
+Atmospheric fog	Sương khí quyển
+Bloom	Quầng sáng
+Subtle	Nhẹ
+Standard	Tiêu chuẩn
+Strong	Mạnh
+Light shafts (god rays)	Tia sáng xuyên sương
+Exposure	Phơi sáng
+Edge smoothing	Khử răng cưa
+Image sharpness	Độ sắc nét
+Texture filtering	Lọc vân bề mặt
+Pixel art	Đồ họa điểm ảnh
+Nearest	Điểm gần nhất
+Bilinear	Song tuyến tính
+Trilinear	Tam tuyến tính
+Shadow filtering	Lọc bóng
+Hard	Sắc cạnh
+Occlusion radius	Bán kính che khuất
+Near	Gần
+Wide	Rộng
+Renderer	Bộ kết xuất
+Unavailable	Chưa hỗ trợ
+Hardware ray tracing	Dò tia phần cứng
+World creation is in development.	Chức năng tạo thế giới đang được phát triển.
+World loading is in development.	Chức năng tải thế giới đang được phát triển.
+Worlds	Thế giới
+Motion	Chuyển động
+Expression	Biểu cảm
+Active	Đang dùng
+Playing	Đang phát
+Edit appearance	Sửa ngoại hình
+No model packs found.	Chưa có gói model.
+Version %s	Phiên bản %s
+Enter a name to continue.	Hãy nhập tên để tiếp tục.
+Could not save the name. Please try again.	Chưa lưu được tên. Hãy thử lại.
+Male	Nam
+Female	Nữ
+Name your character	Đặt tên nhân vật
+Rename character	Đổi tên nhân vật
+Character name	Tên nhân vật
+Type a name	Nhập tên
+Gender	Giới tính
+Continue	Tiếp tục
+Save name	Lưu tên
+Features	Diện mạo
+Clothing	Trang phục
+Accessories	Phụ kiện
+Appearance	Ngoại hình
+Palette	Bảng màu
+Custom color	Màu tùy chỉnh
+Left chest	Ngực trái
+Right chest	Ngực phải
+Mouth	Miệng
+Ears	Tai
+Human	Tai người
+Small	Tai nhỏ
+Elf points	Tai tiên nhọn
+Demon points	Tai quỷ
+Long elf	Tai tiên dài
+Brows	Lông mày
+Soft smile	Cười nhẹ
+Straight	Môi ngang
+Grin	Cười lộ răng
+Frown	Trễ môi
+Open	Mở miệng
+Fine	Mảnh
+Arched	Cong
+Cape artwork	Họa tiết áo choàng
+Back	Quay lại
+Cancel	Hủy
+Enter the wilds	Vào game
+Save appearance	Lưu ngoại hình
+Drag to turn  /  Space to preview motion	Kéo để xoay  /  Xem thử chuyển động
+Enter three or six hexadecimal digits.	Nhập ba hoặc sáu chữ số HEX.
+Hex color	Mã màu HEX
+Apply color	Áp dụng màu
+Import images	Nhập ảnh
+Paste image path + Enter	Dán đường dẫn ảnh rồi xác nhận
+Placement	Vị trí
+Layers	Lớp ảnh
+Lower	Hạ lớp
+Raise	Nâng lớp
+Remove	Gỡ lớp
+Size	Kích thước
+Angle	Góc xoay
+Opacity	Độ đục
+Drop an image here	Thả ảnh vào đây
+Done	Xong
+Age	Tuổi
+Back to title	Về màn hình chính
+Could not apply this skin.	Chưa áp dụng được ngoại hình này.
+Enter a character name.	Hãy nhập tên nhân vật.
+Could not save profile.	Chưa lưu được hồ sơ.
+Could not save appearance. Try again.	Chưa lưu được ngoại hình. Hãy thử lại.
+Could not read this image.	Không đọc được ảnh này.
+Could not store the image in this profile.	Chưa lưu được ảnh vào hồ sơ.
+Edit profile	Chỉnh sửa hồ sơ
+Player profile	Hồ sơ nhân vật
+Optional	Không bắt buộc
+Save profile	Lưu hồ sơ
+Update info	Sửa thông tin
+Unspecified	Chưa cung cấp
+Saved skins	Ngoại hình đã lưu
+Skin %02d  /  Active	Mẫu %02d  /  Đang dùng
+Skin %02d	Mẫu %02d
++ Create skin	+ Tạo ngoại hình
+Edit active skin	Sửa mẫu đang dùng
+The current model pack supplies your character.	Nhân vật đang dùng model từ gói mod.
+Could not save preferences.	Chưa lưu được tùy chọn.
+Stick dead zone	Vùng chết cần gạt
+Restore defaults	Khôi phục mặc định
+Press a keyboard key	Nhấn phím muốn gán
+Press a controller button	Nhấn nút tay cầm muốn gán
+Esc to cancel	Nhấn Esc để hủy
+Hair	Tóc
+Shaven	Đầu trọc
+Side sweep	Mái lệch
+Windswept	Tóc vuốt gió
+Braided crest	Tóc tết hai bên
+High knot	Búi cao
+Feather crop	Tóc ngắn đuôi tỉa
+Willow waves	Lọn sóng mềm
+Silk ponytail	Đuôi ngựa lụa
+Twin falls	Tóc buộc hai bên
+Elfin fringe	Mái tơ ngắn
+Woven circlet	Vương miện tóc
+Complexion	Nước da
+Natural	Tự nhiên
+Freckles	Tàn nhang
+Waymark	Vệt màu
+Cheek scar	Sẹo má
+Eyes	Mắt
+Classic	Cổ điển
+Almond	Hạnh nhân
+Nose	Mũi
+Button	Mũi tròn
+Aquiline	Mũi cao
+Top	Áo
+Bare	Để trần
+Ranger tunic	Áo kiểm lâm
+Court doublet	Áo cung đình
+Wayfarer coat	Áo lữ hành
+Legwear	Quần
+Travel shorts	Quần đùi
+Field trousers	Quần dài
+Riding breeches	Quần cưỡi ngựa
+Footwear	Giày
+Bare feet	Chân trần
+Trail boots	Ủng đường mòn
+High greaves	Ủng giáp cao
+Eyewear	Kính
+None	Không dùng
+Reading frames	Kính đọc
+Brass goggles	Kính đồng
+Monocle	Kính một mắt
+Cloak	Áo choàng
+Short mantle	Choàng ngắn
+Pilgrim cloak	Choàng hành hương
+Split-tail cloak	Choàng xẻ tà
+Honey	Mật ong
+Porcelain	Trắng sứ
+Rose	Hồng
+Sand	Vàng cát
+Copper	Đồng đỏ
+Umber	Nâu đất
+Mahogany	Gỗ gụ
+Ebony	Gỗ mun
+Match skin	Theo màu da
+Ink	Đen mực
+Chestnut	Nâu hạt dẻ
+Walnut	Nâu óc chó
+Wheat	Vàng lúa
+Old gold	Vàng cổ
+Ivory	Trắng ngà
+Oxblood	Đỏ rượu
+Ember	Đỏ than
+Juniper	Xanh bách
+Lagoon	Xanh ngọc
+Cobalt	Xanh côban
+Slate	Xám đá
+Silver	Bạc
+Amethyst	Tím thạch anh
+Heather	Tím thạch nam
+Leaf	Xanh lá
+Navigate up	Di chuyển lên
+Navigate down	Di chuyển xuống
+Navigate left	Di chuyển trái
+Navigate right	Di chuyển phải
+Confirm	Xác nhận
+Go back	Quay lại
+Next tab	Đổi thẻ
+Preview motion	Thử chuyển động
+Turn left	Xoay trái
+Turn right	Xoay phải
+Open profile	Mở hồ sơ
+Create skin	Tạo ngoại hình
+Previous color	Màu trước
+Next color	Màu kế tiếp
+No controller connected	Chưa kết nối tay cầm
+Unassigned	Chưa gán
+Up	Lên
+Down	Xuống
+Left	Trái
+Right	Phải
+D-pad up	D-pad lên
+D-pad down	D-pad xuống
+D-pad left	D-pad trái
+D-pad right	D-pad phải
+Space	Phím cách
+Delete	Xóa
+%s / %s   Navigate     %s   Select	%s / %s   Di chuyển     %s   Chọn
+%s   Category     %s / %s   Section     %s   Select     %s   Back	%s   Nhóm     %s / %s   Thẻ con     %s   Chọn     %s   Quay lại
+%s   Motion / Expression     %s   Preview     %s   Back	%s   Chuyển động / Biểu cảm     %s   Xem thử     %s   Quay lại
+%s   Select     %s   Back	%s   Chọn     %s   Quay lại
+Drag to turn  /  %s to preview motion	Kéo để xoay  /  %s để thử chuyển động
+This key is reserved.	Phím này dành cho thao tác hệ thống.
+Survival	Sinh tồn
+Creative	Sáng tạo
+Adventure	Phiêu lưu
+Endure the wilds	Sống giữa hoang dã
+Shape the land	Kiến tạo vùng đất
+Follow the ember	Lần theo tàn lửa
+Gather blocks, build shelter and watch your footing. Long falls cost health. Seek the ember shrine beyond the river.	Thu thập khối, dựng nơi trú ẩn và cẩn thận từng bước chân. Ngã từ trên cao sẽ mất máu. Hãy tìm đền Tàn Lửa bên kia dòng sông.
+Fly above the canopy. Place unlimited stone, timber and water, or carve through the mountain to shape your own realm.	Bay trên tán cây. Đặt đá, gỗ và nước tùy thích, hay đào xuyên lòng núi để kiến tạo thế giới của riêng bạn.
+The land is protected. Follow the shrine marker through the valley and rekindle the ember left by the first pilgrims.	Vùng đất được bảo hộ. Hãy theo dấu ngôi đền qua thung lũng, thắp lại tàn lửa của những người hành hương đầu tiên.
+I remember two seas, each beneath a different sky. When their worlds touched, every bell in the dark rang once.	Ta nhớ hai biển cả dưới hai bầu trời. Khi hai thế giới chạm nhau, muôn tiếng chuông trong bóng tối cùng ngân một hồi.
+From their ashes rose a shore without a name. Beneath its roots the last fire is fading, and the hollow stars are listening.	Từ tro tàn ấy, một bến bờ vô danh trỗi dậy. Dưới những rễ cây, ngọn lửa cuối cùng đang lụi dần. Những vì sao rỗng đang lắng nghe.
+You are the spark that crossed the silence. Find the ember shrine in the valley. Give its flame a reason to burn again.	Ngươi là đốm lửa đã vượt qua cõi lặng. Hãy tìm đền Tàn Lửa trong thung lũng. Hãy cho ngọn lửa ấy một lý do để cháy lần nữa.
+Rolling hills	Đồi thoải
+Mountain ranges	Dãy núi
+High peaks	Núi cao
+Sparse	Thưa
+Lush	Rậm rạp
+Meadow	Đồng cỏ
+Woodland	Rừng
+Highland	Cao nguyên
+Alpine	Đỉnh tuyết
+Riverbank	Bờ sông
+Could not save this world.	Không lưu được thế giới này.
+Could not open this world.	Không mở được thế giới này.
+Enter a world name.	Hãy nhập tên thế giới.
+Use a seed from 0 to 4294967295.	Nhập mã hạt giống từ 0 đến 4294967295.
+Game menu	Menu trò chơi
+Resume	Tiếp tục
+Save and return to title	Lưu và về màn hình chính
+Shrine rekindled	Đã thắp lửa ngôi đền
+Ember shrine  %d m	Đền Tàn Lửa  %d m
+Stone	Đá
+Timber	Gỗ
+Water	Nước
+In hand	Đang cầm
+Health %d    Blocks %d	Máu %d    Khối %d
+The valley remembers your flame.	Thung lũng sẽ ghi nhớ ngọn lửa của bạn.
+Reach the shrine and rekindle its flame.	Tìm ngôi đền và thắp lại ngọn lửa.
+Keeper of the Last Bell	Người giữ tiếng chuông cuối
+Travelers	Lữ khách
+Surveying terrain	Đang chụp địa hình
+Remove saved world?	Xóa thế giới đã lưu?
+Delete world	Xóa thế giới
+Could not remove this world.	Không thể xóa thế giới này.
+Returning to the valley	Trở về thung lũng
+Generating terrain	Đang tạo địa hình
+The twin worlds	Hai thế giới song sinh
+The sundering	Đại phân ly
+Echoes of the first age	Vọng âm thuở khởi nguyên
+A star returns to earth	Vì sao đáp xuống trần gian
+Saved worlds	Thế giới đã lưu
+Choose a game mode	Chọn chế độ chơi
+Tab  /  Mode info	Tab  /  Thông tin chế độ
+No worlds have been created yet.	Bạn chưa tạo thế giới nào.
+World name	Tên thế giới
+Advanced settings	Tùy chỉnh nâng cao
+Type a world name	Nhập tên thế giới
+Random	Ngẫu nhiên
+World seed	Hạt giống thế giới
+Vegetation	Thảm thực vật
+Terrain	Địa hình
+%s move   %s / %s fly   1-3 material   LMB break   RMB place	%s di chuyển   %s / %s bay   1-3 vật liệu   Chuột trái phá   Chuột phải đặt
+%s move   %s jump / swim   LMB gather   RMB build   %s shrine	%s di chuyển   %s nhảy / bơi   Chuột trái thu thập   Chuột phải xây   %s thắp lửa
+%s move   %s jump / swim   %s rekindle shrine	%s di chuyển   %s nhảy / bơi   %s thắp lửa
+Move forward	Đi tới
+Move backward	Đi lùi
+Strafe left	Đi sang trái
+Strafe right	Đi sang phải
+Jump / ascend	Nhảy / bay lên
+Descend	Bay xuống
+Sprint	Chạy nhanh
+Break block	Phá khối
+Place block	Đặt khối
+Rekindle shrine	Thắp lửa ngôi đền
+Next material	Đổi vật liệu
+Pause world	Tạm dừng thế giới
+Grass block	Khối cỏ
+Loam	Đất mùn
+River sand	Cát sông
+Snow	Tuyết
+Bedrock	Đá nền
+Leaves	Lá cây
+Pine needles	Lá thông
+Ember shrine	Đền Tàn Lửa
+Flagstone	Đá lát
+Carved stone	Đá chạm khắc
+Ember ore	Quặng hổ phách
+Inventory	Túi đồ
+Backpack	Ngăn chứa
+Hotbar	Thanh vật phẩm
+Sneak / descend	Đi khom / lặn xuống
+Back to pause menu	Về menu tạm dừng
+
+Change perspective	Đổi góc nhìn
+Orbit camera	Xoay camera quanh nhân vật
+Gravel	Sỏi
+Mud	Bùn
+Tread water	Đạp nước tại chỗ
+Breaststroke	Bơi ếch chậm
+Front crawl	Bơi sải nhanh
+Dive down	Lặn xuống
+Ray-traced contact shadows	Bóng tiếp xúc dò tia
+Balanced	Cân bằng
+Performance	Hiệu năng
+Controlled by DLSS	Do DLSS điều chỉnh
+First-person view	Góc nhìn thứ nhất
+Hand and item	Bàn tay và vật phẩm
+Full body	Toàn thân
+Meadow grass	Cỏ đồng
+Wildflower	Hoa dại
+Fern	Dương xỉ
+Marsh reed	Sậy ven nước
+Pondweed	Rong nước
+World map	Bản đồ thế giới
+Drag to pan  •  Scroll to zoom  •  Home to center	Kéo để di chuyển  •  Cuộn để thu phóng  •  Home để về vị trí của bạn
+View distance	Tầm nhìn
+2 chunks	2 chunk
+3 chunks	3 chunk
+4 chunks	4 chunk
+5 chunks	5 chunk
+chunks	chunk
+Oak bough	Cành sồi
+Buttress root	Rễ bạnh
+Plantable vegetation	Thực vật có thể trồng
+Timber from a tree	Gỗ từ thân và nhánh cây
+Loose terrain material	Vật liệu địa hình rời
+Tree canopy	Tán lá cây
+Mineral deposit	Khối khoáng sản
+Terrain block	Khối địa hình
+Mining  %.2f s	Thời gian phá  %.2f giây
+My location	Vị trí của tôi
+Supernova	Siêu tân tinh
+Black hole	Hố đen
+Decrus-024 | Binary system	Decrus-024 | Hệ sao đôi
+Drop item	Thả vật phẩm
+Cave grass	Cỏ hang
+Dry grass	Cỏ khô
+Gnarled grass	Cỏ xoắn
+Jungle grass	Cỏ rừng rậm
+Lush grass	Cỏ xanh mướt
+Poisoned grass	Cỏ độc
+Rocky grass	Cỏ vùng đá
+Wild sharp grass	Cỏ lá sắc
+Snowy grass	Cỏ phủ tuyết
+Wet grass	Cỏ đất ngập nước
+Winter grass	Cỏ mùa đông
+Creative catalogue	Kho sáng tạo
+All items	Tất cả vật phẩm
+Masonry	Khối xây
+Equipment	Trang bị
+Search items	Tìm vật phẩm
+No matching items	Không tìm thấy vật phẩm
+Backpack full	Túi đồ đã đầy
+Artifacts	Cổ vật
+Head	Đầu
+Torso	Thân
+Legs	Quần
+Feet	Chân
+Left ear	Tai trái
+Right ear	Tai phải
+Neck	Cổ
+Left wrist	Cổ tay trái
+Right wrist	Cổ tay phải
+Left ring	Nhẫn tay trái
+Right ring	Nhẫn tay phải
+Waist	Hông
+Ankles	Cổ chân
+Back slot	Lưng
+Crafting	Chế tạo
+Craft	Chế tạo
+Crafting in progress	Đang chế tạo
+Equip an artisan field pack	Đeo ba lô thợ thủ công để mở thêm 2 ô
+Tracker hood	Mũ trùm thợ săn
+Copper circlet	Vương miện đồng
+Amber earring	Khuyên tai hổ phách
+River pendant	Mặt dây chuyền sông
+Bronze cuff	Vòng cổ tay đồng
+Ember ring	Nhẫn tàn lửa
+Utility belt	Đai dụng cụ
+Trail anklet	Lắc chân lữ hành
+Artisan field pack	Ba lô thợ thủ công
+Wearable item	Vật phẩm có thể đeo
+Recipe	Công thức
+Output	Thành phẩm
+Traveler	Lữ khách
+Torch	Đuốc
+Default terrain	Mặc định
+Superflat	Siêu phẳng
+Large Biomes	Quần xã lớn
+Amplified	Khuếch đại
+Enter a signed 64-bit seed.	Nhập hạt giống là số nguyên có dấu 64 bit.
+Lava	Dung nham
+Badlands	Đất xói mòn
+Bamboo jungle	Rừng tre
+Beach	Bãi biển
+Birch forest	Rừng bạch dương
+Cherry grove	Rừng anh đào
+Cold ocean	Đại dương lạnh
+Dappled forest	Rừng đốm nắng
+Dark forest	Rừng rậm tối
+Deep cold ocean	Đại dương lạnh sâu
+Deep dark	Vực tối
+Deep frozen ocean	Đại dương băng sâu
+Deep lukewarm ocean	Đại dương ôn hòa sâu
+Deep ocean	Đại dương sâu
+Desert	Sa mạc
+Dripstone caves	Hang thạch nhũ
+Eroded badlands	Đất xói mòn dạng tháp
+Flower forest	Rừng hoa
+Forest	Rừng
+Frozen ocean	Đại dương băng
+Frozen peaks	Đỉnh núi băng
+Frozen river	Sông đóng băng
+Grove	Rừng thông tuyết
+Ice spikes	Đồng tháp băng
+Jagged peaks	Đỉnh núi lởm chởm
+Jungle	Rừng nhiệt đới
+Lukewarm ocean	Đại dương ôn hòa
+Lush caves	Hang xanh
+Mangrove swamp	Rừng ngập mặn
+Mushroom fields	Đồng nấm
+Ocean	Đại dương
+Old growth birch forest	Rừng bạch dương cổ thụ
+Old growth pine taiga	Rừng thông cổ thụ
+Old growth spruce taiga	Rừng vân sam cổ thụ
+Pale garden	Vườn nhạt màu
+Plains	Đồng bằng
+River	Sông
+Savanna	Thảo nguyên khô
+Savanna plateau	Cao nguyên cỏ khô
+Snowy beach	Bãi biển tuyết
+Snowy plains	Đồng bằng tuyết
+Snowy slopes	Sườn núi tuyết
+Snowy taiga	Rừng lá kim phủ tuyết
+Sparse jungle	Rừng nhiệt đới thưa
+Stony peaks	Đỉnh núi đá
+Stony shore	Bờ biển đá
+Sulfur caves	Hang lưu huỳnh
+Sunflower plains	Đồng hoa hướng dương
+Swamp	Đầm lầy
+Taiga	Rừng lá kim
+Warm ocean	Đại dương ấm
+Windswept forest	Rừng lộng gió
+Windswept gravelly hills	Đồi sỏi lộng gió
+Windswept hills	Đồi lộng gió
+Windswept savanna	Thảo nguyên lộng gió
+Wooded badlands	Đất xói mòn có rừng
+Highlands	Vùng cao
+Cactus stem	Thân xương rồng
+Cactus crown	Ngọn xương rồng
+Cactus arm	Nhánh xương rồng
+Sand slab	Phiến cát
+Grass slab	Phiến đất phủ cỏ
+Loam slab	Phiến đất
+Stone slab	Phiến đá
+Slate slab	Phiến đá phiến
+Snow slab	Phiến tuyết
+Gravel slab	Phiến sỏi
+Mud slab	Phiến bùn
+Bedrock slab	Phiến đá nền
+Ember ore slab	Phiến quặng hổ phách
+Flagstone slab	Phiến đá lát
+Carved stone slab	Phiến đá chạm khắc
+Stick	Cành cây
+Cactus flower	Hoa xương rồng
+Cactus fruit	Quả xương rồng
+Flowering cactus	Xương rồng nở hoa
+Fruiting cactus	Xương rồng có quả
+Open chat	Mở trò chuyện
+Message or /help	Nhập tin nhắn hoặc /help
+World commands	Lệnh thế giới
+Usage	Cú pháp
+Game mode	Chế độ chơi
+Local weather	Thời tiết tại đây
+World time	Thời gian thế giới
+Coordinates	Tọa độ
+Teleported	Đã dịch chuyển
+Health restored.	Đã hồi sức.
+Items cleared	Số vật phẩm đã xóa
+Inventory full	Túi đồ đã đầy
+Item received	Đã nhận vật phẩm
+Unknown item.	Không tìm thấy vật phẩm.
+Unknown command. Type /help.	Lệnh không hợp lệ. Nhập /help để xem danh sách.
+No matching front nearby.	Chưa tìm thấy vùng thời tiết phù hợp.
+survival	Sinh tồn
+creative	Sáng tạo
+adventure	Phiêu lưu
+clear	Trời quang
+rain	Mưa
+thunder	Giông sét
+tornado	Lốc xoáy
+World chat	Trò chuyện trong thế giới
+Health	Máu
+Mana	Năng lượng phép
+Stamina	Thể lực
+Hunger	Độ no
+Armor	Giáp
+XP · Lv %d	EXP · Cấp %d
+Food	Thức ăn
+Restores 24 hunger	Hồi 24 điểm no
+Crafting ingredient	Nguyên liệu chế tạo
+Light source	Nguồn sáng
+Clouds	Mây
+Classic clouds	Mây cổ điển
+Volumetric clouds	Mây thể tích
+Collected from tumbleweeds	Thu được từ bụi cây lăn
+Wood planks	Ván gỗ
+Wooden stairs	Cầu thang ván gỗ
+Stone stairs	Cầu thang đá
+Slate stairs	Cầu thang đá phiến
+Flagstone stairs	Cầu thang đá lát
+Carved stone stairs	Cầu thang đá chạm
+Grass stairs	Cầu thang khối cỏ
+Mud stairs	Cầu thang bùn
+Ember ore stairs	Cầu thang quặng hổ phách
+Bedrock stairs	Cầu thang đá nền
+Building stairs	Cầu thang xây dựng
+Building material	Vật liệu xây dựng
+Tall fir log	Gỗ thông cao
+Tall fir needles	Lá thông cao
+Fir bough	Cành thông
+Fir root	Rễ thông
+Elderwood log	Gỗ đại thụ
+Elderwood leaves	Lá đại thụ
+Elderwood bough	Cành đại thụ
+Elderwood root	Rễ đại thụ
+Cherry log	Gỗ anh đào
+Cherry blossoms	Tán hoa anh đào
+Cherry bough	Cành anh đào
+Cherry root	Rễ anh đào
+Spring	Xuân
+Summer	Hạ
+Autumn	Thu
+Winter	Đông
+Season	Mùa
+Clear night	Đêm quang
+Cloudy	Nhiều mây
+Snowfall	Tuyết rơi
+Floe ice	Băng trôi giòn
+Floe ice slab	Phiến băng trôi giòn
+Floe ice stairs	Bậc thang băng trôi giòn
+Packed ice	Băng nén
+Packed ice slab	Phiến băng nén
+Packed ice stairs	Bậc thang băng nén
+Blue ice	Băng xanh
+Blue ice slab	Phiến băng xanh
+Blue ice stairs	Bậc thang băng xanh
+Crystal ice	Băng pha lê
+Crystal ice slab	Phiến băng pha lê
+Crystal ice stairs	Bậc thang băng pha lê
+Freezing	Rét buốt
+Cold	Lạnh
+Mild	Ôn hòa
+Warm	Ấm
+Hot	Nóng
+Copper ore	Quặng đồng
+Native copper	Đồng tự sinh
+Copper-bearing stone	Mảnh đá chứa đồng
+Iron ore	Quặng sắt
+Raw iron	Sắt thô
+Ironstone chip	Mảnh đá chứa sắt
+Cassiterite ore	Quặng thiếc
+Cassiterite	Thiếc đá
+Tin-bearing stone	Mảnh đá chứa thiếc
+Silver ore	Quặng bạc
+Native silver	Bạc tự sinh
+Silver-bearing stone	Mảnh đá chứa bạc
+Cobalt ore	Quặng coban
+Cobaltite	Coban thô
+Cobalt-bearing stone	Mảnh đá chứa coban
+Sunstone deposit	Quặng nhật thạch
+Sunstone crystal	Tinh thể nhật thạch
+Sunstone matrix chip	Mảnh đá nhật thạch
+Moonquartz deposit	Quặng thạch anh nguyệt
+Moonquartz crystal	Tinh thể thạch anh nguyệt
+Moonquartz matrix chip	Mảnh đá thạch anh nguyệt
+Starveil deposit	Quặng tinh vân
+Starveil prism	Lăng trụ tinh vân
+Starveil matrix chip	Mảnh đá tinh vân
+Ember crystal	Tinh thể hổ phách lửa
+Emberstone chip	Mảnh đá hổ phách lửa
+Wooden bucket	Xô gỗ
+Wooden water bucket	Xô gỗ chứa nước
+Water  %d / %d	Nước  %d / %d
+Wooden pickaxe	Cuốc chim gỗ
+Stone pickaxe	Cuốc chim đá
+Use to scoop or pour	Dùng để múc hoặc đổ nước
+Mining tool	Dụng cụ khai mỏ
+Breaks rock and ore faster	Đào đá và quặng nhanh hơn
+Raw mineral	Khoáng vật thô
+Mineral-bearing stone	Mảnh đá chứa khoáng vật
+Malachite seam	Mạch khổng tước
+Malachite nodule	Khổng tước kết hạch
+Malachite matrix chip	Mảnh đá khổng tước
+Pyrite vein	Mạch pyrit
+Pyrite cube	Pyrit lập phương
+Pyrite matrix chip	Mảnh đá pyrit
+Garnet pocket	Ổ ngọc hồng lựu
+Garnet crystal	Ngọc hồng lựu
+Garnet matrix chip	Mảnh đá hồng lựu
+Verdantite geode	Hốc quặng lục huy
+Verdantite fan	Tinh thể lục huy hình quạt
+Verdantite matrix chip	Mảnh đá lục huy
+Azurglass seam	Mạch lam kính
+Azurglass blade	Tinh thể lam kính dạng phiến
+Azurglass matrix chip	Mảnh đá lam kính
+Duskrose geode	Hốc quặng hồng hà
+Duskrose rosette	Tinh thể hồng hà dạng hoa
+Duskrose matrix chip	Mảnh đá hồng hà
+Coal ore	Quặng than
+Coal	Than đá
+Coal-bearing shale	Mảnh đá chứa than
+Iron pickaxe	Cuốc chim sắt
+Wooden axe	Rìu gỗ
+Stone axe	Rìu đá
+Iron axe	Rìu sắt
+Wooden shovel	Xẻng gỗ
+Stone shovel	Xẻng đá
+Iron shovel	Xẻng sắt
+Tool	Dụng cụ
+Cuts timber faster	Chặt gỗ nhanh hơn
+Digs loose ground faster	Đào đất, cát và sỏi nhanh hơn
+Building blocks	Khối xây dựng
+Slabs	Phiến
+Stairs	Bậc thang
+Trees and timber	Cây và gỗ
+Ice and fluids	Băng và chất lỏng
+Ore deposits	Quặng
+Crafting materials	Nguyên liệu
+Tools and buckets	Dụng cụ và xô
+Sandstone	Sa thạch
+Sandstone slab	Phiến sa thạch
+Sandstone stairs	Bậc sa thạch
+Red sandstone	Sa thạch đỏ
+Red sandstone slab	Phiến sa thạch đỏ
+Red sandstone stairs	Bậc sa thạch đỏ
+Shale	Đá phiến sét
+Shale slab	Phiến đá phiến sét
+Shale stairs	Bậc đá phiến sét
+Basalt	Đá bazan
+Basalt slab	Phiến đá bazan
+Basalt stairs	Bậc đá bazan
+Marble	Đá cẩm thạch
+Marble slab	Phiến đá cẩm thạch
+Marble stairs	Bậc đá cẩm thạch
+Quartzite	Đá quartzit
+Quartzite slab	Phiến đá quartzit
+Quartzite stairs	Bậc đá quartzit
+River clay	Đất sét sông
+River clay slab	Phiến đất sét sông
+
+Performance overlay (F3)	Thống kê hiệu năng (F3)
+Sampling frame times…	Đang đo thời gian khung hình…
+Update	Cập nhật
+budget	ngân sách

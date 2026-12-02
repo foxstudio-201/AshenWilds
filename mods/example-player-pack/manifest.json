@@ -1,0 +1,7 @@
+{
+  "id": "example-player-pack",
+  "name": "Example Player Pack",
+  "version": "0.1.0",
+  "description": "Template mod folder. Add a GLB player model to enable it.",
+  "enabled": false
+}

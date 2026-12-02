@@ -1,0 +1,10 @@
+The Ashen Wilds — Genesis
+
+Collision, accretion, rebirth and starfall: original synthesized sound design.
+The Keeper: original English script, synthesized with the bm_george preset of
+hexgrad/Kokoro-82M v1.0 (Apache-2.0), using thewh1teagle/kokoro-onnx.
+Voice list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
+Model: https://huggingface.co/hexgrad/Kokoro-82M
+ONNX: https://github.com/thewh1teagle/kokoro-onnx
+The game distributes only the rendered performances. Phrase direction, formant
+and pitch treatment, early reflections and stereo room tail are in art/world/genesis_audio.py.

@@ -1,0 +1,98 @@
+[
+  {
+    "id": "meadow_grass",
+    "label": "Meadow Grass",
+    "item": "Plant_Grass_Arid",
+    "texture": "Common/Blocks/Foliage/Plants/Cross_25px_Textures/Grassplant_Dry_GS.png",
+    "tint": "#e4c945",
+    "height": 0.62
+  },
+  {
+    "id": "cave_grass",
+    "label": "Cave Grass",
+    "item": "Plant_Grass_Cave_Short",
+    "texture": "Common/Blocks/Foliage/Plants/Cross_Textures/Cave_Short.png",
+    "tint": null,
+    "height": 0.5
+  },
+  {
+    "id": "dry_grass",
+    "label": "Dry Grass",
+    "item": "Plant_Grass_Dry_Tall",
+    "texture": "Common/Blocks/Foliage/Grass/VeryTall_Textures/Savannah.png",
+    "tint": "#e4c945",
+    "height": 1.5
+  },
+  {
+    "id": "gnarled_grass",
+    "label": "Gnarled Grass",
+    "item": "Plant_Grass_Gnarled",
+    "texture": "Common/Blocks/Foliage/Plants/Cross_25px_Textures/Gnarled.png",
+    "tint": "#7f8a38",
+    "height": 0.5
+  },
+  {
+    "id": "jungle_grass",
+    "label": "Jungle Grass",
+    "item": "Plant_Grass_Jungle",
+    "texture": "Common/Blocks/Foliage/Grass/Dense_Small_4Rows_Textures/Jungle.png",
+    "tint": "#5ca12d",
+    "height": 0.75
+  },
+  {
+    "id": "lush_grass",
+    "label": "Lush Grass",
+    "item": "Plant_Grass_Lush",
+    "texture": "Common/Blocks/Foliage/Plants/Cross_17px_Textures/Grassplant_Lush_GS.png",
+    "tint": "#297430",
+    "height": 0.25
+  },
+  {
+    "id": "poisoned_grass",
+    "label": "Poisoned Grass",
+    "item": "Plant_Grass_Poisoned",
+    "texture": "Common/Blocks/Foliage/Plants/Cross_25px_Textures/Grassplant_Poisoned_GS.png",
+    "tint": "#983cc5",
+    "height": 0.5
+  },
+  {
+    "id": "rocky_grass",
+    "label": "Rocky Grass",
+    "item": "Plant_Grass_Rocky",
+    "texture": "Common/Blocks/Foliage/Plants/Cross_17px_Textures/Rocky_GS.png",
+    "tint": "#dcb86d",
+    "height": 0.5
+  },
+  {
+    "id": "wild_sharp_grass",
+    "label": "Wild Sharp Grass",
+    "item": "Plant_Grass_Sharp_Overgrown",
+    "texture": "Common/Blocks/Foliage/Grass/Wild_Sharp_Grass_Textures/Wild_Sharp_Grass_Texture.png",
+    "tint": "#67b62d",
+    "height": 2
+  },
+  {
+    "id": "snowy_grass",
+    "label": "Snowy Grass",
+    "item": "Plant_Grass_Snowy",
+    "texture": "Common/Blocks/Foliage/Plants/Cross_25px_Grass_Winter.png",
+    "tint": null,
+    "height": 0.75
+  },
+  {
+    "id": "wet_grass",
+    "label": "Wet Grass",
+    "item": "Plant_Grass_Wet_Wild",
+    "texture": "Common/Blocks/Foliage/Grass/Wet_VeryTall.png",
+    "tint": "#4aa17a",
+    "height": 1.5
+  },
+  {
+    "id": "winter_grass",
+    "label": "Winter Grass",
+    "item": "Plant_Grass_Winter_Tall",
+    "texture": "Common/Blocks/Foliage/Grass/Tall_Textures/Winter.png",
+    "tint": "#2db668",
+    "height": 1.25
+  }
+]

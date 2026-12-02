@@ -1,0 +1,189 @@
+#pragma once
+#include "world/PlayerMotion.h"
+#include "world/VoxelLighting.h"
+#include "render/TravelerAnimator.h"
+#include "render/BlockLibrary.h"
+#include "render/MineralGlow.h"
+#include "render/FootEffects.h"
+#include "render/WeatherEffects.h"
+#include "render/StarSystem.h"
+#include "render/GraphicsSettings.h"
+#include "raylib.h"
+#include <array>
+#include <optional>
+#include <future>
+#include <memory>
+#include <unordered_map>
+
+class TitleScene;
+struct __GLsync;
+namespace wilds {
+struct SceneryGeometry;
+class TerrainBaker;
+struct SceneryProp {Block type;Cell pos;};
+struct CanopyCell {Cell pos;Block type;Color tint;unsigned char exposed,turn;float detailRadius;};
+struct TerrainRange {BoundingBox bounds;int first,count;};
+struct Aim {Cell solid,adjacent;int64_t tumbleweed=-1;float hitY=.5f;};
+class RealmView {
+public:
+    void Initialize(const BlockModel& leaf,const std::array<BlockModel,PlantCount>& plants,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,2>& torches,const std::array<BlockModel,3>& cacti,const DesertModels& desert);
+    void Reset();
+    void UpdateWeather(const VoxelWorld& w,float dt){weather_.Step(w,Follow(w),dt);}
+    const WeatherEffects& Weather()const{return weather_;}
+    void Release();
+    int Build(VoxelWorld& world,int budget);
+    void BeginFrame(Rectangle view,const GraphicsSettings& graphics);
+    void Present(Rectangle view);
+    void Cosmos(float time,uint32_t seed,bool returning);
+    void Landscape(TitleScene& renderer,const VoxelWorld& world,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage=0,float age=0,bool showSelection=true);
+    void RestTraveler(TitleScene& scene,const VoxelWorld& world,float dt);
+    void BeginDeath(TitleScene& scene,const VoxelWorld& world);
+    void StepDeath(TitleScene& scene,const VoxelWorld& world,float dt,float age);
+    void PrepareAfterlife(const GraphicsSettings& settings,float age);
+    void DrawAfterlife(Rectangle view,float age);
+    void DrawWounds(float width,float height,float strength);
+    Camera3D deathCamera_{};
+    Camera3D Camera(const Traveler& player) const;
+    void EnterView(float yaw);
+    void Look(Traveler& player,Vector2 delta,bool change,bool orbit,float dt);
+    void StepTraveler(TitleScene& renderer,const VoxelWorld& world,const PlayerMotion& motion,const MoveInput& input,
+                      BlockGesture gesture,Block usedItem,float dt);
+    const auto& Contacts() const{return footsteps_.Contacts();}
+    bool Orbiting() const {return third_&&orbiting_;}
+    std::optional<Aim> Target(const VoxelWorld& world,bool liquids=false) const;
+private:
+    using PlantInstances=std::array<std::vector<Matrix>,PlantCount>;
+    std::array<PlantInstances,Grid*Grid> vegetation_;
+    struct LeafCard {
+        std::array<unsigned char,16> sides{};
+        std::array<Mesh,5> species{};
+    };
+    std::vector<LeafCard> leafCards_;
+    std::array<Mesh,5> leafCubes_{};
+    float leafExtent_=1;
+    std::array<std::vector<CanopyCell>,Grid*Grid> canopies_;
+    std::array<std::vector<TerrainRange>,Grid*Grid> landRanges_;
+    Texture2D flowMap_{};
+    Vector2 flowOrigin_{};
+    struct WaterBend {Vector2 offset{},velocity{};};
+    std::array<WaterBend,35*35> waterBends_{};
+    float flowAge_=-1;
+    struct DistantPatch {
+        MineralGlowTexture oreGlow;
+        Mesh mesh{},water{},glass{};BoundingBox bounds{};
+        std::map<float,int> surfaceAreas;
+        uint64_t lightVersion=0;
+        std::shared_ptr<SurfaceSheet> survey;
+        PlantInstances plants;
+        std::vector<CanopyCell> canopy;
+        std::vector<TerrainRange> ranges;
+        std::map<Block,std::vector<Matrix>> trees;
+    };
+    struct TerrainJob{VoxelWorld::ChunkPos pos;uint64_t lightVersion;std::future<std::shared_ptr<SceneryGeometry>> result;};
+    struct TerrainRequest{VoxelWorld::ChunkPos pos;float priority;};
+    std::vector<TerrainRequest> sceneryQueue_;
+    std::set<VoxelWorld::ChunkPos> sceneryWanted_;
+    std::vector<TerrainJob> sceneryJobs_;
+    std::array<std::map<float,int>,Grid*Grid> surfaceAreas_{};
+    std::array<Cell,Grid*Grid> meshOrigins_{},waterOrigins_{};
+    std::array<uint64_t,Grid*Grid> meshLightVersions_{};
+    uint64_t farLightRevision_=0;
+    uint64_t residentRevision_=1,farResidentRevision_=0;
+    unsigned fullUploads_=0;
+    double slowestUpload_=0;
+    __GLsync* terrainFence_=nullptr;
+    bool uploadedTerrain_=false;
+    void ClearScenery();
+    std::map<VoxelWorld::ChunkPos,DistantPatch> distant_;
+    int farCenterX_=0,farCenterZ_=0,farChunks_=-1;
+    std::shared_ptr<TerrainBaker> terrainBaker_;
+    std::vector<VoxelWorld::ChunkPos> retiringScenery_;
+    void UpdateDistance(const VoxelWorld& world,int chunks);
+    std::array<Mesh,Grid*Grid> land_{},water_{},glass_{};
+    std::array<MineralGlowTexture,Grid*Grid> oreGlow_{};
+    MineralGlowTexture dropGlow_;
+    std::vector<MineralGlowSource> dropGlowSources_;
+    uint64_t dropGlowRevision_=0;
+    uint64_t rayRevision_=2;
+    bool third_=false,orbiting_=false;
+    float distance_=0,orbitYaw_=0,orbitPitch_=0,bodyYaw_=0,poseTime_=0;
+    float chaseEye_=-1,releaseTime_=0;
+    Block placedItem_=Block::Air;
+    struct Chip {Vector3 origin,velocity;int tile;float age,size;};
+    std::vector<Chip> chips_;
+    void DrawChips(const Camera3D& camera);
+    int placedSlot_=-1;
+    Camera3D Follow(const VoxelWorld& world) const;
+    FootEffects footsteps_;
+    WeatherEffects weather_;
+    Shader weatherShader_{};
+    std::array<BlockModel,3+TreeLinkCount> treeParts_;
+    std::array<BlockModel,3> cacti_;
+    DesertModels desert_;
+    Mesh tumbleweedMesh_{};
+    std::optional<Cell> shaking_;
+    Mesh miningMesh_{};
+    float strikePhase_=0;
+    std::array<Vector4,25> impactClip_{};
+    Camera3D drawCamera_{};
+public:
+    void MiningPose(VoxelWorld& w,std::optional<Cell> cell,float phase);
+    struct DropInfo {Block kind;int amount;Vector2 anchor;};
+    void DrawInventoryIcon(int icon,Rectangle box,Color tint=WHITE)const;
+    struct DropSurvey {std::optional<DropInfo> aimed;std::vector<DropInfo> stacks;};
+    DropSurvey InspectDrops(const VoxelWorld& w,int width,int height)const;
+    void DrawPreview(Block item,Rectangle box,float turn)const;
+private:
+    std::array<BlockModel,PlantCount> plants_;
+    Texture2D atlas_{};
+    struct MapPage {
+        Texture2D texture{};
+        std::array<uint64_t,64> stamps{};
+        uint64_t used=0;
+    };
+    using MapPixels=std::array<Color,Chunk*Chunk>;
+    struct MapJob {VoxelWorld::ChunkPos pos;uint64_t stamp;std::future<MapPixels> result;};
+    std::map<VoxelWorld::ChunkPos,MapPage> mapPages_;
+    std::vector<MapJob> mapJobs_;
+    std::vector<VoxelWorld::ChunkPos> mapRequests_;
+    std::set<VoxelWorld::ChunkPos> mapQueued_;
+    std::array<int,4> mapBounds_{};
+    std::optional<VoxelWorld::ChunkPos> mapScan_;
+    std::set<VoxelWorld::ChunkPos> mipPending_;
+    int mapCalendarDay_=-1;
+    uint64_t mapTick_=0,mapBuilds_=0,mapPans_=0,mapRevision_=0;
+    Vector2 lastMapFocus_{};
+    void ClearMapCache();
+    RenderTexture2D mapBackdrop_{},mapResolve_{};
+    std::array<Color,int(LastBlock)+1> mapColors_{};
+
+    StarSystem system_;
+    Material terrain_{};
+    Shader cosmic_{};
+    Mesh arm_{};
+    Texture2D gearIcons_{};
+    std::array<Mesh,int(LastItem)+1> held_{};
+    std::array<BoundingBox,int(LastBlock)+1> itemBounds_{};
+    struct OutlineEdge { Vector3 a,b,normal,other; bool boundary; int face=-1; };
+    std::array<std::vector<OutlineEdge>,int(LastBlock)+1> outlines_;
+    void BuildOutline(Block item);
+    void DrawSelection(const VoxelWorld& world,const Camera3D& camera,Cell cell)const;
+    Shader handShader_{};
+    int armMaterial_=-1;
+    Material handMaterial_{};
+    void FirstPerson(const TitleScene& scene,const VoxelWorld& world,const GraphicsSettings& settings,float time,Vector4 motion);
+    Texture2D starlight_{},wounds_{};
+    std::array<BoundingBox,Grid*Grid> landBounds_{},waterBounds_{};
+public:
+    void BreakParticles(Cell block,Block item);
+    void CaptureMapBackdrop(Rectangle viewport);
+    void DrawMapBackdrop(Rectangle box) const;
+    void PrepareMap(const VoxelWorld& world,Rectangle box,Vector2 focus,float span);
+    void DrawMap(const VoxelWorld& world,Rectangle box,Vector2 focus,float span);
+    float MapSpan(const VoxelWorld& world,int zoom);
+    void DrawItem(Block item,Rectangle box) const;
+private:
+    RenderTexture2D frame_{};
+    int width_=0,height_=0,filter_=-1;
+};
+}
