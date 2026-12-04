@@ -1,4 +1,5 @@
 #include "ui/TitleScreen.h"
+#include "world/LunarOrbits.h"
 #include "render/Genesis.h"
 #include "core/UiText.h"
 #include <algorithm>
@@ -21,7 +22,7 @@ constexpr const char* verses[]={
     "I remember two seas, each beneath a different sky. When their worlds touched, every bell in the dark rang once.",
     "From their ashes rose a shore without a name. Beneath its roots the last fire is fading, and the hollow stars are listening.",
     "You are the spark that crossed the silence. Find the ember shrine in the valley. Give its flame a reason to burn again."};
-constexpr const char* terrainNames[]={"Default terrain","Superflat","Large Biomes","Amplified"};
+constexpr const char* terrainNames[]={"Default terrain","Superflat","Large Biomes","Amplified","Floating islands"};
 constexpr const char* densityNames[]={"Sparse","Natural","Lush"};
 Color accent(int i){return i==0?Color{231,160,94,255}:i==1?Color{129,199,171,255}:Color{184,165,215,255};}
 int64_t newSeed(){return std::chrono::high_resolution_clock::now().time_since_epoch().count();}
@@ -128,7 +129,7 @@ void TitleScreen::UpdateRealm(float delta,bool click,Vector2 mouse){
             OpenPack();return;
         }
         if(pressed(MapTool::Roster)||IsKeyPressed(KEY_P)){mapRoster_=!mapRoster_;return;}
-        if(pressed(MapTool::Center)||IsKeyPressed(KEY_HOME)){mapFocus_={realm_->player.x,realm_->player.z};mapDragging_=false;return;}
+        if(pressed(MapTool::Center)||IsKeyPressed(KEY_HOME)){mapFocus_=MapPlayerFocus();mapDragging_=false;if(InOrbitalChart())mapZoom_=5;return;}
         const bool inside=CheckCollisionPointRec(mouse,chart);
         int wheel=inside?int(GetMouseWheelMove()):0;
         int zoom=int(IsKeyPressed(KEY_MINUS)||pressed(MapTool::Minus))-int(IsKeyPressed(KEY_EQUAL)||pressed(MapTool::Plus))-wheel;
@@ -146,19 +147,24 @@ void TitleScreen::UpdateRealm(float delta,bool click,Vector2 mouse){
             mapFocus_.x=mapOrigin_.x+(mapGrab_.x-mouse.x)*pixel;
             mapFocus_.y=mapOrigin_.y+(mapGrab_.y-mouse.y)*pixel;
         }
-        mapFocus_.x=std::clamp(mapFocus_.x+right*48*pixel,-8388500.f,8388500.f);
-        mapFocus_.y=std::clamp(mapFocus_.y+down*48*pixel,-8388500.f,8388500.f);
+        const float limit=InOrbitalChart()?3.f*eaturm::planets.back().radius*eaturm::orbitUnit:8388500.f;
+        mapFocus_.x=std::clamp(mapFocus_.x+right*48*pixel,-limit,limit);
+        mapFocus_.y=std::clamp(mapFocus_.y+down*48*pixel,-limit,limit);
         return;
     }
     if(page_==Page::Inventory){
         UpdatePack(mouse);return;
     }
     if(page_==Page::Playing){
+        if(dragonWheel_){dragonWheelAge_+=delta;WalkRealm(delta);if(page_==Page::Playing)UpdateDragonWheel(mouse);return;}
+        if(dragonTargeting_&&Pressed(KEY_ESCAPE)){dragonTargeting_=0;return;}
         chatVisible_=std::max(0.f,chatVisible_-delta);
         if(UpdateChat()){if(chatOpen_)WalkRealm(delta);return;}
         if(controls_.GameInput(Controls::Pause)){EnableCursor();worldFocus_=0;Enter(Page::Pause);}
-        else if(controls_.GameInput(Controls::WorldMap)){EnableCursor();mapFocus_={realm_->player.x,realm_->player.z};mapZoom_=1;
-            const float overview=std::min(realmView_.MapSpan(*realm_,18)*.70f,3.f*Chunk*GraphicsSettings::ViewChunks[graphics_.viewDistance]);
+        else if(controls_.GameInput(Controls::WorldMap)){EnableCursor();mapFocus_=InOrbitalChart()?Vector2{}:MapPlayerFocus();mapZoom_=1;
+            auto chart=ChartBounds();
+            const float overview=InOrbitalChart()?2.15f*eaturm::planets.back().radius*eaturm::orbitUnit*std::max(1.f,chart.width/chart.height*.78f):
+                std::min(realmView_.MapSpan(*realm_,18)*.70f,3.f*Chunk*GraphicsSettings::ViewChunks[graphics_.viewDistance]);
             while(mapZoom_<18&&realmView_.MapSpan(*realm_,mapZoom_)<overview)++mapZoom_;
             Enter(Page::Map);}
         else if(controls_.GameInput(Controls::Inventory)){OpenPack();}
@@ -285,9 +291,13 @@ void TitleScreen::DrawRealmUI(){
     }
     if(page_==Page::Map){
         auto chart=ChartBounds();
-        realmView_.DrawMapBackdrop({0,0,w,h});
         const float span=realmView_.MapSpan(*realm_,mapZoom_);
-        realmView_.DrawMap(*realm_,chart,mapFocus_,span);
+        const bool space=InOrbitalChart();
+        if(space)DrawOrbitalMap(chart,mapFocus_,span,false);
+        else{
+            realmView_.DrawMapBackdrop({0,0,w,h});
+            realmView_.DrawMap(*realm_,chart,mapFocus_,span);
+        }
         const Color navy{24,39,54,243},card{24,37,53,235},edge{102,124,135,155},paper{227,232,225,255};
         auto viewport=graphics_.Viewport();auto p=GetMousePosition();Vector2 mouse{p.x-viewport.x,p.y-viewport.y};
         auto text=[&](const char* s,float x,float y,float size,Color col){DrawTextEx(nameFont_,s,{x,y},size,0.35f,col);};
@@ -303,7 +313,7 @@ void TitleScreen::DrawRealmUI(){
             float my=r.y+r.height*.52f;
             chartIcon(id,{tab||id==MapTool::Center?r.x+r.height*.48f:r.x+r.width*.5f,my},r.height*(tab?.16f:.21f),id==MapTool::Atlas?gold:paper);
             if(tab||id==MapTool::Center){
-                const char* labels[]={"Inventory","World map","Travelers"};
+                const char* labels[]={"Inventory",space?"Space map":"World map","Travelers"};
                 const char* title=Tr(tab?labels[int(id)]:"My location");float fs=h*.018f;
                 if(tab)fs=std::min(fs,(r.width-r.height*.79f-h*.052f)/std::max(1.f,MeasureTextEx(nameFont_,title,1,.0f).x));
                 text(title,r.x+r.height*.83f,my-fs*.51f,fs,id==MapTool::Atlas?gold:paper);
@@ -333,8 +343,8 @@ void TitleScreen::DrawRealmUI(){
         float units=std::pow(2.f,std::floor(std::log2(span*.071f))),bar=units*chart.width/span;
         float end=w*.971f,by=h*.971f;DrawLineEx({end-bar,by},{end,by},1.5f,paper);
         for(float tick:{end-bar,end})DrawLineEx({tick,by-4},{tick,by+1},1.5f,paper);
-        text(TextFormat("%d m",int(units)),end-bar,by-h*.028f,base,paper);
-        text(TextFormat("X %d    Z %d",int(std::floor(mapFocus_.x)),int(std::floor(mapFocus_.y))),w*.70f,y+base*.25f,base,paper);
+        text(space?TextFormat("%.0f km",units*.001f):TextFormat("%d m",int(units)),end-bar,by-h*.028f,base,paper);
+        text(space?TextFormat("Y %.1f km",realm_->player.y*.001f):TextFormat("X %d    Z %d",int(std::floor(mapFocus_.x)),int(std::floor(mapFocus_.y))),w*.70f,y+base*.25f,base,paper);
 
         return;
     }
@@ -351,7 +361,11 @@ void TitleScreen::DrawRealmUI(){
             float beat=.5f+.5f*std::cos(heartbeat_*(4.f+low*4.f));
             float strength=std::min(.9f,damage_*.64f+low*(.15f+.49f*beat*beat));
             if(strength>.001f)realmView_.DrawWounds(w,h,strength);
-            DrawHotbar();DrawChat();
+            if(dragonWheel_)DrawDragonWheel();
+            else{
+                DrawHotbar();DrawMountPanel();DrawChat();
+                if(dragonTargeting_)PackText("Aim at a creature and click to attack",PackRect(360,401,560,38),22,ivory,true);
+            }
         }
         if(!worldError_.empty())label(worldError_.c_str(),.35f,.685f,.024f,gold);return;
     }

@@ -1,27 +1,29 @@
 #include "world/PlayerMotion.h"
+#include "world/Atmosphere.h"
 #include <algorithm>
 #include <cmath>
 
 namespace wilds {
 namespace {
-constexpr float Radius=.30f, Epsilon=.0001f;
+constexpr float Radius=PlayerMotion::BodyRadius, Epsilon=.0001f;
 int cell(float v){return int(std::floor(v));}
-bool intersects(Block type,Cell c,float x,float y,float z,float height){
+bool intersects(Block type,Cell c,float x,float y,float z,float height,float radius=Radius){
     if(!IsStair(type))return SolidHeight(type)>0&&y+height>c.y+Epsilon&&y+Epsilon<c.y+SolidHeight(type);
     for(int dz=0;dz<2;++dz)for(int dx=0;dx<2;++dx){
         float left=c.x+dx*.5f,nearZ=c.z+dz*.5f;
-        if(x+Radius<=left+Epsilon||x-Radius>=left+.5f-Epsilon||z+Radius<=nearZ+Epsilon||z-Radius>=nearZ+.5f-Epsilon)continue;
+        if(x+radius<=left+Epsilon||x-radius>=left+.5f-Epsilon||z+radius<=nearZ+Epsilon||z-radius>=nearZ+.5f-Epsilon)continue;
         float u=dx*.5f+.25f,v=dz*.5f+.25f;
         if(y+height>c.y+BlockBottom(type,u,v)+Epsilon&&y+Epsilon<c.y+BlockSurface(type,u,v))return true;
     }
     return false;
 }
-bool solid(const VoxelWorld& w,float x,float y,float z,float height){
-    if(!VoxelWorld::Inside(cell(x),Bottom,cell(z))||y<w.FloorY()+1||y>w.TopY()+2.f)return true;
-    for(int i=cell(x-Radius+Epsilon);i<=cell(x+Radius-Epsilon);++i)
-        for(int j=cell(z-Radius+Epsilon);j<=cell(z+Radius-Epsilon);++j)
+bool solid(const VoxelWorld& w,float x,float y,float z,float height,float radius=Radius){
+    if(!VoxelWorld::Inside(cell(x),Bottom,cell(z))||!atmosphere::validAltitude(y)||y<w.FloorY()+1)return true;
+    if(y>=w.TopY()+1.f)return false;
+    for(int i=cell(x-radius+Epsilon);i<=cell(x+radius-Epsilon);++i)
+        for(int j=cell(z-radius+Epsilon);j<=cell(z+radius-Epsilon);++j)
             for(int k=cell(y+Epsilon);k<=cell(y+height-Epsilon);++k){
-                if(intersects(w.Get(i,k,j),{i,k,j},x,y,z,height))return true;
+                if(intersects(w.Get(i,k,j),{i,k,j},x,y,z,height,radius))return true;
             }
     return false;
 }
@@ -30,6 +32,9 @@ float approach(float from,float to,float amount){return from+std::clamp(to-from,
 bool PlayerMotion::Overlaps(const Traveler& p,Cell b,Block type){
     return p.x+Radius>b.x&&p.x-Radius<b.x+1&&p.z+Radius>b.z&&p.z-Radius<b.z+1&&intersects(type,b,p.x,p.y,p.z,p.Height());
 }
+bool PlayerMotion::ClearBody(const VoxelWorld& w,float x,float y,float z,float radius,float height){
+    return !solid(w,x,y,z,height,radius);
+}
 bool PlayerMotion::Underwater(const VoxelWorld& w,float x,float y,float z){
     int k=cell(y);float h=w.WaterHeight(cell(x),k,cell(z));return h>0 && y<k+h;
 }
@@ -37,10 +42,14 @@ bool PlayerMotion::InLava(const VoxelWorld& w,float x,float y,float z){
     int k=cell(y);float h=w.LavaHeight({cell(x),k,cell(z)});return h>0 && y<k+h;
 }
 void PlayerMotion::Update(VoxelWorld& w,const MoveInput& in,float seconds){
+    if(atmosphere::spaceFraction(w.player.y)>0){
+        const auto& v=w.player.driftVelocity;
+        vx_=v[0];vy_=v[1];vz_=v[2];
+    }
     // Event edges are consumed once even when a frame spans several simulation ticks.
     w.StepTemperature(std::clamp(seconds,0.f,.25f));
     if(in.jumpPressed && w.recipe.mode==Mode::Creative){
-        if(jumpTimer_>0){w.player.flying=!w.player.flying;vy_=0;jumpTimer_=0;}else jumpTimer_=.32f;
+        if(jumpTimer_>0){w.player.flying=!w.player.flying;vy_*=atmosphere::spaceFraction(w.player.y);jumpTimer_=0;}else jumpTimer_=.32f;
     }
     if(in.forwardPressed){
         if(forwardTimer_>0)sprintLatch_=true;
@@ -53,6 +62,7 @@ void PlayerMotion::Update(VoxelWorld& w,const MoveInput& in,float seconds){
         MoveInput tick=in;tick.jump|=pendingJump_;pendingJump_=false;
         Step(w,tick,dt);accumulator_-=dt;
     }
+    w.player.driftVelocity={vx_,vy_,vz_};
 }
 void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
     auto& p=w.player;
@@ -65,7 +75,8 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
     const bool costs=w.recipe.mode!=Mode::Creative;
     if(costs&&(p.stamina<1.f||p.hunger<=0))sprintLatch_=false;
     bool swim=inFluid&&!p.flying&&sprintLatch_&&in.forward>.2f&&(headInFluid||p.stance==Stance::Swimming);
-    Stance wanted=swim?Stance::Swimming:in.sneak&&!inFluid&&!p.flying?Stance::Crouching:Stance::Standing;
+    const float space=atmosphere::spaceFraction(p.y);
+    Stance wanted=swim?Stance::Swimming:in.sneak&&!inFluid&&!p.flying&&space==0?Stance::Crouching:Stance::Standing;
     float oldHeight=p.Height();auto old=p.stance;p.stance=wanted;
     if(p.Height()>oldHeight&&solid(w,p.x,p.y,p.z,p.Height())){
         p.stance=Stance::Crouching;
@@ -82,6 +93,7 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
     const auto flow=wet?w.Current(cell(p.x),cell(p.y+.09f),cell(p.z)):std::array<float,3>{};
     dx+=std::clamp(flow[0],-4.f,4.f);dz+=std::clamp(flow[2],-4.f,4.f);
     float accel=p.flying?45.f:lava?8.f:wet?12.f:grounded_?43.f:10.f;
+    const auto initial=std::array{vx_,vy_,vz_};
     vx_=approach(vx_,dx,accel*dt);vz_=approach(vz_,dz,accel*dt);
     if(p.flying)vy_=approach(vy_,velocity*(int(in.jump)-int(in.sneak)),65*dt);
     else if(inFluid){
@@ -95,6 +107,25 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
     }else{
         if(grounded_&&in.jump){if(costs)p.stamina=std::max(0.f,p.stamina-3.f);vy_=8.8f;grounded_=false;if(sprintLatch_){vx_+=std::sin(p.yaw)*2.3f;vz_-=std::cos(p.yaw)*2.3f;}}
         vy_=std::max(-72.f,vy_-30.4f*dt);
+    }
+    if(space>0){
+        const float ahead=f*std::cos(p.pitch);
+        const float thrust=p.flying?3.f:1.1f;
+        const float limit=p.flying?velocity:8.f;
+        vx_=std::lerp(vx_,atmosphere::drift(initial[0],std::sin(p.yaw)*ahead+std::cos(p.yaw)*s,limit,thrust,dt),space);
+        vz_=std::lerp(vz_,atmosphere::drift(initial[2],-std::cos(p.yaw)*ahead+std::sin(p.yaw)*s,limit,thrust,dt),space);
+        const float up=std::clamp(f*std::sin(p.pitch)+int(in.jump)-int(in.sneak),-1.f,1.f);
+        // Air movement already includes weight (or powered hover). Restore the
+        // remaining planetary pull as lift and atmospheric controls fall away.
+        float residualGravity=atmosphere::gravityFraction(p.y)-(1.f-space);
+        if(p.flying&&up==0.f){
+            const float damping=std::exp(-5.f*dt);
+            vy_=std::lerp(initial[1]*damping,initial[1],space);
+        }else vy_=std::lerp(vy_,atmosphere::drift(initial[1],up,limit,thrust,dt),space);
+        // A powered climb supports the flyer against the pull left after blending air and drift controls.
+        const float lift=p.flying?std::max(0.f,up):0.f;
+        vy_-=30.4f*residualGravity*(1.f-lift)*dt;
+        if(residualGravity>0&&initial[1]>=-72.f)vy_=std::max(vy_,-72.f);
     }
     vortexCooldown_=std::max(0.f,vortexCooldown_-dt);
     const auto& core=w.vortex;
@@ -144,10 +175,12 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
     }
     if(canMove(nx,p.z))p.x=nx;else vx_=0;
     if(canMove(p.x,nz))p.z=nz;else vz_=0;
+    w.ResolvePlayerContacts();
     float delta=vy_*dt;grounded_=false;
-    if(!solid(w,p.x,p.y+delta,p.z,p.Height()))p.y+=delta;
+    auto blockedY=[&](float y){return solid(w,p.x,y,p.z,p.Height())||w.TouchesGoblin(p.x,y,p.z,Radius,p.Height());};
+    if(!blockedY(p.y+delta))p.y+=delta;
     else if(delta!=0){
-        float lo=0,hi=1;for(int i=0;i<11;++i){float mid=(lo+hi)*.5f;if(solid(w,p.x,p.y+delta*mid,p.z,p.Height()))hi=mid;else lo=mid;}
+        float lo=0,hi=1;for(int i=0;i<11;++i){float mid=(lo+hi)*.5f;if(blockedY(p.y+delta*mid))hi=mid;else lo=mid;}
         p.y+=lo*delta;grounded_=delta<0;
         if(grounded_){
             if(!inFluid&&!p.flying&&w.recipe.mode==Mode::Survival)p.Hit(std::max(0,int(std::ceil(fallPeak_-p.y-3.05f)))*5);
@@ -181,7 +214,7 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
 void PlayerMotion::Respawn(VoxelWorld& w){
         *this={};
         auto& p=w.player;
-        p.flying=false;p.pitch=0;
+        p.flying=false;p.pitch=0;p.driftVelocity={};
         p.x=w.spawn.x+.5f;p.z=w.spawn.z+.5f;p.y=float(w.spawn.y)+.002f;p.stance=Stance::Standing;
         while(p.y<w.TopY()&&solid(w,p.x,p.y,p.z,p.Height()))p.y+=.5f;
         while(p.y>w.FloorY()+1&&!solid(w,p.x,p.y-.02f,p.z,p.Height())&&w.Water(cell(p.x),cell(p.y),cell(p.z))==0)p.y-=.5f;

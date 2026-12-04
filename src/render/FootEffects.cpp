@@ -1,3 +1,4 @@
+#include "world/LunarOrbits.h"
 #include "render/FootEffects.h"
 #include "rlgl.h"
 #include <algorithm>
@@ -90,7 +91,7 @@ void FootEffects::Stamp(const VoxelWorld& w,Vector3 at,int side,Block ground,flo
     }
 }
 void FootEffects::Draw(const VoxelWorld& w,const Camera3D& camera) const{
-    float k=.42f+.58f*std::clamp(float(std::sin(w.dayTime/DaySeconds*2*PI))+.15f,0.f,1.f);
+    float k=.42f+.58f*std::clamp(eaturm::solarDirection(camera.position,w.OrbitalDay()).y+.15f,0.f,1.f);
     rlDrawRenderBatchActive();rlDisableDepthMask();rlDisableBackfaceCulling();
     for(auto& puff:dust_)if(puff.age<.82f){
         Color c=ColorBrightness(puff.tint,k-1);c.a=(unsigned char)(246*std::clamp(1-puff.age/.82f,0.f,1.f));

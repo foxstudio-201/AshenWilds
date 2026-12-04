@@ -22,24 +22,30 @@ public:
     void Initialize(int width, int height, const ModRegistry& mods);
     void BeginFrame(float timeSeconds, const GraphicsSettings& settings);
     enum class Pass { Shadow, PointShadow, Reflection, Opaque };
-    using LocalLights=std::array<Vector4,12>;
+    static constexpr size_t PlasmaLightSlot=12;
+    using LocalLights=std::array<Vector4,PlasmaLightSlot+2>;
     static Shader LoadWorldShader(const char* vertexPath,const char* fragmentPath);
     void BindPointShadows(Shader shader,int quality,int filter) const;
     Vector3 FogColor()const{return atmosphere_;}
     Vector2 FogRange()const{return fogRange_;}
     Vector4 ShadowSource() const {return shadowSource_;}
+    int ShadowSourceSlot() const {return shadowSourceSlot_;}
+    float SceneDaylight() const {return sceneDaylight_;}
+    Vector3 DirectionalLight() const {return directionalLight_;}
     using GeometryPass = std::function<void(Shader shader,Pass pass)>;
     using WaterGeometry = std::function<void(Shader)>;
     void RenderView(float time,const GraphicsSettings& settings,const Camera3D& viewCamera,
-                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,float phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false);
+                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false,const std::function<void()>& bloomOnly={});
     HardwareFX& Hardware(){return hardware_;}
     void ResetTravelerPose() { travelerAnimator_.Reset(); }
-    void PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float bodyYaw,float headYaw,float pitch,bool carryLight=false);
+    void PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float bodyYaw,float headYaw,float pitch,bool rightHeld=false,bool leftHeld=false);
     void BeginRagdoll(Vector3 feet,float yaw);
     void StepRagdoll(const wilds::VoxelWorld& world,float dt,float time);
     std::array<SoleContact,2> FeetOnGround(Vector3 feet,float yaw) const;
-    void DrawTraveler(Shader shader,Vector3 feet,float bodyYaw,bool firstPerson=false);
-    bool TravelerGrip(Vector3 feet,float bodyYaw,Matrix& grip) const;
+    std::optional<Vector3> TravelerEyeOffset(float bodyYaw) const;
+    void DrawTraveler(Shader shader,Vector3 feet,float bodyYaw,bool firstPerson=false,const Matrix* mount=nullptr);
+    bool TravelerGrip(Vector3 feet,float bodyYaw,Matrix& grip,bool left=false) const;
+    Vector3 RiderHipOffset() const;
     void DrawFire(const Camera3D& camera,Vector3 base,float time,float size);
 
     const std::vector<std::string>& Clips() const { return clipNames_; }
@@ -50,6 +56,7 @@ public:
     const auto& Torches() const {return torches_;}
     const BlockModel& LeafBlock() const {return leafBlock_;}
     const Model& PlayerModel() const {return importedPlayer_;}
+    unsigned PlayerRevision() const {return playerRevision_;}
     Texture2D Avatar() const { return portrait_.texture; }
     Vector2 LabelPosition() const { return labelPosition_; }
     void SetExpression(int value) { rig_.SetExpression(value); }
@@ -57,6 +64,7 @@ public:
     void ShowPlayer(bool visible) {playerVisible_=visible;}
     bool CanDress() const {return canDress_;}
     void SetAppearance(const Appearance& appearance);
+    void SetPlayerSkin(const std::filesystem::path& model);
     void SetFitting(bool enabled) {fitting_=enabled;turnGoal_=0;}
     CapePrint& Prints() {return wardrobe_.print;}
     float PreviewTurn() const {return turnGoal_;}
@@ -75,7 +83,10 @@ private:
     void DrawPointShadows(const LocalLights& lights,Vector3 eye,int quality,float time,uint64_t revision,const GeometryPass& draw);
     void UpdatePose(float timeSeconds, Rectangle view, bool cursorLook);
     void BuildTerrain();
-    void BuildPlayer(const ModRegistry& mods);
+    void BuildPlayer();
+    void ReleasePlayer();
+    std::filesystem::path playerOverride_;
+    unsigned playerRevision_=0;
     void DrawWorld(bool depthOnly, float timeSeconds);
     void DrawWarrior(float timeSeconds);
     void SetSceneUniforms(float timeSeconds, const GraphicsSettings& settings,Vector3 eye,Vector3 fireLeft,Vector3 fireRight,Vector3 direction,Vector3 sun,float daylight,bool cycle,bool submerged);
@@ -103,6 +114,8 @@ private:
     Matrix oldVP_{};
     Vector2 jitter_{},oldJitter_{};
     Vector3 oldEye_{};
+    float sceneDaylight_=1.f;
+    Vector3 directionalLight_{};
     float previousFrameTime_=0;
     bool hasHistory_=false,oldCycle_=false;
     int sample_=0;
@@ -136,8 +149,9 @@ private:
     struct ShadowRow {Vector4 light{};float time=0;uint64_t revision=0;};
     Vector3 atmosphere_{};
     Vector2 fogRange_{1400,1800};
-    std::array<ShadowRow,12> shadowRows_{};
+    std::array<ShadowRow,std::tuple_size_v<LocalLights>> shadowRows_{};
     Vector4 shadowSource_{};
+    int shadowSourceSlot_=-1;
     Shader sceneShader_{};
     Shader depthShader_{};
     Shader skyShader_{};
@@ -164,7 +178,7 @@ private:
     std::vector<int> clipIndices_;
     std::vector<std::string> clipNames_;
     int headBone_ = -1;
-    int rightHandBone_ = -1;
+    int rightHandBone_ = -1,leftHandBone_=-1,hipBone_=-1;
     std::vector<int> headBranch_;
     std::vector<unsigned> headMaskBuffers_;
     std::vector<Transform> pose_;

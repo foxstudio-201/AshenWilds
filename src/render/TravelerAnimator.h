@@ -1,5 +1,6 @@
 #pragma once
 #include "raylib.h"
+#include <array>
 #include <string_view>
 #include <vector>
 
@@ -12,7 +13,7 @@ public:
     void Bind(const Model& model, ModelAnimation* animations, const std::vector<int>& valid);
     void Reset();
 
-    void Update(std::string_view motion, BlockGesture gesture, float dt, std::vector<Transform>& pose,bool carryLight=false);
+    void Update(std::string_view motion, BlockGesture gesture, float dt, std::vector<Transform>& pose,bool rightHeld=false,bool leftHeld=false);
 private:
     struct Clip {
         const ModelAnimation* animation;
@@ -23,8 +24,12 @@ private:
     std::vector<Clip> clips_;
     std::vector<int> parents_;
     std::vector<bool> toolArm_;
-    std::vector<Transform> lightPose_;
-    float lightWeight_=0;
+    std::vector<Quaternion> gripPose_;
+    std::vector<int> gripSide_;
+    std::vector<Transform> ridingPose_;
+    std::vector<bool> ridingLimb_;
+    float ridingWeight_=0;
+    std::array<float,2> gripWeight_{};
     std::vector<Transform> base_, start_, displayed_, gestureStart_;
     const Clip *active_=nullptr, *outgoing_=nullptr, *action_=nullptr;
     float clock_=0, oldClock_=0, transition_=0, actionTime_=0;

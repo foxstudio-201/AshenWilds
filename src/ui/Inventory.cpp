@@ -30,7 +30,8 @@ struct CraftPanel {
 
 void TitleScreen::OpenPack(){
     EndPackGesture();dragByKeyboard_=false;packFocus_=realm_->player.selected;
-    catalogue_=realm_->recipe.mode==Mode::Creative;artifacts_=searchFocus_=scrollDrag_=false;
+    catalogue_=realm_->recipe.mode==Mode::Creative;artifacts_=searchFocus_=scrollDrag_=tabDrag_=false;tabWheel_=0;
+    dragonRoster_=false;dragonScroll_=0;draggingDragonThumb_=false;summonMessage_.clear();
     catalogueRow_=0;itemQuery_.clear();packMessage_.clear();
     EnableCursor();Enter(Page::Inventory);
 }
@@ -60,6 +61,7 @@ void TitleScreen::PackText(const char* key,Rectangle r,float size,Color color,bo
     DrawTextEx(nameFont_,text,{r.x+(center?(r.width-width)*.5f:0.f),r.y+(r.height-font)*.5f},font,0,color);
 }
 Rectangle TitleScreen::PackSlot(int i) const{
+    if(i==OffhandSlot)return PackRect(366,547,50,50);
     if(i<TotalSlots){
         int n=i<BeltSlots?i:i-BeltSlots;
         return PackRect(366+(n%9)*61.5f,i<BeltSlots?471.f:215.f+(n/9)*61.5f,57,57);
@@ -128,10 +130,13 @@ void TitleScreen::UpdateSlotPointer(int hover,bool outside,Block catalogueItem){
             if(hover>=0)packFocus_=hover;
             dragButton_=button;
             if(catalogueItem!=Block::Air){
-                if(!carried_.amount||carried_.type==catalogueItem){
-                    int amount=IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)?StackLimit:std::min(StackLimit,carried_.amount+1);
+                if(button==MOUSE_BUTTON_LEFT&&carried_.amount&&carryOrigin_<0){
+                    carried_={};EndPackGesture();sound();
+                }else if(!carried_.amount||carried_.type==catalogueItem){
+                    const int limit=MaxStackFor(catalogueItem);
+                    int amount=IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)?limit:std::min(limit,carried_.amount+1);
                     if(!carried_.amount)carryOrigin_=-1;
-                    carried_={catalogueItem,amount};sound();
+                    carried_={catalogueItem,amount,carried_.amount?carried_.wear:0};sound();
                 }
             }else if(!carried_.amount){
                 if(p.TakeSlot(hover,carried_,button==MOUSE_BUTTON_RIGHT)){pickedFrom_=carryOrigin_=hover;sound();}
@@ -168,6 +173,10 @@ void TitleScreen::UpdateSlotPointer(int hover,bool outside,Block catalogueItem){
     }
 }
 void TitleScreen::UpdatePack(Vector2 mouse){
+    if(dragonRoster_){UpdateDragonCards(mouse);return;}
+    if(IsMouseButtonPressed(MOUSE_BUTTON_LEFT)&&CheckCollisionPointRec(mouse,PackRect(975,34,245,42))){
+        StowCarried();EndPackGesture();dragonRoster_=true;searchFocus_=false;return;
+    }
     if(catalogue_){UpdateCatalogue(mouse);return;}
     if(controls_.GameInput(Controls::Inventory)||Pressed(KEY_ESCAPE)){ReturnToGame();return;}
     auto& p=realm_->player;
@@ -219,6 +228,9 @@ void TitleScreen::UpdatePack(Vector2 mouse){
 void TitleScreen::DrawPack(){
     auto viewport=graphics_.Viewport();Vector2 mouse=GetMousePosition();mouse.x-=viewport.x;mouse.y-=viewport.y;
     DrawRectangleRec({0,0,Width(),Height()},{7,12,16,166});
+    if(dragonRoster_){DrawDragonCards();return;}
+    auto dragonButton=PackRect(975,34,245,42);PanelSurface(dragonButton);
+    PackText("My dragons",dragonButton,20,gold,true);
     if(catalogue_){DrawCatalogue(mouse);return;}
     auto& p=realm_->player;int hover=HoverPack(mouse);
     auto rect=[&](float x,float y,float w,float h){return PackRect(x,y,w,h);};
@@ -256,6 +268,7 @@ void TitleScreen::DrawPack(){
         if(locked)realmView_.DrawInventoryIcon(12,icon,{183,173,154,195});
         if(i>=TotalSlots+4&&i<CraftStart)PackText(WornNames[i-TotalSlots],{r.x+u+4,r.y,u*2.13f,r.height},14,quiet);
         if(i<BeltSlots)PackText(TextFormat("%d",i+1),{r.x+3,r.y,u*.25f,u*.29f},12,quiet);
+        if(i==OffhandSlot)PackText("Off hand",{r.x+u+8,r.y,u*2.5f,r.height},16,quiet);
         if(i==p.selected)DrawRectangleRec({r.x+u*.22f,r.y+u-3,u*.56f,2},gold);
     }
     if(!p.ExpandedBench())PackText("Equip an artisan field pack",craft.row(207,26),14,quiet,true);
@@ -292,7 +305,7 @@ void TitleScreen::DrawPack(){
     float tw=MeasureTextEx(nameFont_,seconds,14*craft.bounds.width/craft.width,0).x;
     timing.x+=timing.width-tw;timing.width=tw;
     PackText(seconds,timing,14,quiet);
-    if(!packMessage_.empty())PackText(packMessage_.c_str(),rect(365,550,540,34),19,gold);
+    if(!packMessage_.empty())PackText(packMessage_.c_str(),rect(565,550,340,34),19,gold);
     if(!carried_.amount){
         Stack tip=hover>=0?p.Slot(hover):Stack{};
         if(hover==CraftOutput&&!tip.amount&&match>=0){const auto& output=CraftRecipes()[match];tip={output.result,output.amount};}

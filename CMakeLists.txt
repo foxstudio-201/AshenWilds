@@ -20,11 +20,12 @@ FetchContent_Declare(raylib
     URL_HASH SHA256=aea98ecf5bc5c5e0b789a76de0083a21a70457050ea4cc2aec7566935f5e258e
 )
 FetchContent_MakeAvailable(raylib)
+include(cmake/RaylibModels.cmake)
 target_compile_definitions(raylib PRIVATE SUPPORT_FILEFORMAT_JPG=1 SUPPORT_FILEFORMAT_TGA=1 SUPPORT_FILEFORMAT_PSD=1 SUPPORT_FILEFORMAT_HDR=1)
 
 set(mc_core src/third_party/mc-terrain)
 add_library(overworld_263 STATIC
-    src/world/Overworld263.cpp src/world/Carvers263.cpp
+    src/world/Overworld263.cpp src/world/Carvers263.cpp src/world/SkyIslands.cpp
     ${mc_core}/src/terrain.cpp ${mc_core}/src/terrain_model.cpp
     ${mc_core}/src/ir.cpp ${mc_core}/src/seed_tables.cpp
     ${mc_core}/src/rng.cpp ${mc_core}/src/volume_eval.cpp ${mc_core}/src/biome.cpp)
@@ -39,19 +40,22 @@ add_executable(AshenWilds
     src/main.cpp
     src/core/PerformanceStats.cpp
     src/world/Caves.cpp
-    src/world/VoxelWorld.cpp src/world/TreeFelling.cpp src/world/Desert.cpp src/world/Weather.cpp src/world/RealmChat.cpp
+    src/world/VoxelWorld.cpp src/world/TreeFelling.cpp src/world/Desert.cpp src/world/Goblins.cpp src/world/Weather.cpp src/world/RealmChat.cpp
     src/world/PlayerMotion.cpp
     src/ui/Inventory.cpp
+    src/ui/DragonCompanions.cpp
     src/ui/CreativeCatalogue.cpp
     src/render/FootEffects.cpp
     src/render/DroppedItems.cpp
+    src/render/DragonSpear.cpp
     src/render/MineralGlow.cpp
     src/render/WorldMap.cpp
-    src/render/RealmView.cpp
+    src/render/GoblinRenderer.cpp src/render/GoblinRagdoll.cpp src/render/RealmView.cpp src/render/HeldPoseProfile.cpp
     src/render/WeatherEffects.cpp
     src/render/CutoutTexture.cpp
     src/render/StarSystem.cpp
     src/ui/Hotbar.cpp
+    src/ui/OrbitalMap.cpp
     src/ui/WorldScreens.cpp
     src/ui/ChatOverlay.cpp
     src/ui/WorldGallery.cpp
@@ -72,6 +76,8 @@ add_executable(AshenWilds
     src/render/Cloak.cpp
     src/ui/DressingRoom.cpp
     src/core/ModRegistry.cpp
+    src/core/PlayerSkinImport.cpp
+    src/ui/ModScreen.cpp
     src/render/BlockLibrary.cpp
     src/render/GraphicsSettings.cpp
     src/render/MotionVectors.cpp
@@ -99,8 +105,11 @@ add_executable(check_traveler_animation EXCLUDE_FROM_ALL tests/check_traveler_an
 target_include_directories(check_traveler_animation PRIVATE src)
 target_link_libraries(check_traveler_animation PRIVATE raylib)
 
-add_executable(check_world EXCLUDE_FROM_ALL tests/check_world.cpp src/render/FootEffects.cpp src/render/WeatherEffects.cpp src/world/Caves.cpp src/world/VoxelWorld.cpp src/world/TreeFelling.cpp src/world/Desert.cpp src/world/Weather.cpp src/world/RealmChat.cpp src/world/PlayerMotion.cpp)
+add_executable(check_world EXCLUDE_FROM_ALL tests/check_world.cpp tests/check_goblins.cpp src/render/FootEffects.cpp src/render/WeatherEffects.cpp src/world/Caves.cpp src/world/VoxelWorld.cpp src/world/TreeFelling.cpp src/world/Desert.cpp src/world/Goblins.cpp src/world/Weather.cpp src/world/RealmChat.cpp src/world/PlayerMotion.cpp)
+target_sources(AshenWilds PRIVATE src/world/Dragons.cpp src/render/DragonRenderer.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp src/render/PlasmaEffects.cpp)
+target_sources(check_world PRIVATE tests/check_sky_islands.cpp tests/check_dragons.cpp src/world/Dragons.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp tests/check_goblin_ragdoll.cpp src/render/GoblinRagdoll.cpp)
 target_include_directories(check_world PRIVATE src)
+target_sources(check_world PRIVATE src/render/HeldPoseProfile.cpp)
 target_link_libraries(check_world PRIVATE raylib overworld_263)
 
 add_executable(check_voxel_lighting EXCLUDE_FROM_ALL tests/check_voxel_lighting.cpp)
@@ -124,6 +133,7 @@ if(WIN32)
     endif()
     file(GLOB sdk_bins "C:/Program Files (x86)/Windows Kits/10/bin/*/x64")
     list(SORT sdk_bins COMPARE NATURAL ORDER DESCENDING)
+    include(cmake/DirectRenderer.cmake)
     find_program(ASHEN_DXC dxc HINTS ${sdk_bins})
     if(ASHEN_DXC)
         add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/contact_dxr.h"
@@ -133,13 +143,15 @@ if(WIN32)
         target_include_directories(AshenWilds PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_compile_definitions(AshenWilds PRIVATE ASHEN_DXR=1)
     endif()
-    target_link_libraries(AshenWilds PRIVATE d3d11 d3d12 dxgi opengl32)
+    target_link_libraries(AshenWilds PRIVATE ashen_direct_renderer)
     enable_language(RC)
     set(icon_file "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/AshenWilds.ico")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${icon_file}")
     file(SHA256 "${icon_file}" icon_hash)
     configure_file(src/windows/App.rc.in AshenWilds.rc @ONLY)
     target_sources(AshenWilds PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/AshenWilds.rc")
+else()
+    target_sources(AshenWilds PRIVATE src/render/GLCommands.cpp)
 endif()
 if(MSVC)
     target_compile_options(AshenWilds PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8> $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/permissive-> $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
@@ -150,24 +162,11 @@ endif()
 
 add_custom_target(stage_assets ALL)
 add_dependencies(AshenWilds stage_assets)
-set(player_sources Wayfarer.blend Wayfarer-Parts.blend Wayfarer_Albedo.png
-    build_player.py build_parts_template.py paint.py face_pixels.py character_features.py Wayfarer_Face.png motion.py ik_controls.py pose_board.py wayfarer_pose.py export_native.py export_wardrobe.py build_wardrobe.py README.md)
-foreach(preview IN ITEMS Wayfarer_Portrait.png Wayfarer_Motion.gif)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/art/player/${preview}")
-        list(APPEND player_sources "${preview}")
-    endif()
-endforeach()
 add_custom_command(TARGET stage_assets POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:AshenWilds>/art/player/exports")
-foreach(source IN LISTS player_sources)
-    add_custom_command(TARGET stage_assets POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_SOURCE_DIR}/art/player/${source}" "$<TARGET_FILE_DIR:AshenWilds>/art/player/${source}" VERBATIM)
-endforeach()
-if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/art/player/exports")
-    add_custom_command(TARGET stage_assets POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/art/player/exports" "$<TARGET_FILE_DIR:AshenWilds>/art/player/exports" VERBATIM)
-endif()
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:AshenWilds>/art/player"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/art/player/Male-Rigged.blend" "${CMAKE_SOURCE_DIR}/art/player/Female-Rigged.blend"
+        "$<TARGET_FILE_DIR:AshenWilds>/art/player" VERBATIM)
 add_custom_command(TARGET stage_assets POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:AshenWilds>/art/world"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/art/world/grass_species.json" "${CMAKE_SOURCE_DIR}/art/world/export_grasses.py" "${CMAKE_SOURCE_DIR}/art/world/build_meadow_grass.py" "$<TARGET_FILE_DIR:AshenWilds>/art/world"
@@ -194,12 +193,25 @@ add_custom_command(TARGET stage_assets POST_BUILD
 add_custom_command(TARGET stage_assets POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/art/world/blend/trees" "$<TARGET_FILE_DIR:AshenWilds>/art/world/blend/trees"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/art/world/build_tree_layouts.py" "$<TARGET_FILE_DIR:AshenWilds>/art/world" VERBATIM)
-foreach(folder assets shaders mods)
+add_custom_command(TARGET stage_assets POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:AshenWilds>/tools"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/tools/import_player_skin.py"
+        "$<TARGET_FILE_DIR:AshenWilds>/tools" VERBATIM)
+set(runtime_folders assets mods)
+if(NOT WIN32)
+    list(APPEND runtime_folders shaders)
+endif()
+foreach(folder IN LISTS runtime_folders)
     add_custom_command(TARGET stage_assets POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/${folder}" "$<TARGET_FILE_DIR:AshenWilds>/${folder}"
         VERBATIM)
 endforeach()
+if(WIN32)
+    add_dependencies(stage_assets ashen_direct_shaders)
+    add_custom_command(TARGET stage_assets POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${direct_shaders}" "$<TARGET_FILE_DIR:AshenWilds>/shaders/direct")
+endif()
 add_custom_command(TARGET stage_assets POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${raylib_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:AshenWilds>/raylib-LICENSE.txt")

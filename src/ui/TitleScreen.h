@@ -1,5 +1,6 @@
 #pragma once
 #include "render/TitleScene.h"
+#include "core/PlayerSkinImport.h"
 #include "core/CharacterLibrary.h"
 #include "core/Controls.h"
 struct PerformanceStats;
@@ -21,7 +22,7 @@ public:
     TitleScreen(TitleScene& scene, GraphicsSettings& graphics) : scene_(scene), graphics_(graphics) {}
     void Initialize(const std::filesystem::path& profile,bool readSaved);
     void InputCharacter(int codepoint);
-    void Update(float deltaSeconds, const ModRegistry& mods);
+    void Update(float deltaSeconds, ModRegistry& mods);
     void PrepareModelSlots();
     void DrawPerformance(const PerformanceStats& stats) const;
     void Draw(const ModRegistry& mods);
@@ -36,6 +37,15 @@ private:
     double mapPrepareMs_=0;
     Vector2 mapBackdropSize_{};
     void DrawPage(const ModRegistry& mods);
+    void UpdateMods(ModRegistry& mods,bool click,Vector2 mouse);
+    void DrawMods(const ModRegistry& mods);
+    void FinishSkinImport(ModRegistry& mods);
+    void BeginSkinImport(ModRegistry& mods,const std::filesystem::path& source);
+    void EquipSkin(ModRegistry& mods,const std::string& id);
+    Rectangle ModControl(int column,int row,int columns=1)const;
+    int modTab_=0,skinTab_=0,modOffset_=0;
+    std::string modStatus_;
+    std::future<SkinImportResult> skinJob_;
     enum class Page { Splash, Name, Dressing, Main, Profile, Character, Mods, Settings, Notice, Modes, Setup, WorldLoading, Arrival, Dying, Playing, Pause, Inventory, Map, Load };
     wilds::RealmView realmView_;
     std::unique_ptr<wilds::VoxelWorld> realm_;
@@ -50,6 +60,8 @@ private:
     float itemLabelTime_=0;
     wilds::PlayerMotion motion_;
     bool captureLook_=false;
+    std::array<bool,2> guiHeldMouse_{};
+    std::array<bool,2> guiHeldAction_{};
     wilds::Stack carried_{};
     int carryOrigin_=-1,packFocus_=9,dragButton_=-1,pickedFrom_=-1;
     bool dragByKeyboard_=false;
@@ -60,7 +72,9 @@ private:
     int SpreadPreview(int slot) const;
     void DrawCarried(Vector2 mouse);
     bool catalogue_=false,artifacts_=false,searchFocus_=false,scrollDrag_=false;
-    int catalogueTab_=0,catalogueRow_=0,recipePage_=0;
+    bool tabDrag_=false;
+    float tabGrab_=0,tabWheel_=0;
+    int tabOffset_=0,catalogueTab_=0,catalogueRow_=0,recipePage_=0;
     std::string itemQuery_,packMessage_;
     Rectangle PackRect(float x,float y,float w,float h) const;
     void PackText(const char* text,Rectangle box,float size,Color color,bool centered=false) const;
@@ -71,6 +85,26 @@ private:
     std::vector<wilds::Block> CatalogueItems()const;
     Appearance WornLook()const;
     Rectangle PackSlot(int i) const;
+    uint32_t dragonWheel_=0,dragonTargeting_=0;
+    bool dragonRoster_=false;
+    float dragonWheelAge_=0;
+    std::array<Texture2D,7> dragonOrderIcons_{};
+    std::array<Texture2D,9> dragonStatIcons_{};
+    const char* GroundSpeedText(wilds::DragonSpeeds speeds) const;
+    const char* FlightSpeedText(wilds::DragonSpeeds speeds) const;
+    float dragonScroll_=0,dragonThumbGrab_=0;
+    bool draggingDragonThumb_=false;
+    float rideSlide_=0;
+    std::optional<wilds::Dragon> ridePortrait_;
+    std::array<Texture2D,7> dragonPictures_{};
+    std::string summonMessage_;
+    std::vector<const wilds::Dragon*> OwnedDragons() const;
+    void PrepareDragonCards(float time);
+    void DrawDragonCards();
+    void UpdateDragonCards(Vector2 mouse);
+    void DrawDragonWheel();
+    void UpdateDragonWheel(Vector2 mouse);
+    void DrawMountPanel();
     void DrawPack();
     void DrawClimate(Rectangle area);
     void DrawItemCard(Rectangle card,wilds::Stack stack);
@@ -123,6 +157,10 @@ private:
     Rectangle RealmBox(float x,float y,float w,float h) const;
     Rectangle ModeCard(int i) const;
     Rectangle ChartBounds() const;
+    bool InOrbitalChart() const;
+    Vector2 MapPlayerFocus() const;
+    void DrawOrbitalMap(Rectangle box,Vector2 focus,float span,bool compact);
+    std::array<Texture2D,8> orbitalIcons_{};
     void WorldParagraph(const char* text,Rectangle rect,float size,Color tint) const;
     enum class Action { Value, Window, WindowSize, Vsync, FrameCap, Preset, Info };
     struct Option { const char* label; std::string value; Action action=Action::Info; int GraphicsSettings::*member=nullptr; int count=0; };

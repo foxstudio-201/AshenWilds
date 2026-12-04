@@ -32,22 +32,84 @@ def crouch_leg(rig, side, phase, walking):
     return thigh,knee,-(thigh+knee)
 
 
-def animate(rig, name):
+def key_run_upper_body(rig):
+    right = ((.933,-.321,.065,.151), (.695,-.668,-.038,-.264), (.996,-.023,.014,-.087))
+    left = ((.906,.406,.081,-.088), (.875,-.477,-.084,-.003), (.997,.004,.014,.074))
+    torso = (.992,.091,.078,-.024)
+    def mirror(q):
+        w,x,y,z=q
+        return w,x,-y,-z
+
+    poses = {"spine_01": (torso,mirror(torso)), "spine_02": ((1,0,0,0),(1,0,0,0))}
+    for bone,r,l in zip(("upperarm","forearm","hand"),right,left):
+        poses[bone+".R"] = (r,mirror(l))
+        poses[bone+".L"] = (l,mirror(r))
+
+    period = TIMINGS["RunForward"]
+    for bone,(first,second) in poses.items():
+        pb = rig.pose.bones[bone]
+        pb.rotation_mode='QUATERNION'
+        a,b = Quaternion(first).normalized(),Quaternion(second).normalized()
+        for frame in range(1,period+2):
+            elapsed = (frame-8) % period
+            if elapsed==0:
+                rotation = first
+            elif elapsed==10:
+                rotation = second
+            else:
+                t = elapsed/10 if elapsed<10 else (period-elapsed)/(period-10)
+                rotation = a.slerp(b,(1-cos(pi*t))*.5)
+            pb.rotation_quaternion=rotation
+            pb.keyframe_insert(data_path="rotation_quaternion",frame=frame,group=bone)
+
+    neck,head = rig.pose.bones["neck"],rig.pose.bones["head"]
+    chest = neck.parent
+    chest_bind = chest.bone.matrix_local.to_quaternion()
+    neck_bind = neck.bone.matrix_local.to_quaternion()
+    head_bind = head.bone.matrix_local.to_quaternion()
+    neck_to_chest = neck_bind.inverted() @ chest_bind
+    head_to_neck = head_bind.inverted() @ neck_bind
+    scene = bpy.context.scene
+    for half_frame in range(2*period+1):
+        frame = 1+half_frame*.5
+        scene.frame_set(int(frame),subframe=frame%1)
+        chest_pose = chest.matrix.to_quaternion()
+        chest_turn = chest_pose @ chest_bind.inverted()
+        neck_pose = Quaternion().slerp(chest_turn,.3) @ neck_bind
+        neck.rotation_quaternion = neck_to_chest @ chest_pose.inverted() @ neck_pose
+        head.rotation_quaternion = head_to_neck @ neck_pose.inverted() @ head_bind
+        for bone in (neck,head):
+            bone.keyframe_insert(data_path="rotation_quaternion",frame=frame,group=bone.name)
+
+    action = rig.animation_data.action
+    paths = {rig.pose.bones[name].path_from_id("rotation_quaternion") for name in (*poses,"neck","head")}
+    for layer in action.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                for curve in bag.fcurves:
+                    if curve.data_path in paths:
+                        for key in curve.keyframe_points:
+                            key.interpolation='LINEAR'
+
+
+def animate(rig, name, feet=None):
     action = bpy.data.actions.new(name)
     action.use_fake_user = True
     rig.animation_data_create().action = action
-    frames = TIMINGS[name]
+    frames = {"FlyUp":46,"FlyDown":46,"FlyBackward":52,"SwimUp":44,"SwimBack":48,"Fall":38}.get(name) or TIMINGS[name]
     previous = {}
     for f in range(frames+1):
         phase = f/frames
+        if name == "RunForward":
+            phase = 1.0 - phase
         wave = sin(phase*2*pi)
         angles, offsets = {}, {}
         if name == "Idle":
             offsets["root"]=(0,0,.36*wave)
             angles["spine_02"]=(1.4*wave,0,0)
             angles["neck"]=(.5*wave,1.1*wave,2*wave)
-        elif name in ("TreadWater","SwimSlow","SwimFast","DiveDown"):
-            tilt={"TreadWater":6,"SwimSlow":47,"SwimFast":78,"DiveDown":133}[name]
+        elif name in ("TreadWater","SwimSlow","SwimFast","DiveDown","SwimUp","SwimBack"):
+            tilt={"TreadWater":6,"SwimSlow":47,"SwimFast":78,"DiveDown":133,"SwimUp":22,"SwimBack":-53}[name]
             angles["pelvis"]=(tilt+2*wave,0,0)
             angles["spine_02"]=(2*wave,7*wave if name=="SwimFast" else 0,0)
             angles["neck"]=(-min(tilt*.24,18),0,0)
@@ -69,9 +131,10 @@ def animate(rig, name):
             angles["spine_02"]=(-3.8+1.3*wave,0,-4*wave if crawl else 0)
             angles["neck"]=(-23 if tilt>0 else 8,0,0)
             angles["head"]=(-31 if tilt>0 else 1,0,6+2*wave)
-        elif name in ("FlyIdle","FlyLeft","FlyRight"):
-            bank={"FlyLeft":-1,"FlyRight":1,"FlyIdle":0}[name]
-            angles["pelvis"]=(13+3*wave,bank*24,bank*7)
+        elif name in ("FlyIdle","FlyLeft","FlyRight","FlyUp","FlyDown","FlyBackward","Fall"):
+            bank={"FlyLeft":-1,"FlyRight":1}.get(name,0)
+            tilt={"FlyUp":-8,"FlyDown":28,"FlyBackward":-22,"Fall":18}.get(name,13)
+            angles["pelvis"]=(tilt+3*wave,bank*24,bank*7)
             angles["spine_02"]=(2,bank*6,0)
             angles["head"]=(-7,-bank*13,bank*10)
             offsets["root"]=(bank*(12+4*wave),0,0)
@@ -84,8 +147,8 @@ def animate(rig, name):
             angles["spine_02"]=(7,0,0)
             angles["neck"]=(-27+2*wave,0,0)
             angles["head"]=(-12,0,0)
-        elif name in ("WalkBackward","RunBackward"):
-            fast=name=="RunBackward"
+        elif name in ("WalkBackward","RunBackward","RunForward"):
+            fast=name.startswith("Run")
             offsets["root"]=(wave*(1.3 if fast else 1.8),0,(1-cos(4*pi*phase))*(2.2 if fast else .95))
             angles["spine_02"]=(10 if fast else 3,0,4*wave)
             angles["pelvis"]=(0,2*wave,-4*wave)
@@ -126,6 +189,12 @@ def animate(rig, name):
             elif name=="DiveDown":
                 arm,elbow,hip,knee,ankle=-163+6*s,-9,15*s,14+18*max(0.,-s),17
                 spread=18+3*wave
+            elif name=="SwimUp":
+                arm,elbow,hip,knee,ankle=-88-59*s,-31-18*s,-14+23*s,32-21*s,10
+                spread=27+11*s
+            elif name=="SwimBack":
+                arm,elbow,hip,knee,ankle=-88+78*s,-18-19*max(0.,s),4+21*s,17-14*s,9
+                spread=33+25*sign*cos(2*pi*phase)
             elif name in ("BreakBlock","PlaceBlock"):
                 arm,elbow,hip,knee,ankle=0,-4,0,0,0
                 if side=="R":
@@ -153,6 +222,9 @@ def animate(rig, name):
                 arm,elbow,hip,knee,ankle=9,-11,1,8,-7
             elif name in ("FlyIdle","FlyLeft","FlyRight"):
                 arm,elbow,hip,knee,ankle=-18+8*s,-27,(-14 if sign>0 else 9)+5*s,26+6*s,12
+            elif name in ("FlyUp","FlyDown","FlyBackward","Fall"):
+                lift,spread={"FlyUp":(-121,18),"FlyDown":(14,43),"FlyBackward":(-53,30),"Fall":(-20,69)}[name]
+                arm,elbow,hip,knee,ankle=lift+7*s,-21-6*s,-14+12*s,30-10*s,8
             elif name=="Sit":
                 if sign>0:
                     arm,elbow,hip,knee,ankle=17,-12,-97,13,52
@@ -160,12 +232,13 @@ def animate(rig, name):
                     arm,elbow,hip,knee,ankle=-29,-54,-111,46,30
             elif name=="Fly":
                 arm, elbow, hip, knee, ankle=-140+3*s,-13,11+4*s,16-4*s,-8
-            elif name in ("WalkBackward","RunBackward"):
-                fast=name=="RunBackward"
+            elif name in ("WalkBackward","RunBackward","RunForward"):
+                fast=name.startswith("Run")
+                if name=="RunForward": s=-s
                 arm=s*(45 if fast else 24)
                 elbow=-(58 if fast else 13)-max(0,-s)*(18 if fast else 11)
                 hip=-s*(50 if fast else 30)-(6 if fast else 0)
-                knee=max(0,-sign*cos(2*pi*phase))*(86 if fast else 48)+max(0,-hip)*.12
+                knee=max(0,(1 if name=="RunForward" else -1)*sign*cos(2*pi*phase))*(86 if fast else 48)+max(0,-hip)*.12
                 ankle=-.5*knee-.38*hip
             elif name=="Jump":
                 lift=sin(pi*phase)**2
@@ -232,7 +305,7 @@ def animate(rig, name):
     # Solve ground contact against the skinned mesh, including the head during a flip.
     # This also keeps translations on the root when an FBX importer connects the hips.
     scene=bpy.context.scene
-    skin=next(child for child in rig.children if child.type=="MESH")
+    supports=feet or [next(child for child in rig.children if child.type=="MESH")]
     root=rig.pose.bones["root"]
     local_up=root.bone.matrix_local.to_quaternion().inverted()@Vector((0,0,1))
     for f in range(frames+1):
@@ -245,16 +318,19 @@ def animate(rig, name):
             clearance+=sample_marks(phase,[(0,0),(.25,0),(.39,35),(.52,56),(.62,50),(.83,0),(1,0)])
         elif name=="Roll":
             clearance+=sample_marks(phase,[(0,0),(.19,0),(.35,15),(.51,29),(.63,25),(.84,0),(1,0)])
-        elif name=="RunBackward":
+        elif name.startswith("Run"):
             clearance+=4.8*max(0,abs(sin(2*pi*phase))-.48)
-        evaluated=skin.evaluated_get(bpy.context.evaluated_depsgraph_get())
-        floor=min(v.co.z for v in evaluated.data.vertices)
+        deps=bpy.context.evaluated_depsgraph_get()
+        evaluated=[obj.evaluated_get(deps) for obj in supports]
+        floor=min((obj.matrix_world @ v.co).z for obj in evaluated for v in obj.data.vertices)
         correction=clearance-floor
-        if name in ("TreadWater","SwimSlow","SwimFast","DiveDown"):
-            anchor={"TreadWater":84,"SwimSlow":66,"SwimFast":42,"DiveDown":93}[name]
-            correction=max(correction,anchor+1.5*sin(2*pi*phase)-rig.pose.bones["pelvis"].head.z)
+        if name in ("TreadWater","SwimSlow","SwimFast","DiveDown","SwimUp","SwimBack"):
+            anchor={"TreadWater":84,"SwimSlow":66,"SwimFast":42,"DiveDown":93,"SwimUp":68,"SwimBack":53}[name]
+            correction=anchor+1.5*sin(2*pi*phase)-rig.pose.bones["pelvis"].head.z
         root.location+=local_up*correction
         root.keyframe_insert(data_path="location",frame=f+1,group=root.name)
+    if name=="RunForward":
+        key_run_upper_body(rig)
     return action
 
 def reverse_cycle(source, name):

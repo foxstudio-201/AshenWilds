@@ -2,6 +2,7 @@
 #include "raylib.h"
 #include <array>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,7 @@ public:
                   const std::function<float(Vector3)>& surface);
     std::array<SoleContact,2> Soles(const std::vector<Transform>& pose) const;
     Vector3 HeadTop(const std::vector<Transform>& pose) const;
+    std::optional<Vector3> EyePosition(const std::vector<Transform>& pose) const;
 private:
     using Pose = std::vector<Transform>;
     struct Probe { int bone; Vector3 local; };
@@ -29,6 +31,7 @@ private:
     std::vector<std::vector<int>> branches_;
     std::vector<Matrix> inverseBind_, skinMatrices_, normalMatrices_;
     std::vector<Probe> headHull_;
+    std::optional<Probe> eyeSocket_;
     struct FaceVertex { float* coordinate; float base, offset; };
     std::vector<FaceVertex> lidVertices_, mouthVertices_;
     std::vector<FaceVertex> pixelLids_;

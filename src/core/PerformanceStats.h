@@ -14,6 +14,10 @@ struct PerformanceStats {
     uint64_t ram=0,vram=0,budget=0;
     bool hasVram=false;
 private:
+#ifdef ASHEN_DIRECT_RENDERER
+    struct GpuTimer;
+    GpuTimer* timer_=nullptr;
+#endif
     double start_=0,previous_=0,cpuStart_=-1,updateSum_=0;
     std::vector<double> frames_;
     unsigned query_=0;

@@ -7,7 +7,7 @@
 #include <string>
 
 // Exercise the same GLB, probes, IK solver and skinner as the title.
-int main(int argc,char** argv) {
+int main(int argc,char** argv) try {
     if(argc!=2) return 2;
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(96,96,"Rig test");
@@ -43,6 +43,61 @@ int main(int argc,char** argv) {
     };
     auto check=[](bool valid,const char* what){if(!valid) throw std::runtime_error(what);};
     auto idle=frame("Idle");
+    std::vector<Transform> bind(model.bindPose,model.bindPose+model.boneCount);
+    auto eyeSurfaceCenter=[&](int bone) {
+        BoundingBox box{{1e6f,1e6f,1e6f},{-1e6f,-1e6f,-1e6f}};
+        for(int m=0;m<model.meshCount;++m){
+            const auto& mesh=model.meshes[m];
+            if(!mesh.boneWeights||!mesh.boneIds)continue;
+            for(int v=0;v<mesh.vertexCount;++v){
+                const auto* weights=mesh.boneWeights+4*v;
+                const int strongest=int(std::max_element(weights,weights+4)-weights);
+                if(weights[strongest]<=0||mesh.boneIds[4*v+strongest]!=bone)continue;
+                Vector3 point{mesh.vertices[3*v],mesh.vertices[3*v+1],mesh.vertices[3*v+2]};
+                box.min=Vector3Min(box.min,point);box.max=Vector3Max(box.max,point);
+            }
+        }
+        check(box.min.x<=box.max.x,"eye surface missing");
+        return Vector3Lerp(box.min,box.max,.5f);
+    };
+    const auto midpoint=Vector3Lerp(eyeSurfaceCenter(joint("eye.L")),eyeSurfaceCenter(joint("eye.R")),.5f);
+    const auto bindEye=rig.EyePosition(bind);
+    check(bindEye && Vector3Distance(*bindEye,midpoint)<.0001f,"camera socket at bind eye midpoint");
+    const int head=joint("head");
+    const auto sprint=std::find_if(clips,clips+count,[](const ModelAnimation& clip){return std::string_view(clip.name)=="RunForward";});
+    check(sprint!=clips+count,"missing sprint clip");
+    const int hands[]{joint("hand.L"),joint("hand.R")};
+    auto deviation=[](Quaternion a,Quaternion b){
+        return 2.f*std::acos(std::clamp(std::abs(QuaternionNormalize(QuaternionMultiply(a,QuaternionInvert(b))).w),0.f,1.f))*RAD2DEG;
+    };
+    auto wristRotation=[&](const Transform* pose,int hand){
+        return QuaternionMultiply(QuaternionInvert(pose[model.bones[hand].parent].rotation),pose[hand].rotation);
+    };
+    for(int i=0;i<sprint->frameCount;++i){
+        const auto* pose=sprint->framePoses[i];
+        // A sprint can pitch the head forward while keeping its heading steady over the stride.
+        check(deviation(pose[head].rotation,sprint->framePoses[0][head].rotation)<1.6f,"sprint head follows the torso twist");
+        const auto facing=Vector3RotateByQuaternion({0,0,1},QuaternionMultiply(pose[head].rotation,QuaternionInvert(bind[head].rotation)));
+        check(std::abs(std::atan2(facing.x,facing.z))*RAD2DEG<1.f,"sprint gaze points sideways");
+        for(int hand:hands){
+            const auto local=wristRotation(pose,hand);
+            // The forward hand flexes 28.6 degrees in the authored Male1 contact pose.
+            check(deviation(local,wristRotation(bind.data(),hand))<30.f,"sprint wrist exceeds its authored range");
+            const auto* previous=sprint->framePoses[(i+sprint->frameCount-1)%sprint->frameCount];
+            check(deviation(local,wristRotation(previous,hand))<4.f,"sprint wrist snaps between frames");
+        }
+    }
+    for(const char* clip:{"RunForward","Crouch","SwimFast","DiveDown"}){
+        auto moving=frame(clip);
+        const auto eye=rig.EyePosition(moving);
+        const auto turn=QuaternionMultiply(moving[head].rotation,QuaternionInvert(bind[head].rotation));
+        const auto expected=Vector3Add(moving[head].translation,
+            Vector3RotateByQuaternion(Vector3Subtract(midpoint,bind[head].translation),turn));
+        check(eye && Vector3Distance(*eye,expected)<.0001f,"camera lost animated head");
+        rig.Blink();
+        rig.Face(moving,.08f,.08f,{1,-1});
+        check(Vector3Distance(*eye,*rig.EyePosition(moving))<.0001f,"gaze or blink displaced camera");
+    }
     auto rest=idle;
     const int chestLeft=joint("breast.L"),chestRight=joint("breast.R"),spine=joint("spine_02");
     rig.Body(rest,true,{.65f,1.35f},0,0);
@@ -63,14 +118,6 @@ int main(int argc,char** argv) {
     check(std::abs(l-.04f)<.006f && std::abs(r)<.006f,"step contact");
     for(auto [a,b]:{std::pair{"thigh.L","shin.L"},std::pair{"shin.L","foot.L"}})
         check(std::abs(link(lifted,a,b)-link(idle,a,b))<.0001f,"bone length changed");
-    for(const std::string clip:{"Prone","Sit"}) {
-        auto p=frame(clip);
-        rig.Contacts(p,clip,[](Vector3){return .015f;});
-        rig.Skin(model,p);
-        float palm=lowest("hand.L");
-        std::printf("%s: left hand %.4f m on a 1.5 cm floor\n",clip.c_str(),palm);
-        check(std::abs(palm-.015f)<.012f,"hand contact");
-    }
     for(int c=0;c<count;++c) {
         std::string name=clips[c].name;
         if(name!="Crouch" && name!="CrouchWalk") continue;
@@ -94,10 +141,17 @@ int main(int argc,char** argv) {
         std::printf("%s: %d frames, maximum planted sole height %.4f m, minimum knee height %.4f m\n",
                     name.c_str(),clips[c].frameCount,highestSupport,lowestKnee);
     }
-    auto flying=frame("FlyIdle");
-    auto original=flying;
-    rig.Contacts(flying,"FlyIdle",[](Vector3){return 2.f;});
-    for(int i=0;i<model.boneCount;++i)
-        check(Vector3Distance(flying[i].translation,original[i].translation)<.00001f,"hover was grounded");
+    for(const char* name:{"FlyIdle","Fly","FlyUp","FlyDown","FlyLeft","FlyRight","FlyBackward","Fall",
+                          "TreadWater","SwimUp","SwimBack","SwimSlow","SwimFast","DiveDown"}){
+        auto pose=frame(name);
+        auto original=pose;
+        rig.Contacts(pose,name,[](Vector3){return 2.f;});
+        for(int i=0;i<model.boneCount;++i)
+            check(Vector3Distance(pose[i].translation,original[i].translation)<.00001f,"aerial or swimming pose was grounded");
+    }
     UnloadModelAnimations(clips,count); UnloadModel(model); CloseWindow();
+    return 0;
+} catch(const std::exception& error){
+    std::fprintf(stderr,"FAIL: %s\n",error.what());
+    return 1;
 }

@@ -9,12 +9,14 @@ public:
     void Update(float dt,bool playing,bool submerged,float rain,float gale,float vortex);
     void Thunder(float volume);
     void Play(Cue cue,float volume=1);
+    void DragonCue(const wilds::DragonSound& cue,const wilds::Traveler& listener);
     void OriginCue(int index);
     void Narrate(int line);
     void EndOrigin();
     void Footstep(wilds::Block material,float speed);
     void Close();
 private:
+    std::map<std::string,Sound> dragonSounds_;
     bool ready_=false;float wet_=0;unsigned sequence_=0;
     std::array<std::array<Sound,3>,Count> sounds_{};
     std::array<Sound,4> origin_{};

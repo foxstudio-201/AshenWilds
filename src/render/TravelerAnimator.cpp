@@ -2,6 +2,7 @@
 #include "raymath.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace {
 constexpr float frameSeconds=.017f;  // raylib's glTF sampler
@@ -55,18 +56,27 @@ void TravelerAnimator::Bind(const Model& model,ModelAnimation* animations,const 
         }
     }
     base_.resize(model.boneCount);displayed_.resize(model.boneCount);
-    lightPose_.resize(model.boneCount);
+    gripPose_.resize(model.boneCount);
+    gripSide_.assign(model.boneCount,-1);
     if(model.boneCount<=0)return;
     auto rest=model.bindPose;
     if(!rest&&!clips_.empty())rest=clips_.front().animation->framePoses[0];
     if(!rest)return;
     std::vector<Transform> raised(rest,rest+model.boneCount);
-    int upper=-1,elbow=-1,wrist=-1;
+    // Frame 1 of Male1.blend: both arms bend about the model-space X axis.
+    // Convert each rest-relative bend to the local axes of the current skin.
+    constexpr Quaternion bends[]={{.103868723f,0,0,.994591117f},
+                                  {-.289407969f,0,0,.957206011f},
+                                  {-.108506024f,0,0,.994095862f}};
+    constexpr std::string_view parts[]={"upperarm","forearm","hand"};
     for(int i=0;i<model.boneCount;++i){
         std::string_view name=model.bones[i].name;
-        if(name=="upperarm.R")upper=i;
-        if(name=="forearm.R")elbow=i;
-        if(name=="hand.R")wrist=i;
+        if(parents_[i]<0||!(name.ends_with(".R")||name.ends_with(".L")))continue;
+        auto part=std::find(std::begin(parts),std::end(parts),name.substr(0,name.size()-2));
+        if(part==std::end(parts))continue;
+        const auto posed=QuaternionMultiply(bends[part-parts],rest[i].rotation);
+        gripPose_[i]=QuaternionMultiply(QuaternionInvert(rest[parents_[i]].rotation),posed);
+        gripSide_[i]=name.ends_with(".L")?1:0;
     }
     auto rotateChain=[&](int joint,Quaternion rotation){
         auto pivot=raised[joint].translation;
@@ -78,30 +88,47 @@ void TravelerAnimator::Bind(const Model& model,ModelAnimation* animations,const 
             raised[i].rotation=QuaternionMultiply(rotation,raised[i].rotation);
         }
     };
-    if(upper>=0&&elbow>=0&&wrist>=0){
-        const float side=raised[upper].translation.x>=0?1.f:-1.f;
-        auto pointLimb=[&](int joint,int child,Vector3 direction){
-            auto from=Vector3Normalize(Vector3Subtract(raised[child].translation,raised[joint].translation));
-            rotateChain(joint,QuaternionFromVector3ToVector3(from,Vector3Normalize(direction)));
-        };
-        pointLimb(upper,elbow,{side*.45f,-.40f,.80f});
-        pointLimb(elbow,wrist,{side*.12f,.82f,.48f});
-        rotateChain(wrist,QuaternionMultiply(rest[wrist].rotation,QuaternionInvert(raised[wrist].rotation)));
+    ridingPose_.resize(model.boneCount);
+    ridingLimb_.assign(model.boneCount,false);
+    auto point=[&](std::string jointName,std::string endName,Vector3 direction){
+        int joint=-1,end=-1;
+        for(int i=0;i<model.boneCount;++i){
+            if(jointName==model.bones[i].name)joint=i;
+            if(endName==model.bones[i].name)end=i;
+        }
+        if(joint<0||end<0)return;
+        auto axis=Vector3Normalize(Vector3Subtract(raised[end].translation,raised[joint].translation));
+        rotateChain(joint,QuaternionFromVector3ToVector3(axis,Vector3Normalize(direction)));
+        ridingLimb_[joint]=true;
+    };
+    for(std::string suffix:{".L",".R"}){
+        float side=suffix==".L"?1.f:-1.f;
+        for(int i=0;i<model.boneCount;++i)
+            if("thigh"+suffix==model.bones[i].name)side=rest[i].translation.x>=0?1.f:-1.f;
+        point("thigh"+suffix,"shin"+suffix,{side*.67f,-.36f,.78f});
+        point("shin"+suffix,"foot"+suffix,{side*.10f,-.93f,-.27f});
+        point("upperarm"+suffix,"forearm"+suffix,{side*.28f,-.70f,.61f});
+        point("forearm"+suffix,"hand"+suffix,{-side*.24f,.12f,.96f});
+        for(int i=0;i<model.boneCount;++i){
+            if("foot"+suffix!=model.bones[i].name&&"hand"+suffix!=model.bones[i].name)continue;
+            rotateChain(i,QuaternionMultiply(rest[i].rotation,QuaternionInvert(raised[i].rotation)));
+            ridingLimb_[i]=true;
+        }
     }
     for(int i=0;i<model.boneCount;++i)
-        lightPose_[i]=parents_[i]<0?raised[i]:localToParent(raised[i],raised[parents_[i]]);
+        ridingPose_[i]=parents_[i]<0?raised[i]:localToParent(raised[i],raised[parents_[i]]);
 }
 
 void TravelerAnimator::Reset(){
     active_=outgoing_=action_=nullptr;
     clock_=oldClock_=transition_=actionTime_=0;
-    lightWeight_=0;
+    gripWeight_={};ridingWeight_=0;
 }
 const TravelerAnimator::Clip* TravelerAnimator::Find(std::string_view name) const{
     auto found=std::find_if(clips_.begin(),clips_.end(),[&](const Clip& clip){return name==clip.animation->name;});
     return found==clips_.end()?nullptr:&*found;
 }
-void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float dt,std::vector<Transform>& pose,bool carryLight){
+void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float dt,std::vector<Transform>& pose,bool rightHeld,bool leftHeld){
     if(clips_.empty())return;
     auto target=Find(motion);
     if(!target)target=Find("Idle");
@@ -121,7 +148,8 @@ void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float
         action_=Find(gesture==BlockGesture::Break?"BreakBlock":"PlaceBlock");
         actionTime_=0;gestureStart_=displayed_;
     }
-    clock_=std::fmod(clock_+dt/frameSeconds,float(active_->animation->frameCount));
+    if(motion=="Jump")clock_=std::min(clock_+dt*2.5f/frameSeconds,.45f*(active_->animation->frameCount-1));
+    else clock_=std::fmod(clock_+dt/frameSeconds,float(active_->animation->frameCount));
     if(outgoing_)oldClock_=std::fmod(oldClock_+dt/frameSeconds,float(outgoing_->animation->frameCount));
     transition_=std::min(transition_+dt,fadeSeconds);
     const float weight=smooth(transition_/fadeSeconds);
@@ -131,10 +159,13 @@ void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float
     const float phase=actionTime_/actionLength;
     if(transition_==fadeSeconds)outgoing_=nullptr;
     pose.resize(base_.size());
-    lightWeight_=std::clamp(lightWeight_+(carryLight?1.f:-1.f)*dt/.16f,0.f,1.f);
+    for(int side=0;side<2;++side){
+        bool occupied=side==0?rightHeld:leftHeld;
+        gripWeight_[side]=std::clamp(gripWeight_[side]+(occupied?dt:-dt)/.16f,0.f,1.f);
+    }
+    ridingWeight_=std::clamp(ridingWeight_+(motion=="Mounted"?1.f:-1.f)*dt/.18f,0.f,1.f);
     for(int i=0;i<int(pose.size());++i){
         float frame=clock_;
-        if(motion=="Jump")frame=.45f*(active_->animation->frameCount-1);
         auto local=active_->Sample(i,frame,motion!="Jump");
         if(motion=="Jump"&&parents_[i]<0)local.translation=active_->local[i].translation;
         if(weight<1.f){
@@ -142,6 +173,10 @@ void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float
             local=blend(from,local,weight);
         }
         base_[i]=local;
+        if(ridingWeight_>0&&i<int(ridingLimb_.size())&&ridingLimb_[i])local=blend(local,ridingPose_[i],smooth(ridingWeight_));
+        int side=gripSide_[i];
+        if(side>=0&&gripWeight_[side]>0)
+            local.rotation=QuaternionSlerp(local.rotation,gripPose_[i],smooth(gripWeight_[side]));
         if(action_&&toolArm_[i]){
             auto strike=action_->Sample(i,actionTime_/frameSeconds,false);
             // Keep translations and scale from locomotion, replacing only arm rotations.
@@ -149,7 +184,6 @@ void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float
             auto incoming=QuaternionSlerp(gestureStart_[i].rotation,strike.rotation,smooth(phase/.19f));
             local.rotation=QuaternionSlerp(incoming,local.rotation,smooth((phase-.68f)/.32f));
         }
-        if(toolArm_[i]&&lightWeight_>0)local=blend(local,lightPose_[i],smooth(lightWeight_));
         displayed_[i]=local;
         pose[i]=parents_[i]<0?local:inModel(local,pose[parents_[i]]);
     }

@@ -20,13 +20,14 @@ RealmView::DropSurvey RealmView::InspectDrops(const VoxelWorld& w,int width,int 
         auto anchor=GetWorldToScreenEx({d.x,d.y+.40f,d.z},ray,width,height);
         if(anchor.x<0||anchor.x>width||anchor.y<0||anchor.y>height)continue;
         if(!w.ClearDropPath({ray.position.x,ray.position.y,ray.position.z},{center.x,center.y,center.z}))continue;
-        DropInfo info{d.kind,d.amount,anchor};
+        DropInfo info{d.kind,d.amount,anchor,d.wear,t};
         if(d.amount>1)survey.stacks.push_back(info);
         if(aimed){survey.aimed=info;nearest=t;}
     }
     return survey;
 }
 void RealmView::DrawPreview(Block item,Rectangle box,float turn)const{
+    if(item==DragonStaff){dragonSpear_.DrawIcon(box);return;}
     const Mesh& mesh=held_[int(item)];
     struct Face{Vector3 v[3];int start;float depth,light;};
     std::vector<Face> faces;faces.reserve(mesh.triangleCount);

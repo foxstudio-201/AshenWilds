@@ -6,8 +6,8 @@ namespace {
 constexpr Color paper{241,231,211,255}, brass{219,179,115,255}, dim{176,185,183,255};
 constexpr Color panel{19,27,30,242},inset{31,39,42,244};
 constexpr const char* categories[]={"Features","Clothing","Accessories"};
-constexpr const char* previewClips[]={"Idle","WalkForward","RunForward","Fly","Roll"};
-constexpr const char* previewNames[]={"Idle","Walk","Run","Fly","Roll"};
+constexpr const char* previewClips[]={"Idle","WalkForward","RunForward","Fly","SwimSlow"};
+constexpr const char* previewNames[]={"Idle","Walk","Run","Fly","Swim"};
 const std::vector<Part>& Parts(int tab) {
     static const std::vector<Part> groups[]={{Part::Hair,Part::Face,Part::Eyes,Part::Nose,Part::Ears,Part::Mouth,Part::Brows},
         {Part::Shirt,Part::Trousers,Part::Boots},{Part::Glasses,Part::Cape}};

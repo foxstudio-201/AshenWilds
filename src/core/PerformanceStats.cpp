@@ -1,6 +1,10 @@
 #include "core/PerformanceStats.h"
 #include "render/HardwareFX.h"
+#ifdef ASHEN_DIRECT_RENDERER
+#include "windows/DirectRL.h"
+#else
 #include "glad.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -26,6 +30,39 @@ double processSeconds(){
 }
 }
 
+#ifdef ASHEN_DIRECT_RENDERER
+struct PerformanceStats::GpuTimer {
+    ashen::dx::ComPtr<ID3D11Query> period,start,end;
+};
+void PerformanceStats::BeginGpu(){
+    auto& gpu=ashen::dx::R().device;
+    if(!timer_){
+        auto timer=std::make_unique<GpuTimer>();
+        D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+        if(FAILED(gpu.raster->CreateQuery(&d,&timer->period)))return;
+        d.Query=D3D11_QUERY_TIMESTAMP;
+        if(FAILED(gpu.raster->CreateQuery(&d,&timer->start))||FAILED(gpu.raster->CreateQuery(&d,&timer->end)))return;
+        timer_=timer.release();
+    }
+    auto* c=gpu.context.Get();
+    if(issued_){
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT period{};UINT64 start{},end{};
+        auto flag=D3D11_ASYNC_GETDATA_DONOTFLUSH;
+        if(c->GetData(timer_->period.Get(),&period,sizeof(period),flag)!=S_OK ||
+           c->GetData(timer_->start.Get(),&start,sizeof(start),flag)!=S_OK ||
+           c->GetData(timer_->end.Get(),&end,sizeof(end),flag)!=S_OK)return;
+        if(!period.Disjoint && period.Frequency){gpuSum_+=double(end-start)*1000./period.Frequency;++gpuCount_;}
+        issued_=false;
+    }
+    c->Begin(timer_->period.Get());c->End(timer_->start.Get());measuring_=true;
+}
+void PerformanceStats::EndGpu(){
+    if(!measuring_)return;
+    auto* c=ashen::dx::R().device.context.Get();c->End(timer_->end.Get());c->End(timer_->period.Get());
+    measuring_=false;issued_=true;
+}
+void PerformanceStats::ReleaseGpu(){delete timer_;timer_=nullptr;issued_=measuring_=false;}
+#else
 void PerformanceStats::BeginGpu(){
     if(!glGetQueryObjectui64v)return;
     if(!query_)glGenQueries(1,&query_);
@@ -44,6 +81,7 @@ void PerformanceStats::ReleaseGpu(){
     if(query_)glDeleteQueries(1,&query_);
     query_=0;issued_=false;
 }
+#endif
 void PerformanceStats::Reset(){
     previous_=start_=updateSum_=fps=gpuSum_=0;gpuCount_=0;gpuMs=-1;
     frames_.clear();

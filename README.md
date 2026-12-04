@@ -1,6 +1,6 @@
 # The Ashen Wilds
 
-Game sandbox fantasy viết bằng C++20 với raylib 5.5 và shader OpenGL 3.3. Bản Windows chạy độc lập. Từ title có thể tạo nhân vật, tạo thế giới và chơi ở góc nhìn thứ nhất hoặc thứ ba.
+Game sandbox fantasy viết bằng C++20 với raylib 5.5. Bản Windows dùng Direct3D 12, với phần vẽ raster chạy qua D3D11On12. Từ title có thể tạo nhân vật, tạo thế giới và chơi ở góc nhìn thứ nhất hoặc thứ ba.
 
 Trong **Survival**, giữ chuột trái để phá khối. Thả chuột hoặc chuyển mục tiêu sẽ ngắt động tác. Khối rơi xuống đất và giữ nguyên loại cùng hướng của model. Ngắm vào vật phẩm để xem tên, hình quay và thời gian phá. Đi lại gần để nhặt. Khi ngắm cỏ hoặc hoa, chuột phải đặt vật liệu vào chính ô đó.
 

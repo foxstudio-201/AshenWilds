@@ -1,5 +1,5 @@
 #include "render/CutoutTexture.h"
-#include "glad.h"
+#include "render/GraphicsCommands.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -59,6 +59,6 @@ Texture2D LoadBlockMipmaps(Image source,int tileSize){
     }
     Image image{chain.data(),source.width,source.height,levels,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
     Texture2D tex=LoadTextureFromImage(image);
-    glBindTexture(GL_TEXTURE_2D,tex.id);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,levels-1);glBindTexture(GL_TEXTURE_2D,0);
+    gfx::MipLimit(tex.id,levels-1);
     return tex;
 }

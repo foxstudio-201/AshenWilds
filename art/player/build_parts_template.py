@@ -7,6 +7,7 @@ import bpy
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from paint import COLS, ROWS, KINDS
+from pixel_hair import cut, hair_bind_point, tone
 
 bpy.ops.wm.open_mainfile(filepath=str(HERE / "Wayfarer.blend"))
 scene = bpy.context.scene
@@ -44,7 +45,10 @@ for obj in list(bpy.context.selected_objects):
     material=mesh.materials[mesh.polygons[-1].material_index]
     pixel_names=("mouth","mouth","mouth","eye white","brow","iris","lid","chest wrap")
     obj.name = joint + " - " + (pixel_names[min(7,int((1-uv.y)*8))] if material.name=="Wayfarer pixel features" else KINDS[tile])
-    move(obj, body_parts)
+    if KINDS[tile]=="ear" and material.name!="Wayfarer pixel features":
+        bpy.data.objects.remove(obj,do_unlink=True)
+    else:
+        move(obj,body_parts)
 required={"head - nose","head - mouth","eye.L - iris","eye.R - iris","chest_wrap - chest wrap"}
 assert required.issubset(body_parts.objects.keys())
 wardrobe = collection("Wardrobe styles", scene.collection)
@@ -59,7 +63,24 @@ for obj in imported:
     style, bone, *_ = obj.name.split("|")
     if style not in styles:
         styles[style] = collection(style, wardrobe)
-        styles[style].hide_viewport = styles[style].hide_render = style not in {"Hair1","Shirt1","Trousers1","Boots1"}
+        styles[style].hide_viewport = styles[style].hide_render = style not in {"Hair1","Ear1","Shirt1","Trousers1","Boots1"}
+    if style.startswith("Hair"):
+        # Keep the editable library in quads. The renderer triangulates each cell.
+        points,quads=cut(int(style[4:]),obj.name.split("|")[-1])
+        canonical=[hair_bind_point(p) for p in points]
+        old=obj.data
+        local_height=max(v.co.z for v in old.vertices)
+        factor=local_height/max(p[1] for p in canonical)
+        mesh=bpy.data.meshes.new(style+" square cells")
+        mesh.from_pydata([(x*factor,-z*factor,y*factor) for x,y,z in canonical],[],quads)
+        for mat in old.materials:mesh.materials.append(mat)
+        uv=mesh.uv_layers.new(name="Weave")
+        for face in mesh.polygons:
+            shade=tone(face.vertices,points)
+            coord=((1+62*(shade+.5)/8)/128,.75)
+            for loop in face.loop_indices:uv.data[loop].uv=coord
+        obj.data=mesh
+        if not old.users:bpy.data.meshes.remove(old)
     obj.scale *= multiplier
     move(obj, styles[style])
     obj["attachment_bone"] = bone
@@ -67,6 +88,11 @@ for obj in imported:
     group.add(list(range(len(obj.data.vertices))), 1.0, "REPLACE")
     obj.parent = rig
     obj.modifiers.new("Wayfarer rig", "ARMATURE").object = rig
+
+# The same original underlayer is visible in each non-bald style collection.
+original=next(obj for obj in styles["Hair1"].objects if obj.name.endswith("|lining"))
+for name,group in styles.items():
+    if name.startswith("Hair") and name!="Hair1":group.objects.link(original)
 
 # Rest pattern of the simulated cape. Keep the split hem and UVs used for artwork.
 for style in range(1,4):
@@ -91,7 +117,18 @@ for style in range(1,4):
 bpy.ops.object.select_all(action="DESELECT")
 from pose_board import open_pose_layout
 open_pose_layout(rig)
+# Use current packed pigments on the canonical authoring mannequin as well.
+for mat in bpy.data.materials:
+    if not mat.use_nodes: continue
+    for node in mat.node_tree.nodes:
+        if node.type!="TEX_IMAGE" or not node.image: continue
+        image_name=Path(node.image.filepath).name
+        if image_name in ("Wayfarer_Albedo.png","Wayfarer_Face.png","Wayfarer_Face_Overlay.png"):
+            node.image=bpy.data.images.load(str(HERE/image_name),check_existing=False)
+            node.image.pack()
+            node.interpolation="Closest"
 bpy.ops.file.pack_all()
 bpy.context.preferences.filepaths.save_version=0
-bpy.ops.wm.save_as_mainfile(filepath=str(HERE / "Wayfarer-Parts.blend"), compress=True)
+destination=Path(sys.argv[sys.argv.index("--")+1]) if "--" in sys.argv else HERE/"Wayfarer-Parts.blend"
+bpy.ops.wm.save_as_mainfile(filepath=str(destination),compress=True)
 print(f"Saved {len(body_parts.objects)} body parts and {len(styles)} wardrobe styles.")

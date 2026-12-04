@@ -1,0 +1,15 @@
+{
+  "source": "Isle of Berk 1.1.0",
+  "authors": "Ghanou Craft, Apprentice Necromancer, TooTHleZZ, Arsian",
+  "license": "All rights reserved",
+  "empty_audio_files": [
+    "entity/speed_stinger/death.ogg",
+    "entity/speed_stinger/death_alt.ogg",
+    "entity/speed_stinger/growl.ogg",
+    "entity/speed_stinger/growl_alt.ogg",
+    "entity/speed_stinger/hurt.ogg",
+    "entity/speed_stinger/hurt_alt.ogg",
+    "entity/speed_stinger/leader_growl.ogg",
+    "entity/speed_stinger/leader_growl_alt.ogg"
+  ]
+}

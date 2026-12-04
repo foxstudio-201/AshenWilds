@@ -1,7 +1,7 @@
 from math import cos, pi, radians, sin
 
 import bpy
-from mathutils import Euler
+from mathutils import Euler, Matrix
 
 from wayfarer_pose import LIMBS, bind_ik_weight, configure_rig, controls, turn_name
 
@@ -56,19 +56,36 @@ def text_paths(label, x, z, size):
 
 def board_frame():
     name = "Wayfarer pose board outline"
-    paths = [rect(91, 125, 39, 64), [(52,174),(130,174)], [(52,120),(130,120)]]
+    paths = [rect(91, 156, 39, 33), [(52,174),(130,174)]]
     for label,x,z,size in (("WAYFARER",91,178,8), ("GAZE",91,169,3.8),
                            ("BROW",69,158,3.8), ("BROW",113,158,3.8),
-                           ("BLINK",69,141,3.8), ("BLINK",113,141,3.8), ("JAW",91,141,3.8),
-                           ("R  HAND",71,110,4.4), ("L  HAND",111,110,4.4),
-                           ("R  FOOT",71,84,4.4), ("L  FOOT",111,84,4.4)):
+                           ("BLINK",69,141,3.8), ("BLINK",113,141,3.8), ("JAW",91,141,3.8)):
         paths.extend(text_paths(label,x,z,size))
     for name_, (x,z) in PADS.items():
-        if name_ in LIMBS or name_ == "gaze":
+        if name_ in LIMBS:
+            continue
+        if name_ == "gaze":
             paths.append(rect(x,z,9,6))
         else:
             paths.append([(x,z-6),(x,z+4)])
     return widget(name,paths,refresh=True)
+
+
+def face_only_board(rig):
+    frame = rig.pose.bones.get("WFR_frame")
+    if frame:
+        frame.custom_shape = board_frame()
+        arm = rig.data
+        unused = arm.collections.get("Legacy limb pads") or arm.collections.new("Legacy limb pads")
+        unused.is_visible = False
+        for limb in LIMBS:
+            pad = arm.bones.get("WFR_" + limb)
+            if pad:
+                unused.assign(pad)
+                for collection in list(pad.collections):
+                    if collection != unused:
+                        collection.unassign(pad)
+                pad.hide = True
 
 
 def set_shape(bone, shape, color):
@@ -163,6 +180,65 @@ def configure_limb_controls(rig):
         configure_turn(rig,limb,shape)
 
 
+def show_body_segments(rig):
+    """Expose the actual joints, without exposing overlapping internal rig helpers."""
+    arm = rig.data
+    collection_name = "Xương từng đoạn (FK)"
+    segments = arm.collections.get(collection_name) or arm.collections.new(collection_name)
+    segments.is_visible = True
+    rig.show_in_front = True
+    arm.display_type = "STICK"
+    names = ["hips_lower" if "hips_lower" in arm.bones else "pelvis",
+             "spine_01", "spine_02", "neck", "head"]
+    for side in ("L", "R"):
+        for segment in ("clavicle", "upperarm", "forearm", "hand", "thigh", "shin", "foot", "breast"):
+            names.append(f"{segment}.{side}")
+    for name in names:
+        pose = rig.pose.bones.get(name)
+        if pose is None:
+            continue
+        bone = pose.bone
+        segments.assign(bone)
+        # A driver controls male/female visibility for the chest.
+        if not name.startswith("breast."):
+            bone.hide = False
+        bone.hide_select = False
+        pose.custom_shape = None
+
+    # A single collection switch can hide all in-body IK widgets without
+    # affecting the facial controls on the separate board.
+    ik = arm.collections.get("IK targets and poles")
+    board = arm.collections.get("Wayfarer • Pose board")
+    if ik and board:
+        ik.is_visible = False
+        for limb in LIMBS:
+            turn = arm.bones.get(turn_name(limb))
+            if turn:
+                ik.assign(turn)
+                if board in list(turn.collections):
+                    board.unassign(turn)
+
+
+def editable_rest_pose(rig, scene):
+    """Leave the character at rig rest while keeping pose bones and actions editable."""
+    animation = rig.animation_data
+    if animation:
+        if animation.action:
+            animation.action.use_fake_user = True
+            animation.action = None
+        for track in animation.nla_tracks:
+            track.mute = True
+    scene.use_preview_range = False
+    scene.frame_set(scene.frame_start)
+    rig.data.pose_position = "POSE"
+    for bone in rig.pose.bones:
+        bone.matrix_basis = Matrix.Identity(4)
+        if "ik_pinned" in bone:
+            bone["ik_pinned"] = False
+    rig.update_tag()
+    bpy.context.view_layer.update()
+
+
 def install_board(rig):
     if bpy.context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -228,6 +304,7 @@ def install_board(rig):
         set_shape(bone,widget("Wayfarer ring "+key,[path]),(.88,.68,.28))
         bone.custom_shape_translation = (0,height,0)
     configure_limb_controls(rig)
+    face_only_board(rig)
 
 
 def set_pose_view(space):
@@ -241,6 +318,8 @@ def set_pose_view(space):
 
 
 def open_pose_layout(rig):
+    face_only_board(rig)
+    show_body_segments(rig)
     rig.data.pose_position = "POSE"
     bpy.context.view_layer.objects.active = rig
     rig.select_set(True)

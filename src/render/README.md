@@ -36,7 +36,7 @@ Trong pass bóng, renderer vẽ nhân vật đã skin và trang phục hiện t�
 
 ## DLSS và bóng tiếp xúc DXR
 
-`HardwareFX` chọn adapter Direct3D 12 của cửa sổ OpenGL, kiểm tra NGX Super Resolution và DXR 1.1 độc lập. Trên NVIDIA, `GLExchange` khóa texture OpenGL qua WGL, chuyển texture HDR, depth và vector chuyển động qua D3D11 rồi đồng bộ với hàng đợi D3D12 bằng fence. Có đường truyền qua staging cho driver không nhận texture dùng chung. `MotionVectors` lưu buffer vị trí của khung hình trước cho thân, tóc, trang phục và áo choàng. Vector của phần cảnh tĩnh được dựng từ depth và hai ma trận camera. HUD được vẽ ở độ phân giải màn hình sau tái tạo.
+`HardwareFX` dùng chung thiết bị và hàng đợi Direct3D 12 với cửa sổ game. NGX Super Resolution và DXR 1.1 được kiểm tra độc lập. Texture HDR, depth và vector chuyển động nằm trên GPU. D3D11On12 chuyển quyền sử dụng các texture này giữa bước vẽ raster và bước xử lý DLSS hoặc DXR. `MotionVectors` lưu buffer vị trí của khung hình trước cho thân, tóc, trang phục và áo choàng. Vector của phần cảnh tĩnh được dựng từ depth và hai ma trận camera. HUD được vẽ ở độ phân giải màn hình sau tái tạo.
 
 `contact.hlsl` bắn tia về phía nguồn sáng chính và làm tối vùng tiếp xúc trong phạm vi 36 đơn vị. BLAS/TLAS chứa mặt địa hình, thân cây và kiến trúc đặc. Khi chỉnh block, hình học DXR được cập nhật ở lượt vẽ sau. Lá xuyên sáng, nước và nhân vật dùng các pass bóng raster. `Genesis.h` giữ mốc thời gian khởi nguyên và hồi sinh. `Ragdoll.cpp` giải ràng buộc độ dài các đoạn xương với bước 1/120 giây và xử lý va chạm khối trong world.
 

@@ -26,6 +26,13 @@ Walk backward	Đi lùi
 Run forward	Chạy tới
 Run backward	Chạy lùi
 Fly forward	Bay tới
+Look around	Nhìn quanh
+Fly up	Bay lên
+Fly down	Bay xuống
+Fly backward	Bay lùi
+Swim up	Bơi lên
+Backstroke	Bơi ngửa
+Fall	Rơi
 Fly left	Bay sang trái
 Fly right	Bay sang phải
 Hover	Bay tại chỗ
@@ -455,6 +462,7 @@ Right ring	Nhẫn tay phải
 Waist	Hông
 Ankles	Cổ chân
 Back slot	Lưng
+Off hand	Tay trái
 Crafting	Chế tạo
 Craft	Chế tạo
 Crafting in progress	Đang chế tạo
@@ -477,6 +485,13 @@ Default terrain	Mặc định
 Superflat	Siêu phẳng
 Large Biomes	Quần xã lớn
 Amplified	Khuếch đại
+Floating islands	Đảo bay
+Cloud meadows	Đồng cỏ trên mây
+Mistwood isles	Đảo rừng sương
+Sky pine groves	Rừng thông trên mây
+Hanging gardens	Vườn treo
+Windswept crags	Vách đá lộng gió
+Open sky	Khoảng trời
 Enter a signed 64-bit seed.	Nhập hạt giống là số nguyên có dấu 64 bit.
 Lava	Dung nham
 Badlands	Đất xói mòn
@@ -742,3 +757,170 @@ Performance overlay (F3)	Thống kê hiệu năng (F3)
 Sampling frame times…	Đang đo thời gian khung hình…
 Update	Cập nhật
 budget	ngân sách
+Wooden club	Chày gỗ
+Melee weapon	Vũ khí cận chiến
+No safe ground for a pack.	Không đủ nền trống cho cả bầy goblin.
+Creatures	Sinh vật
+Goblin spawn egg	Trứng sinh goblin
+Planks, slabs and stairs	Ván, phiến và bậc thang
+Damage %d   ·   Crit %d (%u%%)	Sát thương %d   ·   Chí mạng %d (%u%%)
+Creature egg	Trứng sinh vật
+Use on open ground	Dùng trên nền có chỗ trống
+
+Durability %d/%d	Độ bền %d/%d
+Deadly Nadder spawn egg	Trứng sinh Deadly Nadder
+Deadly Nadder egg	Trứng ấp Deadly Nadder
+Gronckle spawn egg	Trứng sinh Gronckle
+Gronckle egg	Trứng ấp Gronckle
+Light Fury spawn egg	Trứng sinh Light Fury
+Light Fury egg	Trứng ấp Light Fury
+Night Fury spawn egg	Trứng sinh Night Fury
+Night Fury egg	Trứng ấp Night Fury
+Night Light spawn egg	Trứng sinh Night Light
+Night Light egg	Trứng ấp Night Light
+Monstrous Nightmare spawn egg	Trứng sinh Monstrous Nightmare
+Monstrous Nightmare egg	Trứng ấp Monstrous Nightmare
+Skrill spawn egg	Trứng sinh Skrill
+Skrill egg	Trứng ấp Skrill
+Speed Stinger spawn egg	Trứng sinh Speed Stinger
+Speed Stinger egg	Trứng ấp Speed Stinger
+Speed Stinger Leader spawn egg	Trứng sinh Speed Stinger Leader
+Speed Stinger Leader egg	Trứng ấp Speed Stinger Leader
+Stinger spawn egg	Trứng sinh Stinger
+Stinger egg	Trứng ấp Stinger
+Terrible Terror spawn egg	Trứng sinh Terrible Terror
+Terrible Terror egg	Trứng ấp Terrible Terror
+Titan Wing Terrible Terror spawn egg	Trứng sinh Titan Wing Terrible Terror
+Titan Wing Terrible Terror egg	Trứng ấp Titan Wing Terrible Terror
+Triple Stryke spawn egg	Trứng sinh Triple Stryke
+Triple Stryke egg	Trứng ấp Triple Stryke
+Hideous Zippleback spawn egg	Trứng sinh Hideous Zippleback
+Hideous Zippleback egg	Trứng ấp Hideous Zippleback
+Floutscout egg	Trứng ấp Floutscout
+Ice Breaker egg	Trứng ấp Ice Breaker
+Sweet Sting egg	Trứng ấp Sweet Sting
+Place on open ground to incubate	Đặt trên nền trống để ấp
+Male dragon	Rồng đực
+Female dragon	Rồng cái
+Hatchling	Mới nở
+Juvenile	Chưa trưởng thành
+Adult	Trưởng thành
+Age  %lld d  %02d h %02d m	Tuổi  %lld ngày  %02d giờ %02d phút
+Unarmed	Tay không
+Roaming	Đi tuần
+Noticing a target	Phát hiện mục tiêu
+Hunting	Đang truy đuổi
+Attacking	Đang tấn công
+Parrying	Đang đỡ đòn
+Dodging	Đang né đòn
+Stepping back	Đang lùi lại
+Rolling	Đang lăn né
+Fleeing	Đang bỏ chạy
+Seeking shelter	Đang tìm chỗ trú
+Dancing	Đang nhảy múa
+Resting	Đang nghỉ
+Walking	Đang đi bộ
+Flapping	Đang vỗ cánh
+Gliding	Đang bay lượn
+Diving	Đang bổ nhào
+Taking off	Đang cất cánh
+Landing	Đang hạ cánh
+Climbing	Đang lấy độ cao
+Hovering	Đang bay tại chỗ
+Running	Đang chạy
+Sitting	Đang ngồi
+Sleeping	Đang ngủ
+Neutral creature	Trung tính
+Wary neutral	Trung tính, dè chừng
+Territorial neutral	Trung tính, giữ lãnh thổ
+Hostile	Thù địch
+Wild - trust %u/%u	Hoang dã · Tin cậy %u/%u
+Spread wings / brake	Xoè cánh hãm tốc
+Upward wingbeat	Đập cánh vút lên
+Dragon treat	Mồi thuần rồng
+Dragon Spear	Thương rồng
+Tamed	Đã thuần hóa
+Wild	Hoang dã
+Tamed - mount available	Đã thuần hóa · Có thể cưỡi
+Use while riding to command an attack	Dùng khi cưỡi để ra lệnh tấn công
+Use on a wild dragon to tame it	Dùng lên rồng hoang để thuần hóa
+Dismount	Xuống rồng
+Ascend / descend	Lên / xuống
+Fast	Tăng tốc
+Interact / mount or dismount	Tương tác / lên hoặc xuống rồng
+My dragons	Rồng của tôi
+Back to inventory	Về túi đồ
+No tamed dragons yet	Bạn chưa thuần hóa rồng nào
+Summon	Gọi rồng
+Already riding	Bạn đang cưỡi con rồng này
+Dragon summoned	Đã triệu hồi rồng
+Dragon is coming	Rồng đang đến chỗ bạn
+No room for this dragon nearby	Chỗ này không đủ rộng để triệu hồi rồng
+Age (days)	Ngày tuổi
+Distance	Khoảng cách
+Follow owner	Theo chủ
+Attack target	Tấn công mục tiêu
+Defend owner	Bảo vệ chủ
+Sleep	Ngủ
+Stay here	Đứng tại chỗ
+Roam freely	Di chuyển tự do
+Aim at a creature and click to attack	Ngắm một sinh vật và nhấn chuột trái để ra lệnh tấn công
+Speed	Tốc độ
+Shift + right click: commands	Shift + chuột phải mở vòng lệnh
+Walk %.2f  ·  Run %.2f m/s	Đi bộ %.2f  ·  Chạy %.2f m/s
+Flight %.2f m/s	Bay %.2f m/s
+Flightless	Không thể bay
+Stays close and follows you as you travel.	Rồng đi theo và giữ khoảng cách gần bạn.
+Pursues and attacks the creature you choose.	Rồng đuổi theo và tấn công sinh vật bạn chọn.
+Follows you and fights any creature that hurts you.	Rồng theo bảo vệ và đánh trả sinh vật gây sát thương cho bạn.
+Lands and rests until you give another order.	Rồng đáp xuống ngủ đến khi bạn ra lệnh khác.
+Lands and sits at its current location.	Rồng đáp xuống và ngồi đợi tại chỗ.
+Waits here and holds its position.	Rồng dừng lại và chờ bạn tại vị trí này.
+Explores on its own, on foot or in flight.	Rồng tự do khám phá bằng cách đi bộ hoặc bay.
+Click to give this order.	Nhấn chuột trái để ra lệnh.
+Select, then aim at a creature and left-click.	Chọn lệnh, ngắm sinh vật rồi nhấn chuột trái.
+Original fringe	Tóc mái nguyên mẫu
+Side part	Tóc rẽ ngôi
+Swept fringe	Mái vuốt lệch
+Short braid	Bím ngắn
+Short crop	Tóc ngắn gọn
+Long layers	Tóc dài tỉa tầng
+High ponytail	Đuôi ngựa cao
+Twin tails	Tóc buộc hai bên
+Angular fringe	Mái cắt góc
+Bob cut	Tóc bob
+Short layers	Tóc ngắn tỉa tầng
+Side braid	Bím lệch
+Peach	Hồng đào
+Garnet	Đỏ lựu
+Swept horns	Tai quỷ cong
+Long straight fringe	Tóc dài hai lọn mai
+Long swept layers	Tóc dài tỉa lệch
+Half-up cascade	Tóc dài buộc nửa đầu
+Twin braids	Tóc tết hai bên
+Character skins	Skin nhân vật
+Mod packs	Gói mod
+Installed skins	Skin đã cài
+Import skin	Nhập skin
+Installed packs	Gói đã cài
+Original player	Nhân vật gốc
+Equipped	Đang dùng
+Player skin equipped.	Đã áp dụng skin nhân vật.
+Importing skin…	Đang nhập skin…
+Drop a model file or its folder here.	Thả tệp model hoặc thư mục chứa model vào đây.
+Choose model file	Chọn tệp model
+FBX uses Blender. Game-ready GLB loads directly.	FBX dùng Blender. GLB đã chuẩn bị cho game có thể nhập trực tiếp.
+No mod packs installed.	Chưa có gói mod.
+Could not save the skin selection.	Không lưu được lựa chọn skin.
+Drop one model or folder at a time.	Mỗi lần chỉ thả một model hoặc thư mục.
+Choose one FBX or GLB file inside the folder.	Hãy chọn một tệp FBX hoặc GLB bên trong thư mục.
+Install Blender to import FBX, or choose an animated game GLB.	Cần cài Blender để nhập FBX, hoặc chọn GLB đã có chuyển động cho game.
+GLB needs the game rig. Import a humanoid FBX to retarget it.	GLB cần dùng rig của game. Hãy nhập FBX hình người để chuyển rig.
+GLB needs Idle, WalkForward and RunForward clips.	GLB cần có các clip Idle, WalkForward và RunForward.
+Could not access the skin folder.	Không truy cập được thư mục skin.
+Outer space	Không gian vũ trụ
+Lower atmosphere	Tầng khí quyển thấp
+Upper atmosphere	Tầng khí quyển cao
+Space map	Bản đồ không gian
+Inner moon	Mặt trăng trong
+Outer moon	Mặt trăng ngoài

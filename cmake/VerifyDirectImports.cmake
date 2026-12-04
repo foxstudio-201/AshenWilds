@@ -1,0 +1,11 @@
+execute_process(COMMAND "${linker}" /dump /nologo /dependents "${game}"
+    COMMAND_ERROR_IS_FATAL ANY OUTPUT_VARIABLE imports)
+string(TOLOWER "${imports}" imports)
+if(imports MATCHES "(opengl32|glu32|libegl|libglesv2)\\.dll")
+    message(FATAL_ERROR "Windows game imports an OpenGL library: ${CMAKE_MATCH_0}")
+endif()
+foreach(required d3d12 dxgi)
+    if(NOT imports MATCHES "${required}\\.dll")
+        message(FATAL_ERROR "Windows game is missing its ${required}.dll import")
+    endif()
+endforeach()

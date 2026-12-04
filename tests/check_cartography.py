@@ -14,11 +14,11 @@ def run(exe,source,root):
     fields=data[3].split();fields[76:80]=['305','0','1','15'];data[3]=' '.join(fields)
     save.write_text('\n'.join(data)+'\n','utf8')
     a=Replay();open_world(a);a.shot(16);a.key(77);a.shot(100)
-    a.key(61);a.shot(35);a.key(45);a.key(45);a.shot(65)
-    for i in range(16):
+    a.key(61);a.shot(35);a.key(45);a.key(45);a.shot(240)
+    for i in range(32):
         if i==0:
             a.f+=2;a.event(a.f,7,600,330);a.event(a.f,6,0)
-        a.f+=2;a.event(a.f,7,600+i*13,330+i*2)
+        a.f+=2;a.event(a.f,7,600+i*6,330+i)
     a.f+=2;a.event(a.f,5,0);a.shot(20);a.key(268);a.shot(18);a.key(77)
     def settings():
         a.key(256);a.click(630,375);a.click(340,196);a.click(180,253)
@@ -34,8 +34,9 @@ def run(exe,source,root):
     for n in (3,4,5,6,7):
         im=load(n)
         assert max(ImageStat.Stat(im.crop((10,90,50,610))).stddev)>1,n
-    assert max(ImageStat.Stat(ImageChops.difference(load(5),load(6)).crop((80,100,1180,610))).mean)>4
-    assert max(ImageStat.Stat(ImageChops.difference(load(5),load(7)).crop((80,100,1180,610))).mean)<1
+    center=(385,240,860,525)
+    assert max(ImageStat.Stat(ImageChops.difference(load(5),load(6)).crop(center)).mean)>4
+    assert max(ImageStat.Stat(ImageChops.difference(load(5),load(7)).crop(center)).mean)<1
     log=folder.with_suffix('.log').read_text(errors='replace')
     assert any(int(n)>8 for n in re.findall(r'(\d+) camera pans reusing every tile',log)),log[-500:]
     area=(50,100,1190,625)

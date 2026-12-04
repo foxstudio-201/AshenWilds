@@ -7,7 +7,7 @@ from check_world_modes import profile
 
 def run(exe, source, output):
     seed = "-4172144997902289642"
-    for preset, name in enumerate(("Default", "Superflat", "LargeBiomes", "Amplified")):
+    for preset, name in enumerate(("Default", "Superflat", "LargeBiomes", "Amplified", "FloatingIslands")):
         folder = output / name
         profile(source, folder)
         replay = Replay()
@@ -19,7 +19,7 @@ def run(exe, source, output):
         replay.click(830, 267)
         replay.click(814, 341)
         replay.text(seed)
-        if preset == 3:
+        if preset == 4:
             replay.click(867, 403)
         else:
             for _ in range(preset):

@@ -1,6 +1,7 @@
 #version 330
 #include "minerals.glsl"
 in vec3 fragPosition;
+in vec3 relativePosition;
 in vec2 fragTexCoord;
 in vec3 fragNormal;
 in vec4 tint;
@@ -11,6 +12,7 @@ uniform sampler2D texture0;
 uniform vec4 colDiffuse;
 uniform int worldSurface;
 uniform float surfaceRoughness;
+uniform float actorRoughness;
 flat in int plant;
 uniform float clipBelow;
 uniform int tileAtlas;
@@ -19,6 +21,7 @@ uniform float textureDetail;
 uniform vec3 seasonTone;
 uniform float springBloom;
 uniform vec3 lightDir;
+uniform float lightVisibility,lunarFill;
 uniform float daylight;
 uniform float solarElevation;
 uniform vec3 emission;
@@ -31,6 +34,8 @@ uniform sampler2D oreGlowMap,dropGlowMap;
 uniform ivec3 oreGlowExtent,dropGlowExtent;
 uniform int distantTorchLight;
 uniform int travelerSkin;
+uniform int playerCutout;
+uniform float dorsalCharge;
 uniform vec3 viewPos;
 uniform vec3 fogColor;
 uniform float overcast,lightning,outdoorView,stormDark;
@@ -83,22 +88,31 @@ vec3 localMineralGlow(sampler2D field,ivec3 extent,ivec3 cell,float radius,float
     return vec3(0.);
 }
 
-float shadowAmount(mat4 lightVP,vec3 faceNormal,int cascade){
-    vec4 p=lightVP*vec4(fragPosition,1.);
-    p.xyz=p.xyz/p.w*.5+.5;
-    if(any(lessThan(p.xyz,vec3(0.)))||any(greaterThan(p.xyz,vec3(1.))))return 0.;
-    return cascade==0?directionalShadow(shadowMap0,lightVP,p.xyz,faceNormal)
-                     :directionalShadow(shadowMap1,lightVP,p.xyz,faceNormal);
+vec3 shadowCoord(mat4 lightVP){
+    return (mat3(lightVP)*relativePosition+(lightVP*vec4(viewPos,1.)).xyz)*.5+.5;
+}
+float shadowAmount(vec3 faceNormal,float distanceToCamera){
+    vec3 nearCoord=shadowCoord(lightVP0);
+    vec3 margin=min(nearCoord,1.-nearCoord);
+    float nearWeight=(1.-smoothstep(8.,12.,distanceToCamera))*
+        smoothstep(.006,.045,min(margin.x,min(margin.y,margin.z)));
+    if(nearWeight>=1.)return directionalShadow(shadowMap0,lightVP0,nearCoord,faceNormal);
+    vec3 farCoord=shadowCoord(lightVP1);
+    float farShadow=0.;
+    if(all(greaterThanEqual(farCoord,vec3(0.)))&&all(lessThanEqual(farCoord,vec3(1.))))
+        farShadow=directionalShadow(shadowMap1,lightVP1,farCoord,faceNormal);
+    if(nearWeight<=0.)return farShadow;
+    return mix(farShadow,directionalShadow(shadowMap0,lightVP0,nearCoord,faceNormal),nearWeight);
 }
 
 
 vec3 pointLight(vec4 source,vec3 normal,int slot){
-    vec3 delta=source.xyz-fragPosition;
+    vec3 delta=(source.xyz-viewPos)-relativePosition;
     float d2=dot(delta,delta),facing=dot(normal,delta);
     if(source.w<=0.||d2>=source.w*source.w||facing<=0.)return vec3(0.);
     float d=sqrt(max(.0001,d2));
     vec3 L=delta/d;
-    return flameLight*max(dot(normal,L),0.)*flameFalloff(d,source.w)*directVisibility(pointShadow(source,fragPosition,normal,L,slot));
+    return flameLight*max(dot(normal,L),0.)*flameFalloff(d,source.w)*directVisibility(pointShadowRay(source,-delta,normal,L,slot));
 }
 vec3 placedTorchLight(vec3 normal,float baked){
     vec3 sum=vec3(0.);
@@ -155,12 +169,11 @@ vec3 worldAlbedo() {
 uniform int insideBody;
 in float headMask;
 void main() {
-    vec3 receiverNormal=cross(dFdx(fragPosition),dFdy(fragPosition));
+    vec3 receiverNormal=cross(dFdx(relativePosition),dFdy(relativePosition));
     receiverNormal=dot(receiverNormal,receiverNormal)>1e-18?normalize(receiverNormal):normalize(fragNormal);
+    if(playerCutout!=0 && texture(texture0,fragTexCoord).a<.4)discard;
     if(insideBody!=0){
-        vec3 fromEye=fragPosition-viewPos;
-        if(headMask>.48||length(fromEye)<.29||
-           (travelerSkin!=0&&fromEye.y>-.24&&length(fromEye.xz)<.51))discard;
+        if(headMask>.48 || (travelerSkin==0 && length(relativePosition)<.16))discard;
     }
     if(fragPosition.y<clipBelow)discard;
     vec4 leaf=vec4(1.);
@@ -198,24 +211,25 @@ void main() {
             albedo=mix(albedo,vec3(dot(albedo,vec3(.25,.60,.15)))*seasonTone,green*weight);
         }
     }
-    float shadow = shadowsEnabled == 0 ? 0.0 : distanceToCamera < 8.0
-        ? shadowAmount(lightVP0, receiverNormal, 0)
-        : (distanceToCamera > 12.0
-            ? shadowAmount(lightVP1, receiverNormal, 1)
-            : mix(shadowAmount(lightVP0, receiverNormal, 0), shadowAmount(lightVP1, receiverNormal, 1), smoothstep(8.0, 12.0, distanceToCamera)));
+    // Axis-aligned block faces already carry their exact plane normal.
+    // Derivatives are still needed for animated and deformed triangles.
+    vec3 axes=abs(fragNormal);
+    if(tileAtlas!=0&&plant==0&&max(axes.x,max(axes.y,axes.z))==1.&&dot(axes,vec3(1.))==1.)
+        receiverNormal=fragNormal;
+    float shadow=shadowsEnabled==0?0.:shadowAmount(receiverNormal,length(relativePosition));
     vec3 hemi = mix(vec3(.31,.26,.22),vec3(.58,.65,.75), N.y*.5+.5);
     hemi+=vec3(.19,.22,.26)*(.35+.65*max(0.,dot(N,normalize(vec3(-.25,.42,1.)))));
     vec3 key=vec3(1.02,1.07,1.15);
     if(daylight>=0.){
-        hemi*=mix(vec3(.12,.18,.34),vec3(1.08,1.12,1.16),daylight);
+        hemi*=mix(vec3(.12,.18,.34)*mix(.42,1.,lunarFill),vec3(1.08,1.12,1.16),daylight);
         vec3 solar=mix(vec3(1.42,.56,.22),vec3(1.24,1.18,1.05),smoothstep(.04,.56,solarElevation));
         key=mix(vec3(.22,.32,.58),solar,daylight)*(.36+.64*smoothstep(.015,.20,abs(solarElevation)));
     }
     float caveTransmission = caveFace ? clamp(tint.a,.02,1.) : 1.;
     hemi*=mix(vec3(1.),vec3(.67,.73,.8),trackDepth);
     hemi*=mix(vec3(1.),skyPigment,overcast)*(1.-stormDark);
-    key*=(1.-.84*overcast)*(1.-.75*stormDark);
-    vec3 light = (hemi*(1.-shadow*.32) + key*diffuse*directVisibility(shadow))*caveTransmission;
+    key*=(1.-.84*overcast)*(1.-.75*stormDark)*lightVisibility;
+    vec3 light = (hemi*(1.-shadow*.32*lightVisibility) + key*diffuse*directVisibility(shadow))*caveTransmission;
     if(lightning>0.){
         vec3 toward;
         float radiance=boltRadiance(fragPosition,N,toward);
@@ -225,14 +239,15 @@ void main() {
     light+=placedTorchLight(N,caveFace?4.*tint.g*tint.g:0.);
     light+=pointLight(vec4(fireLeft,10.),N,9)+pointLight(vec4(fireRight,10.),N,10);
     light+=pointLight(carriedLight,N,8);
+    light+=plasmaRadiance(fragPosition,N,normalize(viewPos-fragPosition),0.);
     light*=clamp(aoFactor>.01?aoFactor:1.,.76,1.);
     if(plant!=0) light+=vec3(.16,.21,.13)*(1.-stormDark)*(daylight<0.?1.:mix(.12,1.,daylight));
     vec3 V = normalize(viewPos-fragPosition);
     vec3 H = normalize(V+L);
-    float finish=tileAtlas!=0?0.:(worldSurface!=0?1.-surfaceRoughness:1.);
+    float finish=tileAtlas!=0?0.:1.-(worldSurface!=0?surfaceRoughness:actorRoughness);
     vec3 lit=pow(albedo,vec3(1.85))*light;
     if(finish>0.){
-        float gloss=pow(max(dot(N,H),0.),28.)*diffuse*(1.-shadow);
+        float gloss=pow(max(dot(N,H),0.),28.)*diffuse*(1.-shadow)*lightVisibility;
         float rim=pow(1.-max(0.,dot(V,N)),3.);
         lit+=finish*(vec3(.026,.030,.035)*rim+vec3(.05,.045,.037)*gloss)*(1.-stormDark)*caveTransmission;
     }
@@ -260,9 +275,15 @@ void main() {
             float rim=pow(1.-max(0.,dot(V,N)),3.);
             lit+=albedo*(.08+.30*rim)*caveTransmission;
         }
-        lit+=mineralFinish(tile,albedo,max(dot(N,H),0.),caveTransmission*(1.-shadow));
+        lit+=mineralFinish(tile,albedo,max(dot(N,H),0.),caveTransmission*(1.-shadow)*lightVisibility);
     }
     lit += emission;
+    if(dorsalCharge!=0. && tint.a<.90){
+        float strength=abs(dorsalCharge);
+        float wave=dorsalCharge<0. ? 1. : smoothstep(tint.a,tint.a+.12,strength);
+        float detail=.76+.24*clamp(dot(albedo,vec3(.3,.55,.15))*4.,0.,1.);
+        lit+=wave*strength*detail*mix(vec3(.34,.13,1.85),vec3(1.18,1.48,4.8),strength);
+    }
     float fog = smoothstep(fogNear, fogFar, distanceToCamera);
     if(caveFace)fog*=mix(caveTransmission,1.,outdoorView);
     finalColor = vec4(mix(lit, fogColor, fog),opacity);

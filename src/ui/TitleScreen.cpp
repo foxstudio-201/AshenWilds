@@ -28,7 +28,12 @@ const char* ClipLabel(const std::string& name) {
     if (name == "WalkForward") return "Walk forward";
     if (name == "WalkBackward") return "Walk backward";
     if (name == "RunForward") return "Run forward";
-    if (name == "RunBackward") return "Run backward";
+    if (name == "Idle_LookAround") return "Look around";
+    if (name == "FlyUp") return "Fly up";
+    if (name == "FlyDown") return "Fly down";
+    if (name == "FlyBackward") return "Fly backward";
+    if (name == "SwimUp") return "Swim up";
+    if (name == "SwimBack") return "Backstroke";
     if(name=="TreadWater")return "Tread water";
     if(name=="SwimSlow")return "Breaststroke";
     if(name=="SwimFast")return "Front crawl";
@@ -40,9 +45,6 @@ const char* ClipLabel(const std::string& name) {
     if(name=="FlyLeft") return "Fly left";
     if(name=="FlyRight") return "Fly right";
     if(name=="CrouchWalk") return "Crouch walk";
-    if(name=="LieBack") return "Lie on back";
-    if(name=="Prone") return "Lie face down";
-    if(name=="Crawl") return "Crawl prone";
     return name.c_str();
 }
 }
@@ -92,6 +94,18 @@ void TitleScreen::Initialize(const std::filesystem::path& profile,bool readSaved
     };
     font_=loadFace("assets/fonts/Lora.ttf",66,ownsFont_);
     nameFont_=loadFace("assets/fonts/BeVietnamPro-Medium.ttf",50,ownsNameFont_);
+    constexpr const char* commandFiles[]={"00_follow","01_attack_target","02_defend_guard","03_sleep","04_sit","05_stay_stand","06_fly_free"};
+    static_assert(std::size(commandFiles)==std::tuple_size_v<decltype(dragonOrderIcons_)>);
+    for(size_t i=0;i<dragonOrderIcons_.size();++i){
+        dragonOrderIcons_[i]=LoadTexture(TextFormat("assets/ui/dragon_commands/%s.png",commandFiles[i]));
+        if(dragonOrderIcons_[i].id)SetTextureFilter(dragonOrderIcons_[i],TEXTURE_FILTER_POINT);
+    }
+    constexpr const char* stats[]={"01_gioi_tinh_gender","02_tuoi_age","03_sinh_truong_growth","04_tinh_trang_condition",
+        "05_di_bo_walk","06_chay_run","07_bay_fly","08_dac_tinh_traits","09_trang_thai_status"};
+    for(size_t i=0;i<std::size(stats);++i){
+        auto& icon=dragonStatIcons_[i];icon=LoadTexture(TextFormat("assets/ui/dragon_commands/%s.png",stats[i]));
+        if(icon.id)SetTextureFilter(icon,TEXTURE_FILTER_POINT);
+    }
     uiWeave_=LoadTexture("assets/ui/charcoal-weave.png");
     if(uiWeave_.id) SetTextureWrap(uiWeave_,TEXTURE_WRAP_REPEAT);
     modeArt_=LoadTexture("assets/ui/world_modes.png");
@@ -274,12 +288,23 @@ void TitleScreen::Activate() {
         else { expression_=selected_; scene_.SetExpression(expression_); }
     } else Back();
 }
-void TitleScreen::Update(float delta, const ModRegistry&) {
+void TitleScreen::Update(float delta, ModRegistry& mods) {
+    FinishSkinImport(mods);
     controls_.Poll();
     bool playing=page_==Page::Playing;
+    const bool guiOwnsInput=!playing||chatOpen_||dragonWheel_;
+    for(int i=0;i<2;++i){
+        guiHeldMouse_[i]=IsMouseButtonDown(i)&&(guiOwnsInput||guiHeldMouse_[i]);
+        auto action=i==0?Controls::Break:Controls::Place;
+        guiHeldAction_[i]=controls_.GameInput(action,true)&&(guiOwnsInput||guiHeldAction_[i]);
+    }
     bool overlay=realm_&&(page_==Page::Inventory||page_==Page::Map||page_==Page::Pause||page_==Page::Settings);
     if(overlay){WalkRealm(delta);if(page_==Page::Dying)return;}
-    bool submerged=(playing||overlay)&&wilds::PlayerMotion::Underwater(*realm_,realm_->player.x,realm_->player.y+realm_->player.Eye(),realm_->player.z);
+    bool submerged=false;
+    if(playing||overlay){
+        const auto eye=realmView_.Camera(realm_->player).position;
+        submerged=wilds::PlayerMotion::Underwater(*realm_,eye.x,eye.y,eye.z);
+    }
     const auto& weather=realmView_.Weather();
     audio_.Update(delta,playing||overlay,submerged,weather.rainAudio,weather.galeAudio,weather.vortexAudio);
     if(!playing&&(Pressed(KEY_ENTER)||Pressed(KEY_ESCAPE)||Pressed(KEY_TAB)||Pressed(KEY_DOWN)||Pressed(KEY_UP)))audio_.Play(GameAudio::UI,.52f);
@@ -370,6 +395,7 @@ void TitleScreen::Update(float delta, const ModRegistry&) {
         OpenDressing(Page::Character,false);return;
     }
     if(page_==Page::Name) {UpdateName(click,mouse); return;}
+    if(page_==Page::Mods){UpdateMods(mods,click,mouse);return;}
     if(page_==Page::Settings && tab_==3 && UpdatePreferences(click,mouse)) return;
     if(page_==Page::Main) {
         if(Pressed(KEY_P) || (click && CheckCollisionPointRec(mouse,AvatarBounds()))) {OpenProfile();return;}
@@ -514,14 +540,7 @@ void TitleScreen::DrawPage(const ModRegistry& mods) {
             if(CharacterCount()-1>visibleMotions)
                 Label(TextFormat("%d - %d / %d",firstRow_+1,end,CharacterCount()-1),left+10,h*.77f,h*.019f,muted);
         } else if(page_==Page::Mods) {
-            DrawBackButton(true);
-            float y=h*.44f;
-            for(const auto& mod:mods.GetMods()) {
-                Label(mod.name.c_str(),left,y,h*.033f,ivory);
-                Label(mod.description.c_str(),left,y+h*.045f,h*.020f,muted,.3f);
-                y+=h*.115f;
-            }
-            if(mods.GetMods().empty()) Label("No model packs found.",left,y,h*.028f,muted);
+            DrawMods(mods);
         } else {
             Label(notice_.c_str(),left,h*.245f,h*.029f,muted);
             DrawBackButton(true);
@@ -557,7 +576,12 @@ void TitleScreen::DrawPerformance(const PerformanceStats& stats) const{
     constexpr double mib=1048576.;
     rows[2]=stats.ram?TextFormat("RAM %.0f MiB",stats.ram/mib):"RAM —";
     rows[3]=stats.hasVram?TextFormat("VRAM %.0f / %.0f MiB (%s)",stats.vram/mib,stats.budget/mib,Tr("budget")):"VRAM —";
-    rows[4]=stats.gpuMs>=0?TextFormat("GPU (GL) %.2f ms    %d x %d",stats.gpuMs,GetRenderWidth(),GetRenderHeight()):"GPU (GL) N/A";
+#ifdef ASHEN_DIRECT_RENDERER
+    constexpr auto backend="D3D12";
+#else
+    constexpr auto backend="GL";
+#endif
+    rows[4]=stats.gpuMs>=0?TextFormat("GPU (%s) %.2f ms    %d x %d",backend,stats.gpuMs,GetRenderWidth(),GetRenderHeight()):TextFormat("GPU (%s) N/A",backend);
     float width=0;for(const auto& row:rows)width=std::max(width,MeasureTextEx(font_,row.c_str(),size,.4f).x);
     DrawRectangleRec({x,y,width+size*1.6f,line*rows.size()+size*.45f},{13,23,28,225});
     for(size_t i=0;i<rows.size();++i)DrawTextEx(font_,rows[i].c_str(),{x+size*.8f,y+size*.25f+i*line},size,.4f,i==0?Color{243,210,145,255}:Color{225,233,228,255});
@@ -569,8 +593,11 @@ void TitleScreen::Shutdown() {
     if(IsCursorHidden())EnableCursor();
     realmView_.Release();if(modeArt_.id)UnloadTexture(modeArt_);
     if(climateIcons_.id)UnloadTexture(climateIcons_);
+    for(auto icon:orbitalIcons_)if(icon.id)UnloadTexture(icon);
     if(creativeLandscape_.id)UnloadTexture(creativeLandscape_);
     thumbnails_.Release();
+    for(auto icon:dragonStatIcons_)if(icon.id)UnloadTexture(icon);
+    for(auto icon:dragonOrderIcons_)if(icon.id)UnloadTexture(icon);
     UnloadTexture(seal_);
     for(auto logo:technologyLogos_)if(IsTextureValid(logo))UnloadTexture(logo);
     UnloadTexture(uiWeave_);

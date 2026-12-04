@@ -71,7 +71,28 @@ void GameAudio::Footstep(wilds::Block b,float speed){
     if(wilds::ForestBlock(b)&&wilds::IsCanopy(b))cue=wilds::SpeciesOf(b)==wilds::TreeSpecies::Fir?Needles:Leaves;
     if(b!=B::Air)Play(cue,std::clamp(speed*.16f,.19f,1.f));
 }
-void GameAudio::Close(){if(!ready_)return;for(auto m:music_)if(IsMusicValid(m))UnloadMusicStream(m);
+void GameAudio::DragonCue(const wilds::DragonSound& cue,const wilds::Traveler& listener){
+    if(!ready_)return;
+    float dx=cue.x-listener.x,dz=cue.z-listener.z,dy=cue.y-listener.y;
+    bool flap=cue.call==wilds::DragonCall::Flap;
+    float range=flap?32.f:44.f;
+    float distance=std::sqrt(dx*dx+dy*dy+dz*dz);
+    if(distance>=range)return;
+    std::string clip;
+    if(flap)clip=std::string(cue.breed==1?"gronckle":"deadly_nadder")+"/flap_"+std::to_string(1+cue.variant%4);
+    else{
+        const char* call=cue.call==wilds::DragonCall::Growl?"growl":cue.call==wilds::DragonCall::Hurt?"hurt":"death";
+        clip=std::string("stinger/")+call+(cue.variant%2?"_alt":"");
+    }
+    if(!dragonSounds_.contains(clip))dragonSounds_[clip]=LoadSound(("assets/audio/dragons/"+clip+".wav").c_str());
+    auto sound=dragonSounds_.at(clip);
+    if(!IsSoundValid(sound)||IsSoundPlaying(sound))return;
+    float gain=1-distance/range;
+    SetSoundVolume(sound,gain*gain*(flap?.52f:.68f));
+    SetSoundPan(sound,.5f-.45f*std::clamp((dx*std::cos(listener.yaw)+dz*std::sin(listener.yaw))/std::max(1.f,distance),-1.f,1.f));
+    PlaySound(sound);
+}
+void GameAudio::Close(){for(auto [_,s]:dragonSounds_)if(IsSoundValid(s))UnloadSound(s);dragonSounds_.clear();if(!ready_)return;for(auto m:music_)if(IsMusicValid(m))UnloadMusicStream(m);
     for(auto& group:sounds_)for(auto sound:group)if(IsSoundValid(sound))UnloadSound(sound);
     for(auto s:origin_)if(IsSoundValid(s))UnloadSound(s);
     for(auto s:voice_)if(IsSoundValid(s))UnloadSound(s);

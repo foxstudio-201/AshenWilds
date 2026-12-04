@@ -1,3 +1,4 @@
+#include "world/LunarOrbits.h"
 #include "render/WeatherEffects.h"
 #include "raymath.h"
 #include "rlgl.h"
@@ -66,8 +67,6 @@ void WeatherEffects::UpdatePools(const VoxelWorld& w,Vector3 eye){
             Block base=SlabBase(top.type);
             if(SlabFor(base)==Block::Air||base==Block::Snow||IsIce(base)||std::abs(top.y-eye.y)>12)continue;
             auto wet=[&](int dx,int dz){
-                float range=std::hypot(float(x+dx)-eye.x,float(z+dz)-eye.z);
-                if(range>=17)return 0.f;
                 float sum=0;int count=0;
                 for(int j=-1;j<=0;++j)for(int i=-1;i<=0;++i){
                     int xx=x+dx+i,zz=z+dz+j;
@@ -79,7 +78,7 @@ void WeatherEffects::UpdatePools(const VoxelWorld& w,Vector3 eye){
                     float drain=material==Block::Sand?.32f:material==Block::Gravel?.24f:.06f;
                     sum+=std::max(0.f,water(ix+dx,iz+dz)*liquid-drain);++count;
                 }
-                return sum/std::max(1,count)*std::clamp((17-range)/3,0.f,1.f);
+                return sum/std::max(1,count);
             };
             Pool patch{{float(x),top.y+.008f,float(z)},{wet(0,0),wet(0,1),wet(1,1),wet(1,0)}};
             if(*std::max_element(patch.water.begin(),patch.water.end())<=.045f)continue;
@@ -94,15 +93,26 @@ void WeatherEffects::UpdatePools(const VoxelWorld& w,Vector3 eye){
     }
 }
 void WeatherEffects::Step(const VoxelWorld& w,Camera3D camera,float dt){
-    dt=std::clamp(dt,0.f,.15f);clock_=w.weatherTime;solarPhase_=w.dayTime*2*PI/DaySeconds;
+    dt=std::clamp(dt,0.f,.15f);clock_=w.weatherTime;solarElevation_=eaturm::solarDirection(camera.position,w.OrbitalDay()).y;
     Vector3 eye=camera.position;
+    // Precipitation is below the weather deck, even when looking at it from above.
+    const float ceiling=w.recipe.terrain==TerrainPreset::FloatingIslands?270.f:205.f;
+    const float weatherWeight=std::clamp((ceiling+120.f-eye.y)/120.f,0.f,1.f);
+    if(weatherWeight==0){
+        if(initialized_)Reset();
+        look.islandClouds=w.recipe.terrain==TerrainPreset::FloatingIslands;
+        return;
+    }
     bool first=!initialized_||Vector3DistanceSqr(lastEye_,eye)>32*32;
     if(first){Reset();initialized_=true;random_=Hash(int(eye.x),int(eye.z),uint32_t(w.recipe.seed)+53);}
     surfaceTime_+=dt;
     lastEye_=eye;front_=w.WeatherAt(eye.x,eye.z);
+    front_.precipitation*=weatherWeight;front_.storm*=weatherWeight;front_.vortex*=weatherWeight;
+    front_.wind*=weatherWeight;front_.cloud*=weatherWeight;
     const auto& f=front_;
+    look.islandClouds=w.recipe.terrain==TerrainPreset::FloatingIslands;
     look.pigment=pigment(w,eye.x,eye.z);look.cloud=f.cloud;look.wind=f.wind;look.storm=f.storm;
-    auto bank=[&](int dx,int dz){return w.WeatherAt(eye.x+dx,eye.z+dz).cloud;};
+    auto bank=[&](int dx,int dz){return w.WeatherAt(eye.x+dx,eye.z+dz).cloud*weatherWeight;};
     look.banks={bank(-90,0),bank(90,0),bank(0,-90),bank(0,90)};
     float snow=ClimateAt(w,eye.x,eye.y,eye.z,f).snow;
     bool exposed=eye.y>=Surface(w,eye.x,eye.z).y&&w.player.y+w.player.Eye()>=Surface(w,w.player.x,w.player.z).y;
@@ -198,7 +208,13 @@ void WeatherEffects::AddReflectionWeights(const Camera3D& camera,float aspect,Re
         if(depth+.72f<=0||std::abs(Vector3DotProduct(right,delta))>(depth+.72f)*horizontal+.72f||
            std::abs(Vector3DotProduct(up,delta))>(depth+.72f)*vertical+.72f)continue;
         float distance=Vector3LengthSqr(delta);
-        float wet=*std::max_element(pool.water.begin(),pool.water.end());
+        float wet=0;
+        for(int i=0;i<4;++i){
+            const float x=pool.corner.x+(i>=2)-camera.position.x;
+            const float z=pool.corner.z+(i==1||i==2)-camera.position.z;
+            wet=std::max(wet,pool.water[i]*std::clamp((17.f-std::hypot(x,z))/3.f,0.f,1.f));
+        }
+        if(wet<=.045f)continue;
         const float level=pool.corner.y-.008f;
         auto& area=areas[level];
         area.weight+=wet/(2.f+distance);
@@ -218,6 +234,8 @@ void WeatherEffects::DrawPuddles(Shader shader)const{
     if(pools_.empty())return;
     int film=1;SetShaderValue(shader,GetShaderLocation(shader,"film"),&film,SHADER_UNIFORM_INT);
     SetShaderValue(shader,GetShaderLocation(shader,"basinOffset"),&basinOffset_,SHADER_UNIFORM_VEC2);
+    // A thin film uses the ground's depth in all subsequent screen-space passes.
+    rlDisableDepthMask();
     BeginShaderMode(shader);rlBegin(RL_QUADS);rlNormal3f(0,1,0);
     constexpr int dx[]={0,0,1,1},dz[]={0,1,1,0};
     for(const auto& pool:pools_)for(int i=0;i<4;++i){
@@ -227,13 +245,14 @@ void WeatherEffects::DrawPuddles(Shader shader)const{
     }
     rlColor4ub(255,255,255,255);
     rlEnd();rlDrawRenderBatchActive();EndShaderMode();
+    rlEnableDepthMask();
     film=0;SetShaderValue(shader,GetShaderLocation(shader,"film"),&film,SHADER_UNIFORM_INT);
 }
 void WeatherEffects::Draw(const Camera3D& cam,Shader shader,Texture2D opaqueDepth,Vector3 fog,Vector2 fogRange)const{
     if(particles_.empty()&&splashes_.empty()&&look.flash<=0&&front_.vortex<.01f)return;
     auto forward=Vector3Normalize(Vector3Subtract(cam.target,cam.position)),right=Vector3Normalize(Vector3CrossProduct(forward,cam.up));
     auto up=Vector3Normalize(Vector3CrossProduct(right,forward));
-    float sun=.41f+.59f*std::clamp(float(std::sin(solarPhase_)),0.f,1.f);
+    float sun=.41f+.59f*std::clamp(solarElevation_,0.f,1.f);
     auto tint=[sun](Color color,unsigned char alpha){
         rlColor4ub(static_cast<unsigned char>(color.r*sun),static_cast<unsigned char>(color.g*sun),
                    static_cast<unsigned char>(color.b*sun),alpha);
@@ -247,7 +266,7 @@ void WeatherEffects::Draw(const Camera3D& cam,Shader shader,Texture2D opaqueDept
         uniform("volume",&volume,SHADER_UNIFORM_INT);
         uniform("funnel",&funnel_,SHADER_UNIFORM_VEC3);uniform("eye",&cam.position,SHADER_UNIFORM_VEC3);
         uniform("forward",&forward,SHADER_UNIFORM_VEC3);
-        float phase=float(std::fmod(clock_,3200.)),day=std::clamp(float(std::sin(solarPhase_)),0.f,1.f);
+        float phase=float(std::fmod(clock_,3200.)),day=std::clamp(solarElevation_,0.f,1.f);
         uniform("phase",&phase,SHADER_UNIFORM_FLOAT);uniform("day",&day,SHADER_UNIFORM_FLOAT);
         int sea=waterspout_?1:0;
         float grade=float(front_.grade);

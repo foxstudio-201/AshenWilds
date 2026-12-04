@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Wayfarer Pose",
     "author": "The Ashen Wilds",
-    "version": (1, 2, 0),
+    "version": (1, 4, 0),
     "blender": (5, 3, 0),
     "location": "3D Viewport > Sidebar > Wayfarer",
     "description": "Pose the Wayfarer character with hand and foot targets",
@@ -151,6 +151,9 @@ def select_bone(context, rig, bone):
         bpy.ops.object.mode_set(mode="POSE")
     rig.data.pose_position = "POSE"
     rig.show_in_front = True
+    ik_widgets = rig.data.collections.get("IK targets and poles")
+    if ik_widgets and ik_widgets in list(bone.bone.collections):
+        ik_widgets.is_visible = True
     for pb in rig.pose.bones:
         pb.select = False
     bone.select = True
@@ -271,6 +274,42 @@ class WAYFARER_OT_release(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class WAYFARER_OT_reset_pose(bpy.types.Operator):
+    bl_idname = "wayfarer.reset_pose"
+    bl_label = "Đặt lại tư thế"
+    bl_description = "Về dáng nghỉ để tạo mẫu. Nhấn I để lưu các xương đã chọn ở khung hiện tại"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode in {"OBJECT", "POSE"} and find_rig(context) is not None
+
+    def execute(self, context):
+        rig = find_rig(context)
+        driven = {}
+        if rig.animation_data:
+            for curve in rig.animation_data.drivers:
+                driven.setdefault(curve.data_path, set()).add(curve.array_index)
+        for bone in rig.pose.bones:
+            rotation = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
+                bone.rotation_mode, "rotation_euler")
+            neutral = {"rotation_quaternion": (1, 0, 0, 0), "rotation_axis_angle": (0, 0, 1, 0)}.get(
+                rotation, (0, 0, 0))
+            for prop, values in (("location", (0, 0, 0)), (rotation, neutral), ("scale", (1, 1, 1))):
+                driven_axes = driven.get(bone.path_from_id(prop), ())
+                channel = getattr(bone, prop)
+                for axis, value in enumerate(values):
+                    if axis not in driven_axes and channel[axis] != value:
+                        channel[axis] = value
+            if PIN in bone:
+                bone[PIN] = False
+        for side in ("L", "R"):
+            spring_state.pop((rig.as_pointer(), side), None)
+        rig.update_tag(refresh={"OBJECT"})
+        context.view_layer.update()
+        return {"FINISHED"}
+
+
 class WAYFARER_OT_body(bpy.types.Operator):
     bl_idname = "wayfarer.body_type"
     bl_label = "Chọn dáng người"
@@ -322,6 +361,7 @@ class WAYFARER_PT_pose(bpy.types.Panel):
         rig = find_rig(context)
         pb = context.active_pose_bone if context.object == rig else None
         layout = self.layout
+        layout.operator("wayfarer.reset_pose", icon="LOOP_BACK")
         if "female" in rig:
             row=layout.row(align=True)
             for female,label in ((False,"Nam"),(True,"Nữ")):
@@ -338,6 +378,9 @@ class WAYFARER_PT_pose(bpy.types.Panel):
                 left.prop,left.step=prop,-1
                 row.label(text=STYLES[prop][rig[prop]])
                 row.operator("wayfarer.face_style",text="",icon="TRIA_RIGHT").prop=prop
+        widgets = rig.data.collections.get("IK targets and poles")
+        if widgets:
+            layout.prop(widgets,"is_visible",text="Hiện tay nắm IK")
         grid = layout.grid_flow(columns=2,even_columns=True,align=True)
         for part,(label,_,_) in LIMBS.items():
             goal,pole,_,_,_ = controls(rig,part)
@@ -373,7 +416,10 @@ class WAYFARER_PT_pose(bpy.types.Panel):
             box.operator("wayfarer.release_limb",text="Về tư thế gốc",icon="LOOP_BACK").part = part
             return
         for part,(label,_,_) in LIMBS.items():
-            goal,pole,_,_,_ = controls(rig,part)
+            goal,pole,joint,end,ik = controls(rig,part)
+            if pb in (joint.parent,joint,end) and ik.influence > 1.e-6:
+                layout.operator("wayfarer.release_limb",text="Nhả IK để xoay từng đoạn",icon="UNPINNED").part = part
+                break
             turn = rig.pose.bones.get(turn_name(part))
             if pb not in (goal,pole,turn):
                 continue
@@ -405,8 +451,7 @@ def show_sidebar():
             if not find_rig(bpy.context):
                 continue
             for area in window.screen.areas:
-                if area.type == "VIEW_3D":
-                    area.spaces.active.show_region_ui = True
+                if area.type == "VIEW_3D" and area.spaces.active.show_region_ui:
                     for region in area.regions:
                         if region.type == "UI":
                             region.active_panel_category = "Wayfarer"
@@ -455,7 +500,7 @@ def spring_frame(scene, depsgraph=None):
             spring_state[key]=(frame,tip,vel)
 
 
-classes = (WAYFARER_OT_select, WAYFARER_OT_release, WAYFARER_OT_body, WAYFARER_OT_style, WAYFARER_PT_pose)
+classes = (WAYFARER_OT_select, WAYFARER_OT_release, WAYFARER_OT_reset_pose, WAYFARER_OT_body, WAYFARER_OT_style, WAYFARER_PT_pose)
 
 
 def register():

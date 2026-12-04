@@ -27,7 +27,8 @@ def reflected_wall(exe, profile, directory, wall_material, river):
         for (x, y, z), value in table.items():
             key = (1 << 60) | (x << 34) | (z << 10) | (y + 300)
             data.append(f'{key} {value}')
-    save.write_text('\n'.join(data + ['calendarDay 12', 'weatherTime 2616']) + '\n', encoding='utf-8')
+    # This seed has saturated soil on both terraces as rain tapers off.
+    save.write_text('\n'.join(data + ['calendarDay 12', 'weatherTime 1984']) + '\n', encoding='utf-8')
     (directory / 'graphics.cfg').write_text(
         'AWG2\nvsync 0\nframeCap 5\nbounce 0\nbloom 0\nrays 0\n', encoding='ascii')
     replay = Replay()

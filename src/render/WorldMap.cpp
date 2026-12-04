@@ -1,5 +1,6 @@
 #include "render/RealmView.h"
 #include "world/Weather.h"
+#include "world/LunarOrbits.h"
 #include "world/Ecology.h"
 #include "rlgl.h"
 #include <algorithm>
@@ -25,6 +26,7 @@ std::array<Color,Chunk*Chunk> paint(const SurfaceSheet& sheet,Key q,unsigned mas
     auto elevation=[](SurveyColumn c){return c.surface-(IsSlab(c.block)?.5f:0.f);};
     for(int z=0;z<Chunk;++z)for(int x=0;x<Chunk;++x){
         auto c=at(x,z);int xx=q.first*Chunk+x,zz=q.second*Chunk+z;
+        if(c.block==Block::Air&&c.habitat==Habitat::Barren){pixels[z*Chunk+x]={77,105,127,255};continue;}
         auto hash=Hash(xx,zz,seed);float fleck=float(hash%17)/16-.5f;
         float dx=elevation(at(x+1,z))-elevation(at(x-1,z)),dz=elevation(at(x,z+1))-elevation(at(x,z-1));
         float rise=.17f*dx+.12f*dz;
@@ -84,6 +86,7 @@ std::array<Color,Chunk*Chunk> paint(const SurfaceSheet& sheet,Key q,unsigned mas
 }
 }
 float RealmView::MapSpan(const VoxelWorld& w,int zoom){
+    if(w.player.y>=eaturm::chartAltitude)return 16000.f*std::pow(1.55f,float(std::clamp(zoom,0,18)));
     const auto& bounds=w.chartBounds;
     float limit=std::max(200.f,1.8f*Chunk*std::max(bounds[2]-bounds[0]+1,bounds[3]-bounds[1]+1));
     return std::min(40.f*std::pow(1.48f,float(std::clamp(zoom,0,18))),limit);

@@ -31,10 +31,9 @@ float directionalShadow(sampler2D depthMap,mat4 lightVP,vec3 projected,vec3 face
     return filteredShadow(depthMap,projected.xy,projected.z-bias,gradient);
 }
 
-float pointShadow(vec4 source,vec3 position,vec3 N,vec3 L,int slot){
+float pointShadowRay(vec4 source,vec3 ray,vec3 N,vec3 L,int slot){
     if(shadowsEnabled==0||pointShadowPixels==0)return 0.;
     float pixels=float(pointShadowPixels);
-    vec3 ray=position-source.xyz;
     vec3 magnitude=abs(ray);
     float depth=max(magnitude.x,max(magnitude.y,magnitude.z));
     float texel=2.*depth/(pixels-8.);
@@ -60,6 +59,9 @@ float pointShadow(vec4 source,vec3 position,vec3 N,vec3 L,int slot){
     vec2 gradient=source.w/(source.w-nearPlane)*nearPlane*2./(pixels-8.)*plane/max(.003,-dot(ray,N));
     return filteredShadow(pointShadowAtlas,uv,compare,gradient);
 }
+float pointShadow(vec4 source,vec3 position,vec3 N,vec3 L,int slot){
+    return pointShadowRay(source,position-source.xyz,N,L,slot);
+}
 
 uniform vec4 boltSource;
 float boltRadiance(vec3 position,vec3 normal,out vec3 L){
@@ -76,4 +78,25 @@ float directVisibility(float shadow){return 1.-shadow;}
 
 float flameFalloff(float distanceToSource,float radius){
     return (1.-smoothstep(.75*radius,radius,distanceToSource))/(.35+.62*distanceToSource*distanceToSource);
+}
+
+uniform vec4 plasmaLights[2];
+vec3 plasmaRadiance(vec3 position,vec3 normal,vec3 view,float gloss){
+    vec3 sum=vec3(0.);
+    for(int i=0;i<2;++i){
+        vec4 source=plasmaLights[i];
+        if(source.w<=0.)continue;
+        vec3 delta=source.xyz-position;
+        float d2=dot(delta,delta),reach=source.w*source.w;
+        if(d2>=reach)continue;
+        vec3 L=delta*inversesqrt(max(.0001,d2));
+        float facing=dot(normal,L);
+        if(facing<=0.)continue;
+        float envelope=1.-d2/reach;
+        float power=.76*reach*envelope*envelope/(1.+1.1*d2);
+        power*=directVisibility(pointShadow(source,position,normal,L,12+i));
+        float spec=pow(max(0.,dot(reflect(-L,normal),view)),26.);
+        sum+=vec3(.53,.17,1.)*power*(facing+gloss*spec);
+    }
+    return sum;
 }

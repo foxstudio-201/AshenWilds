@@ -1,4 +1,6 @@
+#include "world/LunarOrbits.h"
 #include "world/Weather.h"
+#include "world/Atmosphere.h"
 #include "world/Overworld263.h"
 #include <algorithm>
 #include <string_view>
@@ -29,7 +31,10 @@ WeatherFront FrontAt(int64_t seed,double x,double z,double seconds,float season)
         float bank=1-ramp(18,92+strength*104,distance);
         float cloud=bank*strength;
         result.cloud=std::max(result.cloud,cloud);
-        float rain=ramp(.23f-.10f*spring,.84f-.05f*spring,cloud);
+        // Dry cloud banks still shade the landscape. Only moist fronts produce precipitation.
+        bool thunderCell=(h>>24)%4==0&&strength>.81f;
+        if(!thunderCell&&((h>>24)&255)/255.f>.42f+.11f*spring)continue;
+        float rain=ramp(.39f-.065f*spring,.86f-.035f*spring,cloud);
         result.precipitation=std::max(result.precipitation,rain);
         result.storm=std::max(result.storm,ramp(.62f-.10f*summer,.91f-.055f*summer,cloud));
         if((h>>24)%4==0&&strength>.81f&&distance<125){
@@ -53,7 +58,9 @@ float SnowFraction(Habitat biome,float height,bool modern){
 }
 void VoxelWorld::AdvanceClock(double dt){
     double clock=dayTime+std::max(0.,dt);
-    calendarDay=(calendarDay+static_cast<unsigned>(clock/DaySeconds))%(4*DaysPerSeason);
+    const auto elapsed=calendarDay+static_cast<unsigned>(clock/DaySeconds);
+    calendarYear+=elapsed/(4*DaysPerSeason);
+    calendarDay=elapsed%(4*DaysPerSeason);
     dayTime=std::fmod(clock,DaySeconds);
 }
 float SpringBloom(float phase){
@@ -81,9 +88,11 @@ LocalClimate ClimateAt(const VoxelWorld& w,float x,float y,float z,const Weather
     }
     if(polar)base=-13;
     float cycle=std::cos((w.SeasonPhase()-1.5f)*1.5707963f);
-    float sun=float(std::sin(w.dayTime/DaySeconds*6.2831853));
-    float temp=base+cycle*(base>27?5:12)+sun*3-std::max(0.f,y-(w.Modern()?62.f:float(w.SeaCell())))*.13f-front.precipitation*3;
-    float snow=std::max(SnowFraction(column.habitat,y,w.Modern()),1-ramp(-1.5f,2.5f,temp));
+    float sun=eaturm::solarDirection({x,y,z},w.OrbitalDay()).y;
+    const float climateY=w.recipe.terrain==TerrainPreset::FloatingIslands?y-96.f:y;
+    const float cooling=std::clamp(climateY-(w.Modern()?62.f:float(w.SeaCell())),0.f,650.f)*.13f;
+    float temp=base+cycle*(base>27?5:12)+sun*3-cooling-front.precipitation*3;
+    float snow=std::max(SnowFraction(column.habitat,climateY,w.Modern()),1-ramp(-1.5f,2.5f,temp));
     return {temp,polar?1.f:snow};
 }
 float RainReserve(int64_t seed,double x,double z,double seconds,float season){
@@ -170,7 +179,7 @@ void VoxelWorld::StepTemperature(float dt){
             }
     }
     float ambient=ClimateAt(*this,p.x,p.y,p.z,WeatherAt(p.x,p.z)).celsius;
-    float warmth=HasItemTag(p.belt[p.selected].type,ItemTag::LightSource)?5.f:0.f;
+    float warmth=(HasItemTag(p.belt[p.selected].type,ItemTag::LightSource)||HasItemTag(p.Offhand().type,ItemTag::LightSource))?5.f:0.f;
     auto warm=[&](float sx,float sy,float sz,float radius,float peak){
         float dx=sx-p.x,dy=sy-(p.y+.8f),dz=sz-p.z;
         warmth=std::max(warmth,peak*std::max(0.f,1.f-std::sqrt(dx*dx+dy*dy+dz*dz)/radius));
@@ -199,7 +208,8 @@ void VoxelWorld::StepTemperature(float dt){
             }
     float target=std::clamp(37.f+.18f*(std::min(0.f,ambient-9.f)+std::max(0.f,ambient-28.f)),24.f,48.f);
     if(contact)target=48.f;
-    p.bodyTemperature=std::lerp(p.bodyTemperature,target,1-std::exp(-elapsed/(contact?4.f:immersed?20.f:38.f)));
+    const float airExchange=1.f-atmosphere::spaceFraction(p.y);
+    p.bodyTemperature=std::lerp(p.bodyTemperature,target,1-std::exp(-elapsed*airExchange/(contact?4.f:immersed?20.f:38.f)));
     float harm=std::max({0.f,34.3f-p.bodyTemperature,p.bodyTemperature-39.3f})*.8f+(contact?12.f:0.f);
     p.thermalDamage+=harm*elapsed;
     int damage=int(p.thermalDamage);p.thermalDamage-=damage;
@@ -298,11 +308,14 @@ void VoxelWorld::SettleDebris(float dt){
         return false;
     });
 }
-float VoxelWorld::RainSurface(int x,int z,Block& material)const{
+int VoxelWorld::ColumnRoofBound(int x,int z)const{
     int top=At(x,z).height+1;
     if(Modern())top=std::max(top,int(NativeChunk(x,z).rainTop[(z&15)*16+(x&15)]));
     if(auto it=editTops_.find({x,z});it!=editTops_.end())top=std::max(top,it->second);
-    for(int y=std::min(top,TopY());y>=FloorY();--y){
+    return std::min(top,TopY());
+}
+float VoxelWorld::RainSurface(int x,int z,Block& material)const{
+    for(int y=ColumnRoofBound(x,z);y>=FloorY();--y){
         Block b=Get(x,y,z);
         if(IsSolid(b)||b==TerrainLava){material=b;return y+(b==TerrainLava?LavaHeight({x,y,z}):SolidHeight(b));}
         if(Water(x,y,z)){material=Block::Water;return y+WaterHeight(x,y,z);}

@@ -23,6 +23,7 @@ def export(path):
                 continue
             name=obj.name
             fields=name.split("|")
+            if obj.name.endswith("|lining") and fields[0]!=style.name:continue  # Shared collection link.
             if len(fields)<3 or fields[0]!=style.name or fields[1]!=obj["attachment_bone"]:
                 raise ValueError(f"Invalid wardrobe attachment name: {name}")
             evaluated=obj.evaluated_get(deps)

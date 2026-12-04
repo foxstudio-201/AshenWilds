@@ -3,7 +3,10 @@
 #include "world/Ecology.h"
 #include "world/ForestLayouts.h"
 #include "world/PlayerMotion.h"
+#include "world/LunarOrbits.h"
+#include "world/Atmosphere.h"
 #include "render/FootEffects.h"
+#include "render/HeldItemPose.h"
 #include "render/WeatherEffects.h"
 #include <cmath>
 #include <algorithm>
@@ -13,6 +16,7 @@
 #include <iostream>
 #include <stdexcept>
 
+namespace wilds { void CheckSkyIslands(const std::filesystem::path& dir); void CheckDragons(const std::filesystem::path& dir); void CheckGoblins(const std::filesystem::path& dir); }
 using namespace wilds;
 static void require(bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);}
 static Cell caveTrials(VoxelWorld& w){
@@ -117,6 +121,94 @@ static void bagTrials(){
     split.Slot(3)={Block::Wood,8};
     require(!split.PlaceSlot(3,cursor,1)&&split.PlaceSlot(3,cursor,2,true)&&cursor.type==Block::Wood&&cursor.amount==8,"single deposits preserve other items and full clicks swap");
     require(!p.Transfer(20,20)&&!p.Transfer(-1,0)&&p.StorageFor(Block::Wood)==9,"invalid moves and pickup");
+}
+static void sharedGripTrial(const std::filesystem::path& directory){
+    // Run in an isolated game directory so real Blender-authored poses are never touched.
+    const auto root=std::filesystem::absolute(directory)/"grip-fixture";
+    const auto folder=root/"assets/models/items/held_poses";
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder/"default.pose")<<"first 0 0 0 0 0 0.70710678 0.70710678\nthird 0 2 0 0 0 0 1\n";
+    std::ofstream(folder/"1282.pose")<<"first 1 0 0 0 0 0 1\nthird 0 0 0 0 0 0 1\n";
+    std::filesystem::current_path(root);
+    const auto axe=ItemGripOffset(1282,true);
+    require(axe.active&&Vector3Distance(Vector3Transform({},axe.matrix),{0,1,0})<.0001f,"item adjustment follows shared grip axes");
+    const auto future=ItemGripOffset(55000,true);
+    require(future.active&&Vector3Distance(Vector3Transform({1,0,0},future.matrix),{0,1,0})<.0001f,"future item inherits shared grip only");
+    require(ItemGripOffset(1282,false).matrix.m13==2&&!FirstPersonWristOffset().active,"third-person default independent from first-person wrist");
+    std::cout<<"PASS: shared and per-item grip composition, new IDs and independent wrist.\n";
+}
+static void heldItemTrials(const std::filesystem::path& directory){
+    const HeldPoseOffset neutral{MatrixIdentity(),false};
+    for(float yaw:{0.f,.8f,PI}){
+        const Vector3 across{std::cos(yaw),0,-std::sin(yaw)};
+        const Vector3 forward{std::sin(yaw),0,std::cos(yaw)};
+        const Vector3 socket{3,2,-4};
+        Matrix wrist=MatrixMultiply(MatrixRotateZ(.27f),MatrixRotateY(yaw));
+        wrist.m12=socket.x;wrist.m13=socket.y;wrist.m14=socket.z;
+        for(auto view:{HeldView::World,HeldView::FirstPerson})for(const auto& tool:Tools){
+            Matrix pose=HeldItemPose(tool.id,wrist,yaw,view,neutral);
+            const Vector3 handle=tool.id==DragonStaff?Vector3{.476f,.184f,.5f}:Vector3{.5f,.25f,.5f};
+            require(Vector3Distance(Vector3Transform(handle,pose),socket)<.0001f,"tool handle passes through palm");
+            Matrix adjusted=HeldItemPose(tool.id,wrist,yaw,view,{MatrixRotateX(.55f),true});
+            require(Vector3Distance(Vector3Transform(handle,adjusted),socket)<.0001f &&
+                    Vector3Distance(Vector3Transform({.5f,1,.5f},adjusted),
+                                    Vector3Transform({.5f,1,.5f},pose))>.1f,"authored item rotation pivots at the palm");
+            pose.m12=pose.m13=pose.m14=0;
+            const bool alongX=tool.kind==ToolKind::Pickaxe||(tool.kind==ToolKind::Axe&&tool.id!=StoneAxe);
+            auto edge=Vector3Normalize(Vector3Transform(alongX?Vector3{1,0,0}:Vector3{0,0,1},pose));
+            auto shaft=Vector3Normalize(Vector3Transform({0,1,0},pose));
+            require(std::abs(Vector3DotProduct(edge,across))<.0001f&&Vector3DotProduct(edge,forward)>.4f,"tool edge faces the swing");
+            require(Vector3DotProduct(shaft,forward)>.65f,"handle tilts forward");
+        }
+        auto bucket=HeldItemPose(WaterBucket(Full),wrist,yaw,HeldView::World,neutral);
+        require(Vector3Distance(Vector3Transform({.5f,.90f,.5f},bucket),socket)<.0001f,"pail hangs from top of hoop");
+    }
+    Traveler inventory;
+    for(int id=1;id<=int(LastItem);++id){
+        if(!KnownItem(id))continue;
+        Block item=Block(id);
+        int limit=ToolFor(item)||IsGear(item)||IsWoodBucket(item)?1:64;
+        require(inventory.SlotLimit(0,item)==limit&&inventory.SlotLimit(CraftStart,item)==limit&&
+                inventory.SlotLimit(OffhandSlot,item)==limit,"catalogue and offhand slot capacity");
+        if(limit>1)continue;
+        inventory={};
+        require(inventory.Store(item,4)==4&&inventory.Slot(3).amount==1,"pickup separates each equipment item");
+        require(!inventory.Transfer(0,1)&&inventory.Slot(0).amount==1,"cannot combine occupied equipment slots");
+        Stack cursor{item,1};
+        require(!inventory.PlaceSlot(1,cursor,1)&&inventory.PlaceSlot(4,cursor,1),"equipment cursor needs free slot");
+    }
+    VoxelWorld world({"Old equipment",Mode::Creative,81,1,1,TerrainPreset::Superflat});
+    world.GenerateRows(Side);
+    for(int i=0;i<TotalSlots;++i)world.player.Slot(i)={Block::Stone,64};
+    world.player.Slot(0)={StoneAxe,4};
+    world.player.Slot(1)={};
+    world.drops={{GearItem(Gear::Ring),world.player.x,world.player.y+.3f,world.player.z,0,0,0,.1f,3}};
+    auto file=directory/"old-equipment.realm";
+    require(world.Save(file)&&world.Restore(file),"old equipment stacks load");
+    auto verify=[&](){
+        require(world.player.Slot(0).type==StoneAxe&&world.player.Slot(0).amount==1&&
+                world.player.Slot(1).type==StoneAxe&&world.player.Slot(1).amount==1,"duplicate fills unused slot");
+        int rings=0,axes=0;
+        for(const auto& d:world.drops){
+            require(d.amount==1,"single item ground entities");
+            rings+=d.kind==GearItem(Gear::Ring);axes+=d.kind==StoneAxe;
+        }
+        require(rings==3&&axes==2,"old ground and backpack quantities conserved");
+    };
+    verify();
+    require(world.Save(file)&&world.Restore(file),"migrated equipment reloads");
+    verify();
+    world.StepDrops(.9f);
+    verify();
+    world.player.Slot(0)={};world.player.Slot(1)={};
+    world.SubmitChat("test","/give 1282 3");
+    verify();
+    require(world.player.Transfer(0,OffhandSlot),"equip spare axe in the left hand");
+    world.player.Slot(OffhandSlot).wear=7;
+    require(world.Save(file)&&world.Restore(file),"offhand and legacy inventory reload together");
+    require(world.player.Offhand().type==StoneAxe&&world.player.Offhand().wear==7&&
+            world.player.Slot(1).type==StoneAxe,"independent held stacks retain their state");
+    std::cout<<"PASS: held tool axes, palm anchors, single equipment slots and save migration.\n";
 }
 static int chunkSlot(const VoxelWorld& w,int x,int z){
     for(int i=0;i<Grid*Grid;++i){auto o=w.ChunkOrigin(i);if(x>=o.x&&x<o.x+Chunk&&z>=o.z&&z<o.z+Chunk)return i;}
@@ -390,6 +482,106 @@ static void overworldTrials(const std::filesystem::path& directory){
     VoxelWorld resumed({});require(resumed.Restore(file)&&resumed.recipe.seed==INT64_MIN&&resumed.recipe.terrain==TerrainPreset::Superflat&&resumed.Get(3,-60,-2)==Block::Stone,"flat terrain preset and seed round trip");
     for(int i=0;i<int(std::size(SlabMaterials));++i)require(resumed.Get(i+20,180,20)==SlabFor(SlabMaterials[i].base),"preserve exact slab on reload");
     std::cout<<"PASS: 884736 vanilla 26.3 terrain cells, Superflat layers and preset round trip.\n";
+}
+static void orbitTrials(const std::filesystem::path& directory){
+    const Vector3 primary{9000000,0,0};
+    require(eaturm::solarTransmission({-29000,0,0},primary)==0 &&
+        eaturm::solarTransmission({29000,0,0},primary)==1 &&
+        eaturm::solarTransmission({-29000,14000,0},primary)==1,"planet eclipses only moons in its shadow");
+    const float partial=eaturm::solarTransmission({-29000,eaturm::radius,0},primary);
+    require(partial>.35f&&partial<.65f,"partial planetary shadow has a penumbra");
+    require(eaturm::reflectedPhase(-1)<.0001f && eaturm::reflectedPhase(0)>.30f &&
+        eaturm::reflectedPhase(0)<.34f && eaturm::reflectedPhase(1)>.999f,"new, quarter and full reflected light");
+    for(double day:{0.,12.5,31.999,32.001,110.75}){
+        const Vector3 eye{53,3000,74};
+        const auto sky=eaturm::moonSky(eye,day);
+        const auto frame=eaturm::surfaceFrame(eye.x,eye.z,day);
+        for(size_t i=0;i<eaturm::planets.size();++i){
+            const auto p=eaturm::planetPosition(i,day);
+            require(std::abs(Vector3Length(p)-eaturm::planets[i].radius*eaturm::orbitUnit)<3,"planet remains on charted orbit");
+            const auto expected=frame.local(Vector3Subtract(Vector3Subtract(p,eaturm::planetPosition(eaturm::home,day)),eaturm::observer(eye,frame)));
+            const auto v=sky.planetsFromEye[i];
+            require(Vector3Distance(expected,{v.x,v.y,v.z})<2,"chart and observer agree for every planet");
+        }
+        const auto star=sky.stars[0];
+        require(Vector3Distance(eaturm::solarDirection(eye,day),Vector3Normalize({star.x,star.y-eaturm::radius-eye.y,star.z}))<1.e-5f,"daylight points towards the primary stellar disc");
+    }
+    bool moonUp=false,moonDown=false,outerOnly=false;
+    for(int i=0;i<192;++i){
+        const double day=i/24.;
+        const Vector3 eye{130,64,190};
+        const auto sky=eaturm::moonSky(eye,day);
+        const auto frame=eaturm::surfaceFrame(eye.x,eye.z,day);
+        const Vector3 observer=Vector3Scale(frame.up,eaturm::radius+eye.y);
+        const auto expected=frame.local(Vector3Normalize(Vector3Subtract(eaturm::moonPosition(eaturm::moons.front(),day),observer)));
+        require(Vector3Distance(expected,sky.toInner)<.00001f,"night light points at the visible inner moon from the camera");
+        require(sky.bodies[0].w>sky.bodies[1].w,"the primary night light is the large moon");
+        if(i%24<12)continue;
+        if(expected.y>.2f){moonUp=true;require(sky.innerVisibility==1.f,"night light above the horizon");}
+        if(expected.y<-.22f){
+            moonDown=true;require(sky.innerVisibility==0.f,"no directional moonlight through the planet");
+            outerOnly|=sky.bodies[1].y>eaturm::radius+eye.y;
+        }
+    }
+    require(moonUp&&moonDown&&outerOnly,"cover both visible and set inner moon while the outer moon is up");
+    for(const auto& moon:eaturm::moons){
+        for(double day:{0.,1.25,6.5,31.99}){
+            Vector3 here=eaturm::moonPosition(moon,day);
+            require(std::abs(Vector3Length(here)-moon.distance)<.04f,"moon stays in orbit around Eaturm-12");
+            require(Vector3Length(Vector3Add(here,eaturm::moonPosition(moon,day+moon.periodDays*.5)))<.06f,
+                "moon reaches the opposite side of the planet halfway through its orbit");
+            require(Vector3Distance(here,eaturm::moonPosition(moon,day+moon.periodDays))<.05f,"lunar period closes");
+            require(Vector3Distance(here,eaturm::moonPosition(moon,day+32.))<.05f,"lunar path survives calendar rollover");
+            auto frame=eaturm::surfaceFrame(130,190,day);
+            auto local=frame.local(here);
+            auto observer=Vector3Scale(frame.up,eaturm::radius+6000);
+            require(std::abs(Vector3Distance(observer,here)-Vector3Distance(local,{0,eaturm::radius+6000,0}))<.05f,
+                "sky and orbital map place observer at the same distance from moon");
+        }
+    }
+    VoxelWorld w({"Upper atmosphere",Mode::Creative,13,1,0,TerrainPreset::Superflat});
+    w.GenerateRows(Side);
+    auto& p=w.player;
+    p.x=50;p.z=50;p.y=float(w.TopY());p.flying=true;
+    PlayerMotion motion;
+    MoveInput climb;climb.jump=true;
+    for(int i=0;i<60;++i)motion.Update(w,climb,1.f/60);
+    require(p.y>w.TopY()+8&&!w.Set({50,w.TopY()+1,50},Block::Stone),"player crosses the build limit while blocks remain bounded");
+    w.SubmitChat("pilot","/tp 50 5650 50");require(p.y==5650,"teleport into orbit");
+    w.recipe.mode=Mode::Survival;p.flying=false;p.driftVelocity={3,4,-5};
+    motion.Update(w,{},.25f);
+    require(p.y>5650.9f&&p.x>50.7f&&p.z<48.8f&&motion.VerticalSpeed()==4,"weightless survival drift on all axes");
+    MoveInput reverse;reverse.sneak=true;
+    motion.Update(w,reverse,.25f);
+    require(motion.VerticalSpeed()>3.f&&motion.VerticalSpeed()<4.f,"opposing input changes momentum gradually");
+    p.belt[0]={Block::Stone,1};require(w.TossSlot(0,1)&&w.drops.back().y>5600,"dropped items start at orbital altitude");
+    const auto file=directory/"orbital.realm";
+    require(w.Save(file),"save in space");
+    VoxelWorld restored({});
+    require(restored.Restore(file)&&restored.player.y==p.y&&restored.player.driftVelocity==p.driftVelocity,"orbital position and velocity survive reload");
+    PlayerMotion resumed;resumed.Update(restored,{},.1f);
+    require(resumed.VerticalSpeed()==p.driftVelocity[1],"reload resumes drift");
+    w.SubmitChat("pilot","/tp 50 2850 50");
+    motion.Update(w,{},.25f);
+    require(motion.VerticalSpeed()<0,"gravity returns on atmospheric reentry");
+    w.SubmitChat("pilot","/tp 50 2700 50");
+    p.driftVelocity={};
+    motion.Update(w,{},.25f);
+    require(p.y<2699.2f&&std::abs(motion.VerticalSpeed()+7.6f)<.15f,"full planetary pull at 2700 despite a thinning sky");
+    w.recipe.mode=Mode::Creative;p.flying=true;
+    for(float altitude:{1500.f,2400.f,2700.f,2950.f,3000.f}){
+        p.y=altitude;p.driftVelocity={};
+        for(int i=0;i<4;++i)motion.Update(w,climb,.25f);
+        require(p.y>altitude+.15f,"powered ascent can cross each atmospheric layer");
+    }
+    p.y=2700;p.driftVelocity={};motion.Update(w,{},.25f);
+    require(p.y<2699.9f&&motion.VerticalSpeed()<0,"coasting flyer feels gravity before leaving the planet");
+    require(atmosphere::spaceFraction(1500)==0&&atmosphere::spaceFraction(2700)>.75f&&atmosphere::spaceFraction(3000)==1&&
+        atmosphere::gravityFraction(2700)==1&&atmosphere::gravityFraction(2999)>0&&atmosphere::gravityFraction(3000)==0,"sky transition is independent of gravity");
+    w.calendarDay=31;w.dayTime=DaySeconds-.1;
+    w.AdvanceClock(.2);require(w.calendarDay==0&&w.OrbitalDay()>32 && w.Save(file),"orbital clock survives year rollover");
+    require(restored.Restore(file)&&restored.OrbitalDay()==w.OrbitalDay(),"saved epoch preserves every body's position");
+    std::cout<<"PASS: binary system, six planetary orbits, lunar phases and eclipses, two planet-centered lunar orbits, sky/chart geometry, build ceiling, orbital movement, save/load, and reentry.\n";
 }
 static void chatTrials(const std::filesystem::path& directory){
     VoxelWorld w({"Journal",Mode::Creative,195,1,1,TerrainPreset::Superflat});
@@ -789,8 +981,22 @@ static void environmentTrials(const std::filesystem::path& dir){
     std::cout<<"PASS: grass decay, seasonal fronts, lava transport, thermal damage and saves.\n";
 }
 int main(int argc,char** argv) try {
+    if(argc==3&&std::string_view(argv[2])=="held-poses"){
+        auto dir=std::filesystem::absolute(argv[1]);
+        std::filesystem::create_directories(dir);
+        heldItemTrials(dir);sharedGripTrial(dir);return 0;
+    }
+    if(argc==3&&std::string_view(argv[2])=="orbit"){std::filesystem::create_directories(argv[1]);orbitTrials(argv[1]);return 0;}
+    if(argc==3&&std::string_view(argv[2])=="islands"){CheckSkyIslands(argv[1]);return 0;}
+    if(argc==3&&std::string_view(argv[2])=="dragons"){CheckDragons(argv[1]);return 0;}
+    if(argc==3&&std::string_view(argv[2])=="goblins"){CheckGoblins(argv[1]);return 0;}
     if(argc!=2)return 2;
-    environmentTrials(argv[1]);seasonTrials(argv[1]);glacialTerrainTrials(argv[1]);treeFallTrials(argv[1]);chatTrials(argv[1]);weatherTrials(argv[1]);vortexTrials(argv[1]);
+    std::filesystem::create_directories(argv[1]);
+    CheckSkyIslands(argv[1]);
+    CheckDragons(argv[1]);
+    heldItemTrials(argv[1]);
+    CheckGoblins(argv[1]);
+    orbitTrials(argv[1]);environmentTrials(argv[1]);seasonTrials(argv[1]);glacialTerrainTrials(argv[1]);treeFallTrials(argv[1]);chatTrials(argv[1]);weatherTrials(argv[1]);vortexTrials(argv[1]);
     miningTrials(argv[1]);overworldTrials(argv[1]);
     VoxelWorld garden({"Grass catalogue",Mode::Creative,137,1,1,TerrainPreset::Legacy});garden.GenerateRows(Side);
     require(garden.player.Count()==0,"new creative inventory is empty");

@@ -58,9 +58,14 @@ void PlayerRig::Bind(Model& m) {
             int b=mesh.boneIds[v*4+(std::max_element(weights,weights+4)-weights)];
             if(b>=m.boneCount) continue;
             Vector3 p{mesh.vertices[3*v],mesh.vertices[3*v+1],mesh.vertices[3*v+2]};
-            if(b==lids_[0] || b==lids_[1]) {
+            if(atlas.width==256 && atlas.height==256 && mesh.texcoords2){
+                for(int k=0;k<2;++k){
+                    float offset=mesh.texcoords2[2*v+k];
+                    if(std::abs(offset)>1e-7f)pixelLids_.push_back({mesh.vertices+3*v+k+1,mesh.vertices[3*v+k+1],offset});
+                }
+            }else if(b==lids_[0] || b==lids_[1]) {
                 if(atlas.width==256 && atlas.height==256)
-                    pixelLids_.push_back({mesh.vertices+3*v+1,p.y,p.y-1.6744f});
+                    pixelLids_.push_back({mesh.vertices+3*v+1,p.y,(p.y-1.6744f)*11.5f});
                 else lidVertices_.push_back({mesh.vertices+3*v+2,m.bindPose[b].translation.z,p.z-m.bindPose[b].translation.z});
             }
             if(b==mouth)
@@ -87,6 +92,23 @@ void PlayerRig::Bind(Model& m) {
         if(!limb.sole.empty())limb.size={box.max.x-box.min.x,box.max.z-box.min.z};
     }
     if(head_>=0) corners(head_,headHull_);
+    eyeSocket_.reset();
+    if(head_>=0 && eyes_[0]>=0 && eyes_[1]>=0){
+        auto eyeCenter=[&](int joint){
+            const auto& box=bounds[joint];
+            return box.min.x<=box.max.x?Vector3Lerp(box.min,box.max,.5f):m.bindPose[joint].translation;
+        };
+        const auto middle=Vector3Lerp(eyeCenter(eyes_[0]),eyeCenter(eyes_[1]),.5f);
+        eyeSocket_=Probe{head_,Vector3Transform(middle,inverseBind_[head_])};
+    }else if(head_>=0&&!headHull_.empty()){
+        const auto& face=bounds[head_];
+        Vector3 middle{(face.min.x+face.max.x)*.5f,std::lerp(face.min.y,face.max.y,.48f),face.max.z};
+        eyeSocket_=Probe{head_,Vector3Transform(middle,inverseBind_[head_])};
+    }
+}
+std::optional<Vector3> PlayerRig::EyePosition(const Pose& pose) const {
+    if(!eyeSocket_ || eyeSocket_->bone>=int(pose.size()))return {};
+    return Point(pose,*eyeSocket_);
 }
 Vector3 PlayerRig::Point(const Pose& pose,const Probe& p) {
     const auto& bone=pose[p.bone];
@@ -150,7 +172,7 @@ void PlayerRig::Reach(Pose& pose,const Limb& l,Vector3 target,Vector3 pole) cons
     Rotate(pose,l.end,QuaternionMultiply(original,QuaternionInvert(pose[l.end].rotation)));
 }
 void PlayerRig::Contacts(Pose& pose,const std::string& clip,const std::function<float(Vector3)>& surface) {
-    if(clip.starts_with("Fly") || clip=="Jump" || clip=="Roll") return;
+    if(clip.starts_with("Fly")||clip.starts_with("Swim")||clip=="TreadWater"||clip=="DiveDown"||clip=="Jump"||clip=="Fall"||clip=="Roll") return;
     for(int i=0;i<4;++i) {
         const auto& limb=limbs_[i];
         if(limb.upper<0 || limb.middle<0 || limb.end<0 || limb.sole.empty()) continue;
@@ -223,11 +245,11 @@ void PlayerRig::Face(Pose& pose,float time,float dt,Vector2 gaze) {
     // Shorten each lid towards its hinge before rotating it down. Its leading
     // edge stays in front of the iris through every intermediate blink pose.
     for(auto v:lidVertices_) *v.coordinate=v.base+v.offset*std::max(.025f,close);
-    for(auto v:pixelLids_) *v.coordinate=v.base+v.offset*close*11.5f;
+    for(auto v:pixelLids_) *v.coordinate=v.base+v.offset*close;
     for(auto v:mouthVertices_) *v.coordinate=v.base+v.offset*(features_[4]/.007f);
     for(int i=0;i<2;++i) {
         float side=i ? -1.f : 1.f;
-        shift(eyes_[i],{eyesAim_.x*.023f,-eyesAim_.y*.0065f,0});
+        shift(eyes_[i],{eyesAim_.x*.009f,-eyesAim_.y*.003f,0});
         if(pixelLids_.empty()) Rotate(pose,lids_[i],QuaternionFromAxisAngle(Vector3RotateByQuaternion({1,0,0},head),-PI*.5f));
         shift(brows_[i],{0,features_[1],0});
         Rotate(pose,brows_[i],QuaternionFromAxisAngle(Vector3RotateByQuaternion({0,0,1},head),side*features_[2]));

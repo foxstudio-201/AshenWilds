@@ -7,5 +7,6 @@ uniform vec4 colDiffuse;
 out vec4 color;
 void main() {
     vec4 base=texture(texture0,uv)*colDiffuse*tint;
+    if(base.a<.4)discard;
     color=vec4(base.rgb*light,base.a);
 }

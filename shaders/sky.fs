@@ -42,8 +42,10 @@ vec3 constellations(vec2 p,float scale,float threshold) {
     vec3 colour=mix(vec3(.58,.74,1.),vec3(1.,.82,.62),hash21(cell+2.));
     return step(threshold,h)*colour*(core+halo)*(.88+.12*sin(time*.65+80.*h));
 }
+#include "orbit.glsl"
 void main() {
     vec3 d=normalize(rayDirection);
+    if(orbitalView.y>=1.){finalColor=vec4(orbitView(d,vec3(0.)),1.);return;}
     float altitude = max(d.y, 0.0);
     vec3 horizon = vec3(.51,.39,.31);
     vec3 sky = mix(horizon, vec3(.031,.079,.115), 1.0-exp(-altitude*5.5));
@@ -71,14 +73,11 @@ void main() {
         float twilight=1.-smoothstep(.01,.35,abs(sunDir.y));
         float toward=max(dot(d,sunDir),0.);
         sky+=vec3(.58,.155,.043)*twilight*pow(1.-high,1.4)*(.22+.78*toward*toward);
-        float sunDist=length(d-sunDir);
-        sky+=vec3(1.,.70,.40)*(.45*exp(-sunDist*12.)+3.*(1.-smoothstep(.030,.033,sunDist)))*smoothstep(-.05,.025,d.y);
-        vec3 tangent=normalize(cross(lunarDir,vec3(0.,1.,0.)));
-        float crescent=smoothstep(.030,.034,length(pixelDir-normalize(lunarDir+tangent*.022)));
-        sky+=vec3(.72,.83,1.)*(.14*exp(-dist*13.)+disk*(.26+.86*crescent))*smoothstep(-.05,.025,d.y);
+        sky+=starsLight(d)*smoothstep(-.05,.025,d.y);
         if(daylight<.9999){
-            vec2 sp=starCoords(d);
-            float belt=dot(d,normalize(vec3(.45,.54,.72)));
+            vec3 fixedRay=inertialDirection(d);
+            vec2 sp=starCoords(fixedRay);
+            float belt=dot(fixedRay,normalize(vec3(.45,.54,.72)));
             float gas=fbm(sp*10.+vec2(17.,8.)),filaments=fbm(sp*39.+gas*2.);
             float mist=exp(-pow((belt+.09*(gas-.5))/.24,2.));
             float dust=1.-.80*exp(-abs(belt+.15*(gas-.5))*35.);
@@ -87,30 +86,53 @@ void main() {
             lights+=mist*constellations(sp-2.5,271.,.78)*.47;
             sky+=(lights+galaxy)*(1.-daylight)*smoothstep(-.02,.22,d.y);
         }
-        vec3 skyLamp=sunDir.y>=0.?sunDir:lunarDir;
-        vec2 aheadCoord=p+skyLamp.xz*.16;
-        float ahead=cloudField(aheadCoord+cloudField(aheadCoord*.56)*1.7);
-        float relief=clamp(.57+3.1*(density-ahead),.14,1.);
-        float silver=pow(max(dot(d,skyLamp),0.),12.)*(1.-smoothstep(.44,.75,density));
-        vec3 cloudsNight=mix(vec3(.058,.079,.124),vec3(.022,.033,.066),density);
-        vec3 cloudsDay=mix(vec3(.96,.96,.97),vec3(.40,.51,.68),smoothstep(.40,.75,density));
-        vec3 cloudPigment=mix(cloudsNight*(1.2+relief*1.5),cloudsDay*(.56+.64*relief),daylight);
-        cloudPigment+=silver*mix(vec3(.15,.21,.35),vec3(.81,.70,.52),daylight)+vec3(.32,.13,.044)*twilight*toward;
-        cloudPigment*=mix(vec3(1.),skyPigment,.75);
-        float shape=smoothstep(.30,.67,density)*smoothstep(-.06,.13,d.y);
-        sky=mix(sky,cloudPigment,float(cloudMode==1)*shape*(.83+.12*overcast));
-        vec2 horiz=d.xz*d.xz;
-        float horizonCloud=dot(horiz,vec2(d.x<0.?cloudBanks.x:cloudBanks.y,d.z<0.?cloudBanks.z:cloudBanks.w))/max(.001,horiz.x+horiz.y);
-        float cover=mix(overcast,horizonCloud,.48*(1.-smoothstep(.12,.65,d.y))*smoothstep(.015,.13,d.y));
-        float bank=smoothstep(.61-.52*cover,.85-.4*cover,density+.14*cover);
-        vec3 stormLayer=mix(vec3(.016,.024,.046),vec3(.15,.19,.24),daylight)*(.65+.57*(1.-density));
-        sky=mix(sky,stormLayer*(1.-.65*stormDark),cover*(.53+.46*(cloudMode==1?bank:.65)));
-        sky*=mix(skyPigment,vec3(1.),high*.40);
-        vec3 haze=mix(vec3(.016,.026,.047),vec3(.095,.117,.145),daylight)*skyPigment*(1.-.45*stormDark);
-        sky=mix(sky,haze,overcast*(1.-smoothstep(.0,.27,d.y)));
-        sky+=lightning*vec3(.77)*(.65+.55*bank);
+        if(d.y>-.015){
+            sky+=innerMoonGlow(d)*smoothstep(-.015,.025,d.y)*mix(1.,.62,daylight);
+            vec3 moonColor;
+            if(nearestMoon(d,moonColor)<1.e19)
+                sky=mix(sky,moonColor+sky*.52*daylight,smoothstep(-.015,.025,d.y));
+        }
+        float lowCloud=1.-smoothstep(1050.,1850.,mirrorEye.y);
+        if(lowCloud>0.){
+            vec3 clearSky=sky;
+            vec3 skyLamp=sunDir.y>=0.?sunDir:lunarDir;
+            vec2 aheadCoord=p+skyLamp.xz*.16;
+            float ahead=cloudField(aheadCoord+cloudField(aheadCoord*.56)*1.7);
+            float relief=clamp(.57+3.1*(density-ahead),.14,1.);
+            float silver=pow(max(dot(d,skyLamp),0.),12.)*(1.-smoothstep(.44,.75,density));
+            vec3 cloudsNight=mix(vec3(.058,.079,.124),vec3(.022,.033,.066),density);
+            vec3 cloudsDay=mix(vec3(.96,.96,.97),vec3(.40,.51,.68),smoothstep(.40,.75,density));
+            vec3 cloudPigment=mix(cloudsNight*(1.2+relief*1.5*lightVisibility),cloudsDay*(.56+.64*relief),daylight);
+            cloudPigment+=lightVisibility*silver*mix(vec3(.15,.21,.35),vec3(.81,.70,.52),daylight)+vec3(.32,.13,.044)*twilight*toward;
+            cloudPigment*=mix(vec3(1.),skyPigment,.75);
+            float shape=smoothstep(.30,.67,density)*smoothstep(-.06,.13,d.y);
+            sky=mix(sky,cloudPigment,float(cloudMode==1)*shape*(.83+.12*overcast));
+            vec2 horiz=d.xz*d.xz;
+            float horizonCloud=dot(horiz,vec2(d.x<0.?cloudBanks.x:cloudBanks.y,d.z<0.?cloudBanks.z:cloudBanks.w))/max(.001,horiz.x+horiz.y);
+            float cover=mix(overcast,horizonCloud,.48*(1.-smoothstep(.12,.65,d.y))*smoothstep(.015,.13,d.y));
+            float bank=smoothstep(.61-.52*cover,.85-.4*cover,density+.14*cover);
+            vec3 stormLayer=mix(vec3(.016,.024,.046),vec3(.15,.19,.24),daylight)*(.65+.57*(1.-density));
+            sky=mix(sky,stormLayer*(1.-.65*stormDark),cover*(.53+.46*(cloudMode==1?bank:.65)));
+            sky*=mix(skyPigment,vec3(1.),high*.40);
+            vec3 haze=mix(vec3(.016,.026,.047),vec3(.095,.117,.145),daylight)*skyPigment*(1.-.45*stormDark);
+            sky=mix(sky,haze,overcast*(1.-smoothstep(.0,.27,d.y)));
+            sky+=lightning*vec3(.77)*(.65+.55*bank);
+            sky=mix(clearSky,sky,lowCloud);
+        }
     }
-    if(cloudMode==2&&mirrorClouds!=0)
+    if(cloudMode>=2&&mirrorClouds!=0)
         sky=marchClouds(sky,mirrorEye,d,950.,daylight>=0.&&sunDir.y>=0.?sunDir:lunarDir,max(0.,daylight),overcast,lightning,skyPigment,time);
+    if(orbitalView.x>0.){
+        // At altitude the visible horizon is the limb of the sphere, below eye level.
+        float radiusRatio=planetRadius/(planetRadius+mirrorEye.y);
+        float limbY=-sqrt(max(0.,1.-radiusRatio*radiusRatio));
+        float aboveLimb=smoothstep(.01,.58,d.y-limbY);
+        float thin=smoothstep(1500.,2700.,mirrorEye.y);
+        vec3 highSky=mix(vec3(.79,.84,.93),vec3(.17,.29,.53),aboveLimb);
+        sky*=mix(vec3(1.),highSky,thin);
+        float clearing=smoothstep(1500.,3000.,mirrorEye.y)*(.60+.40*aboveLimb);
+        sky*=exp(-vec3(4.8,3.2,1.55)*clearing);
+        sky=orbitView(d,sky);
+    }
     finalColor=vec4(sky,1);
 }

@@ -5,15 +5,26 @@
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 // A fixed bind pose and camera isolate secondary motion from model rotation.
 // Wardrobe draws back in model space for both trials, so a rigid part would
 // produce identical pixels even during the turn.
 bool CheckWornContacts(Model& player);
-int main() {
+bool CheckHairCells(Model& player,const char* file);
+bool CheckCapeContinuity(Model& player);
+int main(int argc,char** argv) {
     SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(224,224,"Turn physics test");
-    Model player=LoadModel("assets/models/player.glb");
+    const bool capeOnly=argc>1 && std::string_view(argv[1])=="--cape-continuity";
+    const bool hairOnly=argc>1 && std::string_view(argv[1])=="--hair-cells";
+    Model player=LoadModel((capeOnly||hairOnly) && argc>2?argv[2]:"assets/models/player.glb");
+    if(hairOnly) {
+        bool valid=CheckHairCells(player,argc>2?argv[2]:"assets/models/player.glb");
+        UnloadModel(player);CloseWindow();return valid?0:1;
+    }
+    const bool continuous=CheckCapeContinuity(player);
+    if(capeOnly || !continuous) {UnloadModel(player);CloseWindow();return continuous?0:1;}
     RenderTexture2D target=LoadRenderTexture(224,224);
     Shader shader{rlGetShaderIdDefault(),rlGetShaderLocsDefault()};
     std::vector<Matrix> skin(player.boneCount,MatrixIdentity());

@@ -2,6 +2,8 @@
 
 ## Tùy chọn GPU cho bản x64
 
+Bản Windows dùng một thiết bị Direct3D 12 cho cửa sổ, địa hình, giao diện, DLSS và DXR. Phần vẽ raster dùng D3D11On12 trên hàng đợi đồ họa của thiết bị này. Khi build, CMake dùng Python 3, glslang, SPIRV-Cross và FXC trong Windows SDK để tạo bytecode ở `shaders/direct/`. CMake tải hai công cụ Khronos khi chưa tìm thấy chúng. Bản phân phối chỉ cần bytecode.
+
 CMake dò `dxc.exe` trong Windows SDK để biên dịch `shaders/contact.hlsl` thành compute shader SM 6.5. Có thể chọn trình biên dịch qua `ASHEN_DXC`. Biến `ASHEN_NGX_ROOT` trỏ tới thư mục chứa `Include/nvsdk_ngx.h`, `Lib/x64/nvsdk_ngx_s.lib` và `LICENSE.txt`. Biến `ASHEN_DLSS_DLL` trỏ tới DLL Super Resolution sản xuất. Giá trị mặc định dùng bộ NGX có sẵn trong dự án. Khi đóng gói bản DLSS, giữ `nvngx_dlss.dll` và `NVIDIA-NGX-LICENSE.txt` cạnh EXE. [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS)
 
 Sau khi chạy `tests/check_world_flow.py`, dùng thư mục `voyage` của replay làm hồ sơ mẫu. Chạy `python tests/check_hardware_passage.py hardware EXE PROFILE OUTPUT` trên GPU hỗ trợ cả hai tính năng để kiểm tra ba mức DLSS và bóng DXR trong title và world. Thay `hardware` bằng `wounds` hoặc `passage` để kiểm tra nhịp viền đỏ, ngã ragdoll, hồi sinh và túi đồ. Mỗi bài dùng bản lưu riêng trong thư mục OUTPUT.
@@ -71,7 +73,7 @@ Dùng `python tests/capture_gameplay.py` để thử lại toàn bộ luồng t�
 
 Chạy `python tools/package_windows.py out/AshenWilds-0.5.7-Windows-x64` để tạo ZIP từ thư mục phát hành đã chuẩn bị. Script bỏ qua các tệp có tên bắt đầu bằng `README` ở mọi cấp thư mục, kể cả khi viết thường, và các tài liệu Markdown ở gốc. Giấy phép và tệp ghi công đi kèm bản phân phối.
 
-Giữ `AshenWilds.exe`, `assets/`, `mods/`, `shaders/` và `raylib-LICENSE.txt` trong cùng thư mục khi phân phối. Icon đa cỡ nằm trong tài nguyên Windows của executable. Bản chạy yêu cầu driver hỗ trợ OpenGL 3.3. Nếu game thiếu model hoặc shader, kiểm tra cấu trúc thư mục sau khi giải nén.
+Giữ `AshenWilds.exe`, `assets/`, `mods/`, `shaders/` và `raylib-LICENSE.txt` trong cùng thư mục khi phân phối. Icon đa cỡ nằm trong tài nguyên Windows của executable. Bản chạy yêu cầu driver hỗ trợ Direct3D 12 ở feature level 11.0 trở lên. Nếu game thiếu model hoặc shader, kiểm tra cấu trúc thư mục sau khi giải nén.
 
 Chạy `check_traveler_animation.exe assets/models/player.glb` để kiểm tra khoảng cách cổ tay–khuỷu, chuyển clip giữa chừng và lớp động tác tay. `tests/capture_gameplay.py` cũng chạy cảnh bơi và thử nhấp trái/phải trong game, đối chiếu khối đã đặt và số vật phẩm với tệp lưu.
 

@@ -1,8 +1,6 @@
 # Core: ModRegistry
 
-ModRegistry::Scan đọc mỗi thư mục trực tiếp dưới mods/ nếu có manifest.json. Nó giữ id, name, version, description, trạng thái enabled và đường dẫn model player. GetPlayerModelOverride trả model của mod enabled đầu tiên có file hợp lệ.
-
-Đây chỉ là discovery cho model preview; JSON parser hiện là regex tối giản, chưa kiểm tra schema, escape chuỗi hay đường dẫn độc hại. Không dùng cho gói tải từ nguồn không tin cậy cho đến khi thêm parser chuẩn và validation.
+ModRegistry đọc manifest trong `mods/` và thư viện skin riêng của hồ sơ. GetPlayerModelOverride trả về model đang chọn cho menu và world. PlayerSkinImport chuyển FBX hình người hoặc kiểm tra GLB, rồi cài vào thư mục `player-skins/`. Xem [định dạng và cách nhập](../../docs/modding.md).
 
 ## Hồ sơ nhân vật
 

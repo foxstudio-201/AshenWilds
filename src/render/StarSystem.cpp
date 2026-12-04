@@ -1,5 +1,6 @@
 #include "render/StarSystem.h"
 #include "render/Genesis.h"
+#include "world/LunarOrbits.h"
 #include "raymath.h"
 #include "rlgl.h"
 #include <algorithm>
@@ -10,29 +11,16 @@
 
 namespace wilds {
 namespace {
-struct Orbit {
-    float radius, phase, inclination, size, tilt;
-    int moons;
-};
-constexpr std::array<Orbit,6> orbits{{
-    {2.8f,2.20f,.05f,.31f,.12f,0}, {4.9f,-1.20f,-.09f,.62f,.24f,1},
-    {7.1f,-.09f,.04f,.74f,-.19f,0}, {9.4f,2.81f,.09f,1.18f,.21f,3},
-    {12.f,.79f,-.04f,1.02f,-.23f,2}, {15.f,-2.69f,.08f,.97f,.17f,0}
-}};
+constexpr auto& orbits=eaturm::planets;
 constexpr std::array<const char*,11> names{{"primary","companion","cinder","ochre","rime","giant","eaturm-12","vesper","satellite-a","satellite-b","satellite-c"}};
 
 float ease(float t){
     t=std::clamp(t,0.f,1.f);
     return t*t*(3-2*t);
 }
-Vector3 onOrbit(const Orbit& o,float angle){
-    float z=o.radius*std::sin(angle);
-    return {o.radius*std::cos(angle),z*std::sin(o.inclination),z*std::cos(o.inclination)};
-}
+double cinematicDay(float time){return (time-genesis::Landing)*.26+100./1200.;}
 Vector3 planetPosition(int i,float time){
-    const auto& o=orbits[i];
-    float speed=.46f*std::pow(orbits[0].radius/o.radius,1.5f);
-    return onOrbit(o,o.phase+(time-genesis::Rebirth)*speed);
+    return Vector3Scale(eaturm::planetPosition(i,cinematicDay(time)),1.f/eaturm::orbitUnit);
 }
 const Vector3 entryNormal=Vector3Normalize({-.78f,.41f,.55f});
 Vector3 route(float progress){
@@ -166,9 +154,10 @@ void StarSystem::Draw(float time,uint32_t seed,bool returning,int width,int heig
     SetShaderValue(sky_,GetShaderLocation(sky_,"resolution"),&resolution,SHADER_UNIFORM_VEC2);
     auto background=[&](){BeginShaderMode(sky_);DrawRectangle(0,0,width,height,WHITE);EndShaderMode();};
     if(system){
-        float t=returning?Rebirth+time:time, binaryAngle=(t-Rebirth)*.30f-.24f;
-        Vector3 axis{std::cos(binaryAngle),.12f*std::sin(binaryAngle),std::sin(binaryAngle)};
-        Vector3 sunA=Vector3Scale(axis,-.74f),sunB=Vector3Scale(axis,1.04f);
+        const float t=returning?Rebirth+time:time;
+        const double day=cinematicDay(t);
+        Vector3 sunA=Vector3Scale(eaturm::binaryPosition(0,day),1.f/eaturm::orbitUnit);
+        Vector3 sunB=Vector3Scale(eaturm::binaryPosition(1,day),1.f/eaturm::orbitUnit);
         float progress=std::clamp((t-Launch)/(Landing-Launch),0.f,1.f);
         auto earth=planetPosition(4,t);
         float fit=std::max(1.f,1.68f*height/width);
@@ -185,7 +174,7 @@ void StarSystem::Draw(float time,uint32_t seed,bool returning,int width,int heig
         auto up=Vector3CrossProduct(right,forward);
         vector(sky_,"forward",forward);vector(sky_,"right",right);vector(sky_,"up",up);
         background();
-        vector(surface_,"starA",sunA);vector(surface_,"starB",sunB);vector(surface_,"eye",camera.position);
+        vector(surface_,"starA",sunA);vector(surface_,"eye",camera.position);
         BeginMode3D(camera);
         if(!returning && progress<.73f){
             float alpha=.29f*(1-ease(progress/.73f));
@@ -208,6 +197,14 @@ void StarSystem::Draw(float time,uint32_t seed,bool returning,int width,int heig
             if(i==5)rlDisableBackfaceCulling();
             Body(i+2,p,o.size,t*(.14f+.017f*i)+float(i)*1.73f,o.tilt);
             if(i==5)rlEnableBackfaceCulling();
+            if(i==4){
+                // The introductory wide shot compresses orbital distances to fit the system.
+                for(const auto& moon:eaturm::moons){
+                    auto offset=Vector3Scale(eaturm::moonPosition(moon,day),.000048f);
+                    Body(moon.satelliteModel,Vector3Add(p,offset),moon.radius*.000091f,t*.53f,.36f);
+                }
+                continue;
+            }
             for(int m=0;m<o.moons;++m){
                 float angle=(t-Rebirth)*(.83f-.14f*m)+i*.93f+m*2.1f;
                 float radius=o.size+.42f+m*.30f;

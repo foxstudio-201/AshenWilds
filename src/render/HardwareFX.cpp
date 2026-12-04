@@ -3,11 +3,11 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <GL/gl.h>
+#include "windows/DirectRL.h"
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
-#include "windows/GLExchange.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -27,17 +27,10 @@ namespace {
 void check(HRESULT hr,const char* op){
     if(FAILED(hr)){std::printf("GPU: %s failed 0x%08lx\n",op,(unsigned long)hr);throw std::runtime_error(op);}
 }
-void glCheck(const char* op){if(auto error=glGetError()){std::printf("GPU: %s GL error %x\n",op,error);throw std::runtime_error(op);}}
-template<class T>T proc(const char* name){
-    auto p=wglGetProcAddress(name);if(!p)throw std::runtime_error(name);return reinterpret_cast<T>(p);
-}
 struct Texture {
-    ComPtr<ID3D12Resource> res,upload,download;
-    ComPtr<ID3D11Texture2D> view,glView;
-    HANDLE registration=nullptr;
-    void *uploadPtr=nullptr,*downloadPtr=nullptr;
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    unsigned gl=0,format=0,type=0;int stride=0;
+    ComPtr<ID3D12Resource> res;
+    ComPtr<ID3D11Texture2D> view;
+    unsigned id=0;
 };
 D3D12_HEAP_PROPERTIES heap(D3D12_HEAP_TYPE type){D3D12_HEAP_PROPERTIES h{};h.Type=type;h.CreationNodeMask=h.VisibleNodeMask=1;return h;}
 void transition(ID3D12GraphicsCommandList* cmd,ID3D12Resource* r,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to){
@@ -48,9 +41,9 @@ auto quality(int mode){return mode==1?NVSDK_NGX_PerfQuality_Value_MaxQuality:mod
 #endif
 }
 struct HardwareFX::Device {
-    GLExchange exchange;
+    bool rasterOwns=false;
     ComPtr<IDXGIAdapter3> memoryAdapter;
-    bool direct=false;
+
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Device5> rt;
     ComPtr<ID3D12GraphicsCommandList4> raysCmd;
@@ -86,19 +79,14 @@ struct HardwareFX::Device {
         check(device->GetDeviceRemovedReason(),"device status");
     }
     void create(){
-        while(glGetError()){}
-        LUID luid{};auto get=proc<void(APIENTRY*)(unsigned,unsigned char*)>("glGetUnsignedBytevEXT");
-        get(0x9599,reinterpret_cast<unsigned char*>(&luid));glCheck("GL adapter LUID");
-        ComPtr<IDXGIFactory4> factory;check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"DXGI");
-        ComPtr<IDXGIAdapter1> adapter;check(factory->EnumAdapterByLuid(luid,IID_PPV_ARGS(&adapter)),"match OpenGL adapter");
-        adapter.As(&memoryAdapter);
-        check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"D3D12 device");
-        D3D12_COMMAND_QUEUE_DESC q{};check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
+        auto& raster=ashen::dx::R().device;
+        device=raster.device;
+        queue=raster.queue;
+        raster.adapter.As(&memoryAdapter);
         check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator)),"allocator");
         check(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&cmd)),"list");
         check(cmd->Close(),"initialize list");
         check(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)),"shared fence");
-        direct=exchange.initialize(adapter.Get(),device.Get(),fence.Get());
         event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event)throw std::runtime_error("GPU event");
 #ifdef ASHEN_DXR
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 caps{};
@@ -116,23 +104,26 @@ struct HardwareFX::Device {
         }
         std::printf("NGX: init %08x\n",unsigned(result));
 #endif
-        std::printf("GPU: OpenGL / D3D12 adapter ready, DLSS %d, DXR %d\n",dlss,rays);
+        std::printf("GPU: Direct3D 12 adapter ready, DLSS %d, DXR %d\n",dlss,rays);
     }
-    void ownership(bool toGL){
-        HANDLE handles[4]{};int count=0;
-        for(auto& t:images)if(t.registration)handles[count++]=t.registration;
-        if(!count||toGL==exchange.locked)return;
-        if(!(toGL?exchange.lock:exchange.unlock)(exchange.handle,count,handles))throw std::runtime_error("WGL texture ownership");
-        exchange.locked=toGL;
-
+    void ownership(bool rasterOwnsNext){
+        if(rasterOwnsNext==rasterOwns)return;
+        auto& gpu=ashen::dx::R().device;
+        ID3D11Resource* views[4]{};
+        unsigned count=0;
+        for(auto& image:images)if(image.view)views[count++]=image.view.Get();
+        if(count){
+            if(rasterOwnsNext)gpu.bridge->AcquireWrappedResources(views,count);
+            else{gpu.bridge->ReleaseWrappedResources(views,count);gpu.context->Flush();}
+        }
+        rasterOwns=rasterOwnsNext;
     }
     void releaseImages(){
-        glFinish();if(exchange.locked){try{ownership(false);}catch(const std::exception&){exchange.locked=false;}}
-        for(auto& t:images)if(t.registration)exchange.remove(exchange.handle,t.registration);
+        ownership(false);
 #ifdef ASHEN_NGX
         if(feature){NVSDK_NGX_D3D12_ReleaseFeature(feature);feature=nullptr;}
 #endif
-        for(auto& t:images){if(t.gl)glDeleteTextures(1,&t.gl);if(t.uploadPtr)t.upload->Unmap(0,nullptr);if(t.downloadPtr)t.download->Unmap(0,nullptr);t={};}
+        for(auto& image:images){if(image.id)ashen::dx::R().frame.images.Remove(image.id);image={};}
         config={};first=true;
     }
     ~Device(){
@@ -143,48 +134,30 @@ struct HardwareFX::Device {
 #endif
         if(event)CloseHandle(event);
     }
-    void texture(Texture& t,int w,int h,DXGI_FORMAT fmt,unsigned internal,bool input,bool output){
-        D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=w;desc.Height=h;desc.DepthOrArraySize=desc.MipLevels=1;
-        desc.Format=fmt;desc.SampleDesc.Count=1;desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if(direct){
-            D3D11_TEXTURE2D_DESC native{};native.Width=w;native.Height=h;native.MipLevels=native.ArraySize=native.SampleDesc.Count=1;
-            native.Format=fmt;native.Usage=D3D11_USAGE_DEFAULT;
-            native.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
-            native.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED;
-            check(exchange.device->CreateTexture2D(&native,nullptr,&t.view),"shareable D3D11 texture");
-            ComPtr<IDXGIResource1> shared;check(t.view.As(&shared),"texture sharing");
-            HANDLE handle{};check(shared->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,nullptr,&handle),"export D3D11 texture");
-            auto hr=device->OpenSharedHandle(handle,IID_PPV_ARGS(&t.res));CloseHandle(handle);check(hr,"D3D12 view");
-            native.MiscFlags=0;native.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
-            check(exchange.device->CreateTexture2D(&native,nullptr,&t.glView),"WGL texture");
-            glGenTextures(1,&t.gl);t.registration=exchange.add(exchange.handle,t.glView.Get(),t.gl,GL_TEXTURE_2D,1);
-            if(!t.registration)throw std::runtime_error("WGL register");
-            return;
-        }
+    void texture(Texture& image,int w,int h,DXGI_FORMAT fmt){
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;desc.Width=w;desc.Height=h;
+        desc.DepthOrArraySize=desc.MipLevels=1;desc.Format=fmt;desc.SampleDesc.Count=1;
+        desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         auto props=heap(D3D12_HEAP_TYPE_DEFAULT);
-        check(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&t.res)),"native texture");
-        uint64_t bytes;device->GetCopyableFootprints(&desc,0,1,0,&t.footprint,nullptr,nullptr,&bytes);
-        D3D12_RESOURCE_DESC pack{};pack.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;pack.Width=uint64_t(t.footprint.Footprint.RowPitch)*h;
-        pack.Height=pack.DepthOrArraySize=pack.MipLevels=1;pack.SampleDesc.Count=1;pack.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        auto staging=[&](D3D12_HEAP_TYPE type,D3D12_RESOURCE_STATES state,ComPtr<ID3D12Resource>& res,void** ptr){
-            auto hprops=heap(type);check(device->CreateCommittedResource(&hprops,D3D12_HEAP_FLAG_NONE,&pack,state,nullptr,IID_PPV_ARGS(&res)),"staging buffer");
-            check(res->Map(0,nullptr,ptr),"map staging buffer");
-        };
-        if(input)staging(D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,t.upload,&t.uploadPtr);
-        if(output)staging(D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST,t.download,&t.downloadPtr);
-        t.format=fmt==DXGI_FORMAT_R32_FLOAT?0x1903:fmt==DXGI_FORMAT_R16G16_FLOAT?0x8227:GL_RGBA;
-        t.type=fmt==DXGI_FORMAT_R32_FLOAT?GL_FLOAT:0x140B;
-        t.stride=t.footprint.Footprint.RowPitch/(t.format==GL_RGBA?8:4);
-        glGenTextures(1,&t.gl);glBindTexture(GL_TEXTURE_2D,t.gl);glTexImage2D(GL_TEXTURE_2D,0,internal,w,h,0,t.format,t.type,nullptr);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);glBindTexture(GL_TEXTURE_2D,0);glCheck("allocate OpenGL texture");
+        check(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COMMON,nullptr,
+              IID_PPV_ARGS(&image.res)),"Allocate effects target");
+        D3D11_RESOURCE_FLAGS flags{};
+        flags.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        auto& raster=ashen::dx::R();
+        check(raster.device.bridge->CreateWrappedResource(image.res.Get(),&flags,D3D12_RESOURCE_STATE_RENDER_TARGET,
+              D3D12_RESOURCE_STATE_COMMON,IID_PPV_ARGS(&image.view)),"Share effects target on graphics queue");
+        image.id=raster.frame.images.Import(image.view.Get());
+        auto d=raster.frame.images.Get(image.id)->sampling;
+        d.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;d.AddressU=d.AddressV=D3D11_TEXTURE_ADDRESS_CLAMP;
+        raster.frame.images.SetSampling(image.id,d);
     }
     void resize(const std::array<int,5>& shape){
-        releaseImages();auto [w,h,ow,oh,mode]=shape;while(glGetError()){}
-        texture(images[0],w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,0x881A,true,true);texture(images[1],w,h,DXGI_FORMAT_R32_FLOAT,0x822E,true,false);
-        texture(images[2],w,h,DXGI_FORMAT_R16G16_FLOAT,0x822F,mode!=0,false);
+        releaseImages();auto [w,h,ow,oh,mode]=shape;
+        texture(images[0],w,h,DXGI_FORMAT_R16G16B16A16_FLOAT);texture(images[1],w,h,DXGI_FORMAT_R32_FLOAT);
+        texture(images[2],w,h,DXGI_FORMAT_R16G16_FLOAT);
         if(mode){
-            texture(images[3],ow,oh,DXGI_FORMAT_R16G16B16A16_FLOAT,0x881A,false,true);
+            texture(images[3],ow,oh,DXGI_FORMAT_R16G16B16A16_FLOAT);
 #ifdef ASHEN_NGX
             NVSDK_NGX_DLSS_Create_Params p{};p.Feature.InWidth=w;p.Feature.InHeight=h;p.Feature.InTargetWidth=ow;p.Feature.InTargetHeight=oh;p.Feature.InPerfQualityValue=quality(mode);
             p.InFeatureCreateFlags=NVSDK_NGX_DLSS_Feature_Flags_IsHDR|NVSDK_NGX_DLSS_Feature_Flags_MVLowRes|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
@@ -192,12 +165,7 @@ struct HardwareFX::Device {
             if(NVSDK_NGX_FAILED(result)){dlss=false;throw std::runtime_error("DLSS creation");}
 #endif
         }
-        if(direct){ownership(true);
-            for(const auto& t:images)if(t.gl){
-                glBindTexture(GL_TEXTURE_2D,t.gl);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
-            }glBindTexture(GL_TEXTURE_2D,0);glCheck("WGL configure");
-        }
+        ownership(true);
         if(rays){
             D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.Format=DXGI_FORMAT_R32_FLOAT;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             auto handle=descriptors->GetCPUDescriptorHandleForHeapStart();device->CreateShaderResourceView(images[1].res.Get(),&srv,handle);handle.ptr+=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -217,23 +185,9 @@ struct HardwareFX::Device {
     }
     unsigned run(const float* inv,const float* sun,float jx,float jy,float dt,bool reset){
         auto [w,h,ow,oh,mode]=config;
-        if(direct){
-            ownership(false);
-            for(int i=0;i<(mode?3:2);++i)exchange.context->CopyResource(images[i].view.Get(),images[i].glView.Get());
-            check(exchange.context->Signal(exchange.fence.Get(),++serial),"GL handoff");exchange.context->Flush();check(queue->Wait(fence.Get(),serial),"D3D12 handoff");
-        }else for(int i=0;i<(mode?3:2);++i){auto& t=images[i];glPixelStorei(GL_PACK_ROW_LENGTH,t.stride);
-            glBindTexture(GL_TEXTURE_2D,t.gl);glGetTexImage(GL_TEXTURE_2D,0,t.format,t.type,t.uploadPtr);}
-        glPixelStorei(GL_PACK_ROW_LENGTH,0);glBindTexture(GL_TEXTURE_2D,0);glCheck("GL transfer");open();
+        ownership(false);
+        open();
         constexpr auto read=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,write=D3D12_RESOURCE_STATE_UNORDERED_ACCESS,common=D3D12_RESOURCE_STATE_COMMON;
-        auto transfer=[&](Texture& t,bool upload){
-            D3D12_TEXTURE_COPY_LOCATION pix{};pix.pResource=t.res.Get();pix.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            D3D12_TEXTURE_COPY_LOCATION pack{};pack.pResource=upload?t.upload.Get():t.download.Get();pack.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;pack.PlacedFootprint=t.footprint;
-            auto src=upload?pack:pix,dst=upload?pix:pack;
-            auto needed=upload?D3D12_RESOURCE_STATE_COPY_DEST:D3D12_RESOURCE_STATE_COPY_SOURCE;transition(cmd.Get(),t.res.Get(),common,needed);
-            cmd->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
-            transition(cmd.Get(),t.res.Get(),needed,common);
-        };
-        if(!direct)for(int i=0;i<(mode?3:2);++i)transfer(images[i],true);
         transition(cmd.Get(),images[1].res.Get(),common,read);
         bool trace=activeRays && tlas;
         if(trace){
@@ -256,13 +210,10 @@ struct HardwareFX::Device {
         }
 #endif
         transition(cmd.Get(),images[1].res.Get(),read,common);
-        auto& output=images[evaluated?3:0];if(!direct)transfer(output,false);submit();
-        if(direct){exchange.context->CopyResource(output.glView.Get(),output.view.Get());exchange.context->Flush();ownership(true);}else {
-        glPixelStorei(GL_UNPACK_ROW_LENGTH,output.stride);glBindTexture(GL_TEXTURE_2D,output.gl);
-        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,evaluated?ow:w,evaluated?oh:h,output.format,output.type,output.downloadPtr);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glBindTexture(GL_TEXTURE_2D,0);glCheck("GL acquire");}
+        submit();
+        ownership(true);
         if(first||reset)std::printf("GPU: frame %dx%d -> %dx%d, NGX evaluated=%d, DXR dispatched=%d\n",w,h,ow,oh,evaluated,trace);
-        first=false;return evaluated?images[3].gl:images[0].gl;
+        first=false;return evaluated?images[3].id:images[0].id;
     }
 };
 void HardwareFX::Device::createPipeline(){
@@ -331,11 +282,9 @@ HardwareFX::Targets HardwareFX::Prepare(int w,int h,int ow,int oh,int mode,bool 
         device_->activeRays=rays;
         const std::array shape{w,h,ow,oh,mode};
         if(shape!=device_->config){
-            try{device_->resize(shape);}
-            catch(const std::exception& error){if(!device_->direct)throw;std::printf("GPU: direct interop unavailable (%s, %lu)\n",error.what(),GetLastError());device_->releaseImages();device_->direct=false;device_->resize(shape);}
-            std::printf("GPU: transfer via %s\n",device_->direct?"shared GPU textures":"staging");
+            device_->resize(shape);
         }
-        auto& t=device_->images;return {t[0].gl,t[1].gl,t[2].gl,t[3].gl};
+        auto& t=device_->images;return {t[0].id,t[1].id,t[2].id,t[3].id};
     }catch(const std::exception& e){std::printf("GPU: framebuffer setup failed (%s)\n",e.what());if(mode&&!device_->dlss){device_->releaseImages();}else device_.reset();return {};}
 }
 bool HardwareFX::NeedsGeometry(uint64_t rev) const{return Rays()&&device_->revision!=rev;}

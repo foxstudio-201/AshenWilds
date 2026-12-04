@@ -60,163 +60,6 @@ def piece(group,bone,center,size,channel="linen",ink="dye",taper=1,lean=0,spin=0
     for ids in (list(reversed(rings[0])),rings[-1]):
         face(ids,[(.5+.48*math.cos(i*math.pi/4),.5+.48*math.sin(i*math.pi/4)) for i in range(8)])
 
-def scalp(group,style):
-    shape=[(-.88,1),(-.45,1),(0,1),(.45,1),(.88,1),(1,.84),(1,0),(1,-.83),
-           (.88,-1),(0,-1),(-.88,-1),(-1,-.83),(-1,0),(-1,.84)]
-    dest=parts[group+"|head|dye"]
-    rings=[]
-    for layer,(w,d) in enumerate(((22.45,17.65),(22.65,17.95),(21.95,17.4),(17.8,13.8))):
-        row=[]
-        for x,z in shape:
-            hem=(175.6-2.4*x+1.5*abs(x) if z>.85 else 170+3*z if z>0 else (165 if style in (6,9) else 168)+2*z)
-            y=(hem,180.8,184.6,186.8)[layer]
-            row.append((x*w*.01,y*.01,z*d*.01))
-        rings.append(row)
-    for low,high in zip(rings,rings[1:]):
-        for k in range(len(shape)):
-            j=(k+1)%len(shape)
-            surface(dest,"hair",[low[k],low[j],high[j],high[k]],[(0,1),(1,1),(1,0),(0,0)])
-    # Close the crown with an upward-facing cap. The ring begins with a flat
-    # run, so surface() searches for a non-collinear fan triangle above.
-    surface(dest,"hair",rings[-1],[(.5+.46*x,.5+.46*z) for x,z in shape])
-
-
-def fine_hair(group,style):
-    # Closed, tapered ribbons. Three parallel ridges give thin locks both
-    # thickness and a highlight when seen side-on. Coordinates are centimetres.
-    def strand(key,points,width,ink="dye",side=False):
-        dest=parts[group+"|head|"+ink+"|"+key]
-        rings=[]
-        for i,(x,y,z) in enumerate(points):
-            t=i/(len(points)-1)
-            w=width*(.60+.40*math.sin(math.pi*t))*(1-.95*t**2.5)
-            dz=max(.09,w*.21)
-            ring=[]
-            for u,v in ((-w,0),(0,-dz),(w,0),(0,dz)):
-                offset=(v,0,u) if side else (u,0,v)
-                ring.append(tuple(.01*(a+b) for a,b in zip((x,y,z),offset)))
-            rings.append(ring)
-        for n,(a,b) in enumerate(zip(rings,rings[1:])):
-            for k in range(4):
-                j=(k+1)%4
-                # Choose winding by testing against the cross-section's centre.
-                q=[a[k],a[j],b[j],b[k]]
-                u=[q[1][i]-q[0][i] for i in range(3)];v=[q[2][i]-q[0][i] for i in range(3)]
-                normal=(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])
-                if sum(normal[i]*(a[k][i]-points[n][i]*.01) for i in range(3))<0:q.reverse()
-                surface(dest,"hair",q,[(0,0),(1,0),(1,1),(0,1)])
-    if style in (11,12,13):
-        count=17 if style==11 else 13
-        for i in range(count):
-            x=(i-(count-1)/2)*(2.55 if style==11 else 3.25)
-            if style==11:
-                pts=[(x*.78,186.8,10),(x*.87,184.8,15.3),(x,181.5,19.4),
-                     (x+(-2 if i%2 else 2),178.4,19.6),(x+(-3 if i%2 else 3),174.8,19.1)]
-                strand("crop"+str(i),pts,2.35,"light" if i%5==0 else "dye")
-            elif style==12:
-                pts=[(x*.78,186,12),(x*.88,182.5,17),(x,178,19.5),(x+2,173.5,19.3)]
-                strand("braidFringe"+str(i),pts,2.8,"light" if i%4==1 else "dye")
-            else:
-                curl=-1 if i%2 else 1
-                pts=[(x*.77,185.7,13),(x*.85+curl,182.8,17.3),(x+curl*2.4,178,19.6),
-                     (x-curl*2.2,173,19.2),(x+curl,169.5,18.4)]
-                strand("curlFront"+str(i),pts,2.9,"light" if i%4==0 else "dye")
-        if style==12:
-            for i in range(10):
-                y=178-i*4.0
-                strand("sideBraid"+str(i),[(22.2,y+2,-4),(24.1,y,-7),(24.8,y-2,-10),(23.8,y-4,-13)],
-                       3.0-i*.17,"light" if i%2 else "dye",True)
-        elif style==13:
-            for side in (-1,1):
-                for i in range(7):
-                    z=-13+i*4.3;x=side*(22+(i%2)*.7)
-                    strand("curlSide"+str(side)+"_"+str(i),[(x,183,z),(x+side,178,z+1),
-                           (x-side,173,z+2),(x+side,168,z+3)],2.8,"shade" if i%3==0 else "dye",True)
-        return
-    for i in range(9):
-        x=(i-4)*4.7
-        sweep=(1 if x>=0 else -1) if style in (6,8,10) else -1
-        length=(11+abs(x)*.40 if style in (6,8,10) else 11+5*math.cos(i*.9))
-        if style==9:length*=.50
-        strand("fringe"+str(i),[(x*.77,185.7,13.7),(x*.85+sweep,183.6,17.9),
-            (x+sweep*1.5,180,19.1),(x+sweep*3.0,177.6,19.6),(x+sweep*3.8,184.5-length,19.4)],
-            3.1 if style in (5,9) else 3.8,("dye","dye","light","dye","shade")[i%5])
-    for side in (-1,1):
-        for i in range(7):
-            z=-13+i*4.45
-            length={5:16,6:36,7:20,8:26,9:12,10:31}.get(style,24)+3*math.sin(i*1.7)
-            x=side*(22.5+(i%2)*.65)
-            curl=(style in (6,10))
-            strand("temple"+str(side)+"_"+str(i),[(x*.91,183.8,z),(x,179,z+.4),(x+side,174,z+1),
-                (x+side*1.9,180-length*.64,z+(2.6 if curl else 1)),(x+side*(2.1 if curl else .9),180-length,z+(4 if curl else 1.5))],
-                3.4,("dye","light","dye","shade")[i%4],True)
-    if style in (6,10):
-        # A second layer fills the nape under the bright fine strands.
-        for i in range(7):
-            x=(i-3)*5.6
-            strand("under"+str(i),[(x*.85,183,-16),(x,174,-17.8),(x+1.8,164,-19.5),
-                   (x-1,154,-20.9),(x+.8,146+2*math.cos(i*1.2),-21.3)],5.5,"shade" if i%3==0 else "dye")
-    for i in range(11):
-        x=(i-5)*3.85
-        length={5:19,6:42,7:50,8:47,9:17,10:37}.get(style,30)+3.2*math.cos(i*1.2)
-        wave=3.4 if style in (6,10) else .65
-        pts=[(x*.86,185,-14.6),(x,180,-18.4),(x,173,-19.4)]
-        if style==7: # High ponytail with a bound base and outward fall.
-            pts=[(x*.46,187,-12),(x*.25,187,-19),(x*.29,181,-24),
-                 (x*.47,166,-29),(x*.62,150,-30),(x*.66,185-length,-27)]
-        elif style==8: # Two low falls form the twin tails.
-            sign=-1 if i<5 else 1
-            pts=[(x,182,-17.3),(sign*18+(x-sign*10)*.37,173,-20),
-                 (sign*20+(x-sign*10)*.45,161,-22),(sign*21+(x-sign*10)*.60,150,-24),
-                 (sign*21+(x-sign*10)*.55,185-length,-23)]
-        else:
-            pts.extend([(x+wave,181-length*.6,-21.3),(x-wave,185-length,-21.6)])
-        strand("fall"+str(i),pts,3.8 if style==7 else 3.3,("shade","dye","light","dye")[i%4])
-    if style==7:piece(group,"head",(0,184,-20),(10,5,7),"metal","gold",taper=.83)
-    if style==10: # A woven circlet across the crown, with loose fine waves.
-        for i in range(13):
-            x=(i-6)*3.1
-            piece(group,"head",(x,183.8+.7*math.cos(i),18.1),(4.6,3.0,2.1),"hair",
-                  "light" if i%2 else "dye",taper=.72,lean=(-1)**i*26)
-
-def hair(style):
-    group="Hair"+str(style)
-    def lock(c,s,ink="dye",t=.70,a=0,b=0,chain=None):
-        # The scalp cap stays anchored. Independent locks and each complete braid
-        # carry a secondary-motion group shared by their stitches and metal end.
-        if chain is None: chain="lock_"+("_".join(str(v) for v in c))
-        piece(group,"head",c,s,"hair",ink,t,a,b,chain)
-    # One continuous fitted shell from the crown to the temples and nape.
-    # The old cap was a solid cuboid embedded in the scalp at the hairline.
-    scalp(group,style)
-    if style>=5:
-        fine_hair(group,style)
-        return
-    for side in (-1,1):
-        lock((side*23.3,174,0),(3.1,14,22),"dye",.74,-side*3)
-        lock((side*23.5,169,12.4),(3.8,16,7),"shade",.51,-side*5)
-    if style in (1,2):
-        d=1 if style==1 else -1
-        for i,(x,y,length) in enumerate(((-15,179,13),(-7,180,16),(2,181,18),(11,183,16),(17,182,10))):
-            lock((d*x,y,19.4+(i%2)*.7),(12,length,6.7),"light" if i in (1,3) else "dye",.42,-d*(16+i*2),d*6)
-        if style==2:
-            for x,y,z in ((-13,187,-4),(1,188,1),(12,186,-8)):
-                lock((x,y,z),(15,12,19),"dye",.52,-28,-15)
-    else:
-        for side in (-1,1):
-            lock((side*11,181,19.3),(15,12,5.8),"light",.48,side*26)
-        if style==3:
-            for side in (-1,1):
-                for i in range(5):
-                    lock((side*(25.4+(i%2)*1.4),162-i*4.6,1+i*1.5),(7.5-i*.6,6.8,8),
-                         "light" if i%2 else "dye",.72,side*13,chain="braid"+str(side))
-                piece(group,"head",(side*25.4,143,7),(5.5,2.1,5.5),"metal","gold",chain="braid"+str(side))
-        else:
-            lock((0,189,-6),(15,9,15),"shade")
-            piece(group,"head",(0,192,-6),(15,2.2,15),"metal","gold")
-            lock((1,197,-6),(21,12,19),"dye",.8,10,chain="bun")
-            lock((-6,198,-1),(8,11,12),"light",.65,-17,chain="bun")
-
 def top(style):
     group="Shirt"+str(style)
     def add(b,c,s,ink="dye",ch="linen",t=1,angle=0):
@@ -320,8 +163,7 @@ def output():
         for x in range(128):
             u,v=x%64,y%64;tile=(y//64)*2+x//64
             if tile==0:
-                lock=(u+v//9+2*(v//18))%15
-                ink=188 if lock<3 else 222 if lock<8 else 250 if lock<10 and 5<v<48 else 233
+                ink=(172,183,195,205,213,225,238,251)[u//8]
             elif tile==1:
                 ink=218+(u//8+v//12)%3*7+(7 if v%8==0 and u%9<5 else 0)
                 if v>55:ink=183 if v<59 else 238
@@ -334,7 +176,8 @@ def output():
 
 if __name__=="__main__":
     DEST.mkdir(parents=True,exist_ok=True)
-    for i in range(1,14):hair(i)
+    from pixel_hair import wearables
+    wearables(parts,surface)
     for i in range(1,4):top(i);glasses(i);cloak_trim(i)
     for i in range(1,3):lower(i);boots(i)
     output()

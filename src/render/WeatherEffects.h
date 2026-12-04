@@ -15,6 +15,7 @@ struct WeatherLook {
     Vector3 pigment{1,1,1},strike{};
     Vector4 banks{};
     float cloud=0,storm=0,wind=0,flash=0,outdoorView=1;
+    bool islandClouds=false;
     float SolarDimming()const{return .68f*cloud+.24f*storm;}
     Vector4 BoltSource()const{return {strike.x+2.56f,strike.y+17.6f,strike.z,flash>0?224.f:0.f};}
     std::array<Vector4,16> lens{},lensShape{};
@@ -51,7 +52,8 @@ private:
     unsigned lensIndex_=0;
     int64_t strikeSlot_=-1;
     uint32_t random_=849372,boltSeed_=1;
-    double clock_=0,solarPhase_=0,surfaceTime_=0;
+    double clock_=0,surfaceTime_=0;
+    float solarElevation_=0;
     bool initialized_=false;
     float Random();
     CatchSurface Surface(const VoxelWorld& w,float x,float z);

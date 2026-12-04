@@ -7,6 +7,7 @@
 class CapePrint {
 public:
     void SetDirectory(const std::filesystem::path& path) {directory_=path;}
+    const std::filesystem::path& Directory() const {return directory_;}
     bool Import(const std::filesystem::path& file,CapeLayer& result,std::string& error);
     void Compose(const Appearance& look);
     Texture2D Texture() const {return composite_;}

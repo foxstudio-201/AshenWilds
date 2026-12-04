@@ -79,6 +79,23 @@ def paint(path):
                 rect(7+j,14+j,2,2,"e2bc72"); rect(23-j,14+j,2,2,"e2bc72")
         if kind=="gold":
             rect(0,2,32,4,"f0d59a"); rect(0,26,32,4,"b18851")
+        if i < 20 and i not in (6,7):
+            # Broad square clusters sampled from the front/side character sheet.
+            tones=("9d7477","bc9090","d6a6a0","e5b4aa","edc1b4","efcbbf","f4d2c6")
+            for y in range(32):
+                for x in range(32):
+                    edge=min(x,31-x)
+                    shade=5
+                    if edge<5 or y<4 or y>=28: shade=4
+                    if edge<2 or y>=30: shade=3
+                    if x<4 and 4<=y<24: shade-=1
+                    if kind in ("leg","shoulder","neck","back") and y<5: shade-=1
+                    if kind in ("back","scalp","neck","sole"): shade-=1
+                    if ((x//4)*7+(y//4)*13+i*5)%17==0 and shade<5: shade-=1
+                    if kind in ("hand","foot","leg") and 11<y<16 and edge<6: shade=2
+                    if kind=="ear" and 8<=x<24 and 9<=y<24: shade=2 if x<14 else 3
+                    if kind=="chest" and 23<=y<27 and 5<=edge<14: shade=3
+                    rect(x,y,1,1,tones[shade])
     def chunk(name,data):
         return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data)&0xffffffff)
     rows = b"".join(b"\0"+canvas[i:i+width*3] for i in range(0,len(canvas),width*3))

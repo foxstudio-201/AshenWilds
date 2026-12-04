@@ -1,4 +1,5 @@
 #include "world/VoxelWorld.h"
+#include "world/Atmosphere.h"
 #include "world/Overworld263.h"
 #include "world/Ecology.h"
 #include "world/ForestLayouts.h"
@@ -72,7 +73,11 @@ const char* BlockName(Block type){
     if(int index=MineralIndex(type);index>=0)return Minerals[index].deposit;
     if(int i=RawIndex(type);i>=0)return Minerals[i].raw;
     if(int i=ChipIndex(type);i>=0)return Minerals[i].chip;
+    if(type==DragonTreat)return "Dragon treat";
     if(IsWoodBucket(type))return type==WoodBucket?"Wooden bucket":"Wooden water bucket";
+    if(int i=DragonSpawnIndex(type);i>=0)return DragonBreeds[i].spawnName;
+    if(int i=DragonHatchIndex(type);i>=0)return i<DragonCount?DragonBreeds[i].eggName:StingerEggNames[i-DragonCount];
+    if(auto egg=EggFor(type))return egg->name;
     if(auto tool=ToolFor(type))return tool->name;
     if(ForestBlock(type)){
         static constexpr const char* names[][4]={{"Tall fir log","Tall fir needles","Fir bough","Fir root"},
@@ -170,21 +175,31 @@ float MiningSeconds(Block b,Block tool,int depth){
 }
 int64_t Traveler::Count() const {int64_t n=0;for(int i=0;i<TotalSlots;++i)n+=Slot(i).amount;return n;}
 int Traveler::StorageFor(Block type) const {
-    for(int i=0;i<TotalSlots;++i)if(Slot(i).type==type && Slot(i).amount<StackLimit)return i;
+    const int limit=MaxStackFor(type);
+    for(int i=0;i<TotalSlots;++i)if(Slot(i).type==type && Slot(i).amount<limit)return i;
     for(int i=0;i<TotalSlots;++i)if(!Slot(i).amount)return i;
     return -1;
 }
+int Traveler::Store(Block type,int amount,int wear){
+    Stack pending{type,amount,wear};
+    while(pending.amount>0){
+        int slot=StorageFor(type);
+        if(slot<0||!PlaceSlot(slot,pending,pending.amount))break;
+    }
+    return amount-pending.amount;
+}
 int Traveler::SlotLimit(int slot,Block type) const {
-    if(slot<0||slot>=CraftOutput||type==Block::Air)return 0;
-    if(slot<TotalSlots)return StackLimit;
+    if(slot<0||slot>=AllSlots||slot==CraftOutput||type==Block::Air)return 0;
+    if(slot==OffhandSlot)return MaxStackFor(type);
+    if(slot<TotalSlots)return MaxStackFor(type);
     if(slot<CraftStart)return type==GearItem(WornKinds[slot-TotalSlots])?1:0;
-    return slot<CraftStart+2||ExpandedBench()?StackLimit:0;
+    return slot<CraftStart+2||ExpandedBench()?MaxStackFor(type):0;
 }
 bool Traveler::TakeSlot(int slot,Stack& carried,bool half){
     if(carried.amount||slot<0||slot>=AllSlots||!CanRemove(slot))return false;
     auto& stack=Slot(slot);
     if(!stack.amount)return false;
-    carried={stack.type,half?(stack.amount+1)/2:stack.amount};
+    carried={stack.type,half?(stack.amount+1)/2:stack.amount,stack.wear};
     stack.amount-=carried.amount;
     if(!stack.amount)stack={};
     return true;
@@ -199,22 +214,22 @@ bool Traveler::PlaceSlot(int slot,Stack& carried,int amount,bool allowSwap){
     }
     int moved=std::min({amount,carried.amount,limit-target.amount});
     if(moved<=0)return false;
-    target={carried.type,target.amount+moved};carried.amount-=moved;
+    target={carried.type,target.amount+moved,carried.wear};carried.amount-=moved;
     if(!carried.amount)carried={};
     return true;
 }
 bool Traveler::Transfer(int source,int destination){
-    if(source<0||source>=AllSlots||destination<0||destination>=CraftOutput||source==destination||!CanRemove(source))return false;
+    if(source<0||source>=AllSlots||destination<0||destination>=AllSlots||source==destination||!CanRemove(source))return false;
     auto& a=Slot(source);auto& b=Slot(destination);
     if(!a.amount)return false;
     if(!SlotLimit(destination,a.type))return false;
     if(destination>=TotalSlots && destination<CraftStart){
         if(b.amount)return false;
-        b={a.type,1};if(!--a.amount)a={};return true;
+        b={a.type,1,a.wear};if(!--a.amount)a={};return true;
     }
     if(b.amount&&b.type!=a.type&&(source==CraftOutput||!SlotLimit(source,b.type)||(source>=TotalSlots&&source<CraftStart&&b.amount!=1)))return false;
     if(b.type!=a.type){std::swap(a,b);return true;}
-    int n=std::min(a.amount,std::max(0,StackLimit-b.amount));
+    int n=std::min(a.amount,std::max(0,SlotLimit(destination,a.type)-b.amount));
     b.amount+=n;a.amount-=n;if(!a.amount)a={};return n>0;
 }
 bool Traveler::CanRemove(int slot) const {
@@ -241,6 +256,8 @@ const std::vector<CraftRecipe>& CraftRecipes(){
             {GearItem(G::Ring),1,4.8f,{B::Ore,B::Deep,B::Flower,B::Sand}}
         };
         entries.push_back({WoodPlanks,4,1.f,{B::Wood,B::Wood}});
+        entries.push_back({DragonTreat,2,1.2f,{CactusFruit,B::Flower}});
+        entries.push_back({DragonStaff,1,2.4f,{StickItem,RawMineral(EmberIndex)}});
         entries.push_back({StickItem,4,.55f,{WoodPlanks}});
         entries.push_back({WoodBucket,1,1.8f,{WoodPlanks,B::Wood}});
         entries.push_back({WoodPickaxe,1,1.7f,{WoodPlanks,StickItem}});
@@ -252,7 +269,7 @@ const std::vector<CraftRecipe>& CraftRecipes(){
         for(auto ice:{FragileIce,PackedIce,BlueIce,CrystalIce})
             entries.push_back({SlabFor(ice),2,.8f,{ice}});
         for(const auto& tool:Tools){
-            if(tool.id==WoodPickaxe||tool.id==StonePickaxe)continue;
+            if(tool.id==WoodPickaxe||tool.id==StonePickaxe||tool.id==WoodenClub||tool.id==DragonStaff)continue;
             Block head=tool.tier==0?WoodPlanks:tool.tier==1?B::Stone:RawMineral(1);
             entries.push_back({tool.id,1,1.7f+.7f*tool.tier,{head,StickItem}});
         }
@@ -262,14 +279,18 @@ const std::vector<CraftRecipe>& CraftRecipes(){
     return recipes;
 }
 int Traveler::MatchingRecipe(int preferred) const{
+    auto ingredient=[](Block item){
+        if(IsTrunk(item))return Block::Wood;
+        return item==RawMineral(EmberIndex)?Block::Ore:item;
+    };
     std::array<Block,4> actual;
-    for(int i=0;i<4;++i)actual[i]=IsTrunk(Slot(CraftStart+i).type)?Block::Wood:Slot(CraftStart+i).type;
-    for(auto& item:actual)if(item==RawMineral(EmberIndex))item=Block::Ore;
+    for(int i=0;i<4;++i)actual[i]=ingredient(Slot(CraftStart+i).type);
     std::sort(actual.begin(),actual.end());
     const auto& recipes=CraftRecipes();
     auto matches=[&](int i){
         auto required=recipes[i].ingredients;
         if(required[2]!=Block::Air&&!ExpandedBench())return false;
+        for(auto& item:required)item=ingredient(item);
         std::sort(required.begin(),required.end());
         return required==actual;
     };
@@ -298,7 +319,9 @@ int Traveler::Armor()const{
     return points;
 }
 void Traveler::Hit(int impact){
-    if(impact>0)health=std::max(0,health-std::max(1,int(std::round(impact*(1.f-.03f*Armor())))));
+    if(impact<=0)return;
+    health=std::max(0,health-std::max(1,int(std::round(impact*(1.f-.03f*Armor())))));
+    for(int i=0;i<WornCount;++i)fittings[i].Wear();
 }
 bool Traveler::BeginCraft(int preferred){
     int i=MatchingRecipe(preferred);
@@ -473,7 +496,10 @@ bool VoxelWorld::HasTreeSeed(int x,int z,const Column& c)const{
     unsigned roll=c.decoration%odds;
     bool forest=c.habitat==Habitat::Forest||c.habitat==Habitat::Taiga||c.habitat==Habitat::Meadow||
                 c.habitat==Habitat::Jungle||c.habitat==Habitat::Plains||c.habitat==Habitat::Rocky;
-    return (roll<=unsigned(recipe.plants)||(forest&&roll>=4&&roll<=4+unsigned(recipe.plants)))&&!CaveAir(x,c.height,z);
+    if(roll>unsigned(recipe.plants)&&!(forest&&roll>=4&&roll<=4+unsigned(recipe.plants)))return false;
+    const bool wooded=c.habitat==Habitat::Forest||c.habitat==Habitat::Taiga||c.habitat==Habitat::Jungle;
+    const unsigned keepPercent=wooded?50:40;
+    return Hash(x,z,uint32_t(recipe.seed)^0x6d597a13u)%100<keepPercent&&!CaveAir(x,c.height,z);
 }
 void VoxelWorld::Populate(int x,int z,bool original){
     auto put=[&](Cell p,Block b){
@@ -763,7 +789,7 @@ void VoxelWorld::Decorate(){
         spawn={beacon.x-1,beacon.y+1,beacon.z};
         for(int z=0;z<Side;++z)for(int x=0;x<Side;++x){
             int y=At(x,z).height+1,dist=(x-80)*(x-80)+(z-104)*(z-104);
-            if(dist<best&&!Water(x,y,z)&&Get(x,y,z)==Block::Air&&Get(x,y+1,z)==Block::Air){
+            if(dist<best&&IsSolid(Get(x,y-1,z))&&!Water(x,y,z)&&Get(x,y,z)==Block::Air&&Get(x,y+1,z)==Block::Air){
                 spawn={x,y,z};best=dist;
             }
         }
@@ -827,13 +853,14 @@ Block VoxelWorld::MapSurface(int x,int z,int& height) const{
     const auto& c=At(x,z);
     if(!Modern()&&!scenery_&&!Explored(x,z)&&c.height<RiverCellY){height=RiverCellY;return Block::Water;}
     int top=std::max(int(c.height)+16,SeaCell()+2);
+    if(recipe.terrain==TerrainPreset::FloatingIslands)top=std::max<int>(top,NativeChunk(x,z).rainTop[(z&15)*16+(x&15)]);
     auto it=editTops_.find({x,z});if(it!=editTops_.end())top=std::max(top,it->second);
-    for(int y=top;y>=Bottom;--y){
+    for(int y=top;y>=FloorY();--y){
         Block block=Get(x,y,z);
         if(Water(x,y,z)&&!IsSolid(block)){height=y;return Block::Water;}
         if(IsSolid(block)||block==Block::Flower||block==Block::Reed){height=y;return block;}
     }
-    height=Bottom;return Block::Bedrock;
+    height=FloorY();return recipe.terrain==TerrainPreset::FloatingIslands?Block::Air:Block::Bedrock;
 }
 SurfaceSheet VoxelWorld::SurveySurface(ChunkPos q) const{
     SurfaceSheet data{};
@@ -841,9 +868,10 @@ SurfaceSheet VoxelWorld::SurveySurface(ChunkPos q) const{
     for(int z=0;z<SurveyWidth;++z)for(int x=0;x<SurveyWidth;++x){
         int xx=west+x,zz=north+z;const auto c=At(xx,zz);int h=c.height;
         Block top=Get(xx,h,zz);
-        while(!IsSolid(top)&&h>Bottom)top=Get(xx,--h,zz);
-        if(Modern()&&h<SeaCell()){
-            for(int y=SeaCell();y>h;--y)if(Water(xx,y,zz)){top=Block::Water;h=y;break;}
+        while(!IsSolid(top)&&h>FloorY())top=Get(xx,--h,zz);
+        const int waterTop=recipe.terrain==TerrainPreset::FloatingIslands?NativeChunk(xx,zz).rainTop[(zz&15)*16+(xx&15)]:SeaCell();
+        if(Modern()&&h<waterTop){
+            for(int y=waterTop;y>h;--y)if(Water(xx,y,zz)){top=Block::Water;h=y;break;}
         }
         auto plant=Get(xx,c.height+1,zz);
         if(c.height+1>=h&&(plant==Block::Flower||plant==Block::Reed||IsSlab(plant))){top=plant;h=c.height+1;}
@@ -902,6 +930,13 @@ Block VoxelWorld::PlantAt(int x,int y,int z) const{
 std::array<float,3> VoxelWorld::Current(int x,int y,int z) const{
     auto it=currents_.find(Key(x,y,z));
     if(it!=currents_.end())return it->second;
+    if(recipe.terrain==TerrainPreset::FloatingIslands&&Water(x,y,z)){
+        const auto& streams=NativeChunk(x,z).streams;
+        const int col=(z&15)*16+(x&15);
+        auto span=std::lower_bound(streams.begin(),streams.end(),col,[](const auto& stream,int i){return stream.column<i;});
+        for(;span!=streams.end()&&span->column==col;++span)
+            if(y>=span->low&&y<=span->high)return span->velocity;
+    }
     if(Modern()||y>RiverCellY||!Water(x,y,z))return {};
     float center=riverCenter(float(z),uint32_t(recipe.seed)),bank=std::abs(x-center);
     if(bank>=8.f||y<=At(x,z).height)return {};
@@ -1301,9 +1336,11 @@ bool VoxelWorld::UseWoodBucket(Cell hit,Cell adjacent){
     if(destination<0)return false;
     if(scoop){SetWater(p,before-moved);Wake(p);}
     else if(AddWater(p,-moved)!=-moved)return false;
+    int wear=stack.wear;
     if(--stack.amount==0)stack={};
     auto& out=player.Slot(destination);
-    out.type=result;++out.amount;
+    out={result,1,wear};
+    if(recipe.mode!=Mode::Creative)out.Wear();
     return true;
 }
 void VoxelWorld::DropMined(Cell p,Block b,Block tool){
@@ -1318,14 +1355,23 @@ void VoxelWorld::Flow() {
     std::set<KeyType> work;currents_.clear();work.swap(active_);++tick_;
     if(tick_%4==0)FlowLava();
     DecayGrass();
-    for(auto key:work){Cell p=Decode(key);int left=Water(p.x,p.y,p.z);if(!left)continue;
+    for(auto key:work){Cell p=Decode(key);int left=Water(p.x,p.y,p.z);
+        bool source=false;
+        if(recipe.terrain==TerrainPreset::FloatingIslands){
+            if(p.y==FloorY()){if(left)SetWater(p,0);continue;}
+            const auto& springs=NativeChunk(p.x,p.z).springs;
+            source=std::find(springs.begin(),springs.end(),p)!=springs.end()&&!IsSolid(Get(p.x,p.y,p.z))&&!Lava(p);
+            if(source&&left<Full){SetWater(p,Full);left=Full;}
+        }
+        if(!left)continue;
         for(int i=0;i<5&&left;++i){Cell d=i?steps[1+((i-1+tick_)%4)]:steps[0];Cell q{p.x+d.x,p.y+d.y,p.z+d.z};
             if(!Inside(q.x,q.y,q.z)||q.y<FloorY()||q.y>TopY()||IsSolid(Get(q.x,q.y,q.z)))continue;
             if(Lava(q)){SetLava(q,0);Set(q,Block::Stone);continue;}
             int prior=Water(q.x,q.y,q.z),moved=i?std::max(0,(left-prior)/2):std::min(left,Full-prior);
             if(moved){for(auto id:{key,Key(q.x,q.y,q.z)}){auto& v=currents_[id];float rate=float(moved)/Full*4.f;
                 v[0]+=rate*d.x;v[1]+=rate*d.y;v[2]+=rate*d.z;}
-                left-=moved;SetWater(q,prior+moved);SetWater(p,left);Wake(q);Wake(p);}
+                if(!source){left-=moved;SetWater(p,left);}
+                SetWater(q,prior+moved);Wake(q);Wake(p);}
         }
     }
 }
@@ -1355,7 +1401,7 @@ bool VoxelWorld::TossStack(Stack& stack,int amount){
     if(!amount)return false;
     float forward=std::cos(player.pitch);
     float dx=std::sin(player.yaw)*forward,dy=std::sin(player.pitch),dz=-std::cos(player.yaw)*forward;
-    float eye=std::clamp(player.y+player.Eye()-.16f,float(Bottom)+.05f,float(Ceiling)+1.65f);
+    float eye=std::max(player.y+player.Eye()-.16f,float(Bottom)+.05f);
     float x=player.x,y=eye,z=player.z;
     for(int i=1;i<=6;++i){
         float step=.08f*i;
@@ -1363,12 +1409,22 @@ bool VoxelWorld::TossStack(Stack& stack,int amount){
         if(DropObstructed(nx,ny,nz)||DropObstructed(nx,ny+.23f,nz))break;
         x=nx;y=ny;z=nz;
     }
-    drops.push_back({stack.type,x,y,z,dx*4.3f,dy*4.3f+1.1f,dz*4.3f,0,amount,1.6f});
+    const int copies=MaxStackFor(stack.type)==1?amount:1;
+    LooseBlock drop{stack.type,x,y,z,dx*4.3f,dy*4.3f+1.1f,dz*4.3f,0,amount/copies,1.6f,stack.wear};
+    drops.insert(drops.end(),copies,drop);
     stack.amount-=amount;
     if(!stack.amount)stack={};
     return true;
 }
 bool VoxelWorld::ClearDropPath(std::array<float,3> from,std::array<float,3> to) const {
+    const float top=float(TopY()+1);
+    if(from[1]>=top&&to[1]>=top)return true;
+    if(from[1]>top||to[1]>top){
+        auto& high=from[1]>top?from:to;
+        const auto& low=from[1]>top?to:from;
+        const float t=(top-low[1])/(high[1]-low[1]);
+        high={std::lerp(low[0],high[0],t),top,std::lerp(low[2],high[2],t)};
+    }
     std::array<int,3> cell,end,dir;
     std::array<float,3> next,stride;
     for(int i=0;i<3;++i){
@@ -1393,25 +1449,26 @@ bool VoxelWorld::ClearDropPath(std::array<float,3> from,std::array<float,3> to) 
     }
 }
 void VoxelWorld::MergeDrops(){
-    std::unordered_map<KeyType,std::vector<LooseBlock*>> nearby;
+    std::map<std::array<int,3>,std::vector<LooseBlock*>> nearby;
     for(auto& d:drops){
-        if(d.age<d.pickupAt || d.amount>=StackLimit ||
+        const int limit=MaxStackFor(InventoryItem(d.kind));
+        if(d.age<d.pickupAt || d.amount>=limit ||
            std::abs(player.x-d.x)+std::abs(player.z-d.z)>116.f)continue;
         Cell cell{int(std::floor(d.x)),int(std::floor(d.y)),int(std::floor(d.z))};
         for(int y=-1;y<=1 && d.amount;++y)for(int z=-1;z<=1 && d.amount;++z)for(int x=-1;x<=1 && d.amount;++x){
-            auto bucket=nearby.find(Key(cell.x+x,cell.y+y,cell.z+z));
+            auto bucket=nearby.find({cell.x+x,cell.y+y,cell.z+z});
             if(bucket==nearby.end())continue;
             std::erase_if(bucket->second,[&](LooseBlock* stack){
                 if(!d.amount || stack->kind!=d.kind)return false;
                 float dx=stack->x-d.x,dy=stack->y-d.y,dz=stack->z-d.z;
                 if(dx*dx+dy*dy+dz*dz>4.f ||
                    !ClearDropPath({d.x,d.y+.15f,d.z},{stack->x,stack->y+.15f,stack->z}))return false;
-                int moved=std::min(d.amount,StackLimit-stack->amount);
+                int moved=std::min(d.amount,limit-stack->amount);
                 d.amount-=moved;stack->amount+=moved;stack->age=std::max(stack->age,d.age);
-                return stack->amount==StackLimit;
+                return stack->amount==limit;
             });
         }
-        if(d.amount)nearby[Key(cell.x,cell.y,cell.z)].push_back(&d);
+        if(d.amount)nearby[{cell.x,cell.y,cell.z}].push_back(&d);
     }
     std::erase_if(drops,[](const LooseBlock& d){return d.amount==0;});
 }
@@ -1434,13 +1491,8 @@ int VoxelWorld::StepDrops(float dt){
                ClearDropPath({d.x,center,d.z},{player.x,player.y+height*.55f,player.z})){
                 float distance=std::sqrt(dx*dx+dy*dy+dz*dz);
                 if(distance<=.22f){
-                    while(d.amount>0){
-                        int slot=player.StorageFor(InventoryItem(d.kind));
-                        if(slot<0)break;
-                        auto& stack=player.Slot(slot);
-                        int take=std::min(d.amount,StackLimit-stack.amount);
-                        stack.type=InventoryItem(d.kind);stack.amount+=take;d.amount-=take;picked+=take;
-                    }
+                    int take=player.Store(InventoryItem(d.kind),d.amount,d.wear);
+                    d.amount-=take;picked+=take;
                     if(!d.amount)return true;
                     d.vx=d.vy=d.vz=0;
                 }else{
@@ -1450,7 +1502,7 @@ int VoxelWorld::StepDrops(float dt){
                     d.vy=std::lerp(d.vy,dy*gain,blend);
                     d.vz=std::lerp(d.vz,dz*gain,blend);
                 }
-            }else d.vy=std::max(-22.f,d.vy-14.f*step);
+            }else d.vy=std::max(-22.f,d.vy-14.f*atmosphere::gravityFraction(d.y)*step);
             float x=d.x+d.vx*step,z=d.z+d.vz*step,y=d.y+d.vy*step;
             if(!DropObstructed(x,d.y+.12f,d.z))d.x=x;else d.vx=0;
             if(!DropObstructed(d.x,d.y+.12f,z))d.z=z;else d.vz=0;
@@ -1491,6 +1543,11 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
     }
     out<<"vitals "<<player.mana<<' '<<player.hunger<<' '<<player.stamina<<' '<<player.experience<<'\n';
     out<<"weatherTime "<<weatherTime<<'\n';
+    if(atmosphere::spaceFraction(player.y)>0){
+        const auto& v=player.driftVelocity;
+        out<<"orbitalDrift "<<v[0]<<' '<<v[1]<<' '<<v[2]<<'\n';
+    }
+    if(calendarYear)out<<"calendarYear "<<calendarYear<<'\n';
     out<<"calendarDay "<<calendarDay<<'\n';
     if(!fallingTrees.empty()){
         out<<"fallingTrees2 "<<fallingTrees.size()<<'\n';
@@ -1510,6 +1567,8 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
         for(auto c:scourColumns_)out<<c.x<<' '<<c.y<<' '<<c.z<<'\n';
         for(auto b:debris)out<<int(b.type)<<' '<<b.x<<' '<<b.y<<' '<<b.z<<' '<<b.vx<<' '<<b.vy<<' '<<b.vz<<' '<<b.age<<' '<<b.release<<' '<<b.shatter<<'\n';
     }
+    SaveGoblins(out);
+    SaveDragons(out);
     if(!tumbleweedSites_.empty()||fruitClock_>0){
         out<<"desertLife "<<tumbleweedSites_.size()<<' '<<tumbleweeds_.size()<<' '<<fruitClock_<<'\n';
         for(auto home:tumbleweedSites_)out<<home<<'\n';
@@ -1517,17 +1576,26 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
     }
     if(!charted.empty()){out<<"charted "<<charted.size()<<'\n';for(auto [x,z]:charted)out<<x<<' '<<z<<'\n';}
     if(player.fieldPackAwarded)out<<"shrinePack\n";
-    if(std::any_of(player.fittings.begin(),player.fittings.end(),[](Stack s){return s.amount>0;})){
+    if(std::any_of(player.fittings.begin(),player.fittings.begin()+(OffhandSlot-TotalSlots),[](Stack s){return s.amount>0;})){
         out<<"equipment "<<player.craftRemaining;
-        for(auto s:player.fittings)out<<' '<<int(s.type)<<' '<<s.amount;
+        for(int i=TotalSlots;i<OffhandSlot;++i)out<<' '<<int(player.Slot(i).type)<<' '<<player.Slot(i).amount;
         out<<'\n';
     }
+    if(player.Offhand().amount)out<<"offhand "<<int(player.Offhand().type)<<' '<<player.Offhand().amount<<'\n';
+    int wornSlots=0;
+    for(int i=0;i<AllSlots;++i)if(player.Slot(i).wear)++wornSlots;
+    if(wornSlots){
+        out<<"itemWear "<<wornSlots<<'\n';
+        for(int i=0;i<AllSlots;++i)if(player.Slot(i).wear)out<<i<<' '<<player.Slot(i).wear<<'\n';
+    }
     if(!drops.empty()){
-        bool extended=std::any_of(drops.begin(),drops.end(),[](const LooseBlock& d){return d.amount!=1 || d.pickupAt!=.7f;});
-        out<<(extended?"stackDrops ":"drops ")<<drops.size()<<'\n';
+        bool worn=std::any_of(drops.begin(),drops.end(),[](const LooseBlock& d){return d.wear>0;});
+        bool extended=worn||std::any_of(drops.begin(),drops.end(),[](const LooseBlock& d){return d.amount!=1 || d.pickupAt!=.7f;});
+        out<<(worn?"wornDrops ":extended?"stackDrops ":"drops ")<<drops.size()<<'\n';
         for(const auto& d:drops){
             out<<int(d.kind)<<' '<<d.x<<' '<<d.y<<' '<<d.z<<' '<<d.vx<<' '<<d.vy<<' '<<d.vz<<' '<<d.age;
             if(extended)out<<' '<<d.amount<<' '<<d.pickupAt;
+            if(worn)out<<' '<<d.wear;
             out<<'\n';
         }
     }
@@ -1536,7 +1604,7 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
 bool VoxelWorld::Restore(const std::filesystem::path& file) {
     std::ifstream in(file,std::ios::binary);Recipe read;Traveler t;int version=0;int64_t inventory=0;
     if(!header(in,read,&version)||!(in>>t.x>>t.y>>t.z>>t.yaw>>t.pitch>>inventory>>t.health>>t.beacon))return false;
-    if(!(std::abs(t.x)<8388607&&std::abs(t.z)<8388607&&t.y>=(version==5?-64:Bottom)&&t.y<=(version==5?319:300)+2&&std::isfinite(t.yaw)&&std::abs(t.pitch)<=1.56f&&inventory>=0&&t.health>=0&&t.health<=100))return false;
+    if(!(std::abs(t.x)<8388607&&std::abs(t.z)<8388607&&t.y>=(version==5?-64:Bottom)&&atmosphere::validAltitude(t.y)&&std::isfinite(t.yaw)&&std::abs(t.pitch)<=1.56f&&inventory>=0&&t.health>=0&&t.health<=100))return false;
     int edits,wet;unsigned tick;if(!(in>>edits>>wet>>tick)||edits<0||wet<0||edits>Side*Side*(Ceiling-Bottom+1)||wet>Side*Side*(Ceiling-Bottom+1))return false;
     double clock=100.;
     if(version==1){if(inventory>std::numeric_limits<int>::max())return false;if(inventory)t.belt[0]={Block::Stone,int(inventory)};}
@@ -1576,6 +1644,10 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
     while(in>>tag){
         size_t count;
         if(tag=="shrinePack"){next.player.fieldPackAwarded=true;continue;}
+        if(tag=="orbitalDrift"){
+            for(auto& v:next.player.driftVelocity)if(!(in>>v)||!std::isfinite(v)||std::abs(v)>1000.f)return false;
+            continue;
+        }
         if(tag=="chat"){
             if(!(in>>count)||count>ChatLimit||hadChat)return false;
             hadChat=true;
@@ -1607,6 +1679,7 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             }
             continue;
         }
+        if(tag=="calendarYear"){if(!(in>>next.calendarYear))return false;continue;}
         if(tag=="calendarDay"){if(!(in>>next.calendarDay)||next.calendarDay>=4*DaysPerSeason)return false;continue;}
         if(tag=="weatherTime"){if(!(in>>next.weatherTime)||!std::isfinite(next.weatherTime)||next.weatherTime<0||next.weatherTime>1.e10)return false;continue;}
         if(tag=="vitals"){
@@ -1671,10 +1744,16 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             }
             continue;
         }
+        if(tag=="offhand"){
+            int id,amount;
+            if(!(in>>id>>amount)||id<=0||!KnownItem(id)||id==int(Block::Shrine)||amount<1||amount>MaxStackFor(Block(id)))return false;
+            next.player.Slot(OffhandSlot)={Block(id),amount};
+            continue;
+        }
         if(tag=="equipment"){
             auto& owner=next.player;
             if(!(in>>owner.craftRemaining)||!std::isfinite(owner.craftRemaining)||owner.craftRemaining<0)return false;
-            for(int i=TotalSlots;i<AllSlots;++i){
+            for(int i=TotalSlots;i<OffhandSlot;++i){
                 int id,amount;
                 if(!(in>>id>>amount)||!KnownItem(id)||id==int(Block::Shrine)||(id==0)!=(amount==0)||amount<0)return false;
                 if(i<CraftStart&&amount&&(amount!=1||Block(id)!=GearItem(WornKinds[i-TotalSlots])))return false;
@@ -1683,6 +1762,17 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             if(owner.craftRemaining>0&&!owner.Slot(CraftOutput).amount)return false;
             continue;
         }
+        if(tag=="campfires"){
+            if(!(in>>count)||count>100000)return false;
+            for(size_t i=0;i<count;++i){
+                KeyType k;if(!(in>>k)||k<0)return false;auto c=Decode(k);
+                if(!Inside(c.x,c.y,c.z)||Key(c.x,c.y,c.z)!=k||!next.litCampfires.insert(k).second)return false;
+            }
+            continue;
+        }
+        if(tag=="combatRolls"){if(!(in>>next.combatRolls_))return false;continue;}
+        if(tag=="dragonsV1"||tag=="dragonsV2"||tag=="dragonsV3"||tag=="dragonsV4"||tag=="dragonsV5"||tag=="dragonsV6"||tag=="dragonsV7"||tag=="dragonsV8"){if(!next.ReadDragons(in,tag.back()-'0'))return false;continue;}
+        if(tag=="goblinPacks"){if(!next.ReadGoblins(in))return false;continue;}
         if(tag=="desertLife"){
             size_t live;
             if(!(in>>count>>live>>next.fruitClock_)||count>4000000||live>count||!(next.fruitClock_>=0&&next.fruitClock_<45))return false;
@@ -1701,21 +1791,47 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             for(size_t i=0;i<count;++i){int x,z;if(!(in>>x>>z)||std::abs(int64_t(x))>524288||std::abs(int64_t(z))>524288)return false;next.charted.insert(next.charted.end(),{x,z});next.ExpandChart({x,z});}
             ++next.mapRevision;continue;
         }
-        if(tag=="drops" || tag=="stackDrops"){
+        if(tag=="itemWear"){
+            if(!(in>>count)||count>AllSlots)return false;
+            for(size_t i=0;i<count;++i){
+                int slot,n;if(!(in>>slot>>n)||slot<0||slot>=AllSlots)return false;
+                auto& s=next.player.Slot(slot);
+                if(s.wear||s.amount!=1||n<=0||n>=Durability(s.type))return false;
+                s.wear=n;
+            }
+            continue;
+        }
+        if(tag=="drops" || tag=="stackDrops" || tag=="wornDrops"){
             if(!(in>>count)||count>1000000)return false;
             for(size_t i=0;i<count;++i){
                 int type;LooseBlock d{};
                 if(!(in>>type>>d.x>>d.y>>d.z>>d.vx>>d.vy>>d.vz>>d.age)||type<=0||!KnownItem(type)||type==int(Block::Shrine)||
-                   !std::isfinite(d.x+d.y+d.z+d.vx+d.vy+d.vz+d.age)||std::abs(d.x)>8388608||std::abs(d.z)>8388608||d.y<Bottom||d.y>Ceiling+5)return false;
-                if(tag=="stackDrops" && (!(in>>d.amount>>d.pickupAt)||d.amount<1||!std::isfinite(d.pickupAt)||d.pickupAt<0))return false;
-                d.kind=Block(type);if(d.age<DropLifetime)next.drops.push_back(d);
+                   !std::isfinite(d.x+d.y+d.z+d.vx+d.vy+d.vz+d.age)||std::abs(d.x)>8388608||std::abs(d.z)>8388608||d.y<Bottom||!atmosphere::validAltitude(d.y))return false;
+                if(tag!="drops" && (!(in>>d.amount>>d.pickupAt)||d.amount<1||!std::isfinite(d.pickupAt)||d.pickupAt<0))return false;
+                d.kind=Block(type);
+                if(tag=="wornDrops"&&(!(in>>d.wear)||d.wear<0||(d.wear&&(d.amount!=1||d.wear>=Durability(d.kind)))))return false;
+                if(d.age>=DropLifetime)continue;
+                int copies=MaxStackFor(InventoryItem(d.kind))==1?d.amount:1;
+                if(next.drops.size()+size_t(copies)>1000000)return false;
+                if(copies>1)d.amount=1;
+                next.drops.insert(next.drops.end(),copies,d);
             }continue;
         }
         next.restoringRegions_=true;if(tag!="regions"||!(in>>count)||count>4000000)return false;
         for(size_t i=0;i<count;++i){int cx,cz;if(!(in>>cx>>cz)||std::abs(int64_t(cx))>=524288||std::abs(int64_t(cz))>=524288)return false;
             if(next.explored_.insert({cx,cz}).second)for(int zz=0;zz<Chunk;++zz)for(int xx=0;xx<Chunk;++xx)next.Populate(cx*Chunk+xx,cz*Chunk+zz,false);}
     }
-    for(int i=0;i<AllSlots;++i)next.player.Slot(i).type=InventoryItem(next.player.Slot(i).type);
+    for(int i=0;i<AllSlots;++i){
+        auto& slot=next.player.Slot(i);
+        slot.type=InventoryItem(slot.type);
+        if(slot.amount<=1||MaxStackFor(slot.type)!=1)continue;
+        const int extra=slot.amount-1;
+        slot.amount=1;
+        const int spill=extra-next.player.Store(slot.type,extra);
+        if(next.drops.size()+size_t(spill)>1000000)return false;
+        LooseBlock single{slot.type,t.x,t.y+.25f,t.z,0,.5f,0,0};
+        next.drops.insert(next.drops.end(),spill,single);
+    }
     next.restoringRegions_=false;next.tick_=tick;
     std::vector<std::pair<Cell,const Attachment*>> unsupported;
     for(auto [key,block]:next.edits_){

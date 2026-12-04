@@ -3,7 +3,7 @@ in vec3 worldPoint, normal, radial;
 in vec2 uv;
 out vec4 finalColor;
 uniform sampler2D texture0, metalRough;
-uniform vec3 starA, starB, eye;
+uniform vec3 starA, eye;
 uniform int glowing;
 flat in int dustBelt;
 const float pi=3.14159265;
@@ -34,6 +34,5 @@ void main(){
     vec3 n=dustBelt!=0?normalize(gl_FrontFacing?normal:-normal):normalize(mix(radial,normal,.23));
     vec3 color=base*vec3(.17,.20,.28);
     color+=sunlight(starA,vec3(4.5,3.6,2.65),base,n,viewDir,packedMap.g,packedMap.b);
-    color+=sunlight(starB,vec3(1.95,2.7,3.6),base,n,viewDir,packedMap.g,packedMap.b);
     finalColor=vec4(pow(color/(1.+color*.50),vec3(1./2.2)),1.);
 }

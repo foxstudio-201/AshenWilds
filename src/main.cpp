@@ -8,11 +8,24 @@
 #include <exception>
 #include <fstream>
 #include <cstdlib>
+#include <cstdio>
 #include <string_view>
 #include <sstream>
 #include <vector>
 
 namespace fs = std::filesystem;
+
+static fs::path LauncherDataDirectory() {
+#ifdef _WIN32
+    wchar_t* value=nullptr;
+    size_t size=0;
+    _wdupenv_s(&value,&size,L"ASHEN_DATA_DIR");
+    fs::path result=value?fs::path(value):fs::path{};
+    std::free(value);
+    if(result.is_absolute()) return result;
+#endif
+    return {};
+}
 
 static fs::path ProfileDirectory() {
 #ifdef _WIN32
@@ -46,6 +59,7 @@ static bool ReadReplay(const fs::path& path, std::vector<AutomationEvent>& event
             return false;
         const bool validKey = (e.type==1 || e.type==2) && e.params[0]>=0 && e.params[0]<=KEY_KB_MENU;
         const bool validPointer = (e.type==7 && e.params[0]>=0 && e.params[1]>=0) ||
+                                  (e.type==8 && e.params[0]>=-120 && e.params[0]<=120 && e.params[1]>=-120 && e.params[1]<=120) ||
                                   ((e.type==5 || e.type==6) && (e.params[0]==MOUSE_BUTTON_LEFT || e.params[0]==MOUSE_BUTTON_RIGHT));
         const bool padId=e.params[0]>=0 && e.params[0]<4;
         const bool validPad=padId && (e.type==9 || e.type==10 || ((e.type==11 || e.type==12) &&
@@ -59,14 +73,22 @@ static bool ReadReplay(const fs::path& path, std::vector<AutomationEvent>& event
     return !events.empty() && declared == events.size();
 }
 
-int main(int argc, char** argv) {
+static int RunGame(int argc, char** argv) {
+    const auto heldCatalog=argc==3 && std::string_view(argv[1])=="--export-held-catalog"
+        ?fs::absolute(argv[2]):fs::path{};
     const bool timeReplay=argc==4 && std::string_view(argv[1])=="--time-replay";
     const bool resumeReplay=timeReplay || (argc==4 && std::string_view(argv[1])=="--resume-replay");
     const bool replay = resumeReplay || (argc == 4 && std::string_view(argv[1]) == "--replay");
+    const fs::path launcherData=replay?fs::path{}:LauncherDataDirectory();
+    if(!launcherData.empty()) {
+        fs::create_directories(launcherData);
+        std::setvbuf(stdout,nullptr,_IONBF,0);
+    }
     const fs::path input = replay ? fs::absolute(argv[2]) : fs::path{};
     const fs::path captures = replay ? fs::absolute(argv[3]) : fs::path{};
     std::error_code error;
-    fs::current_path(GetApplicationDirectory(), error);
+    // Launcher starts the process with its Unicode installation directory as cwd.
+    if(launcherData.empty()) fs::current_path(GetApplicationDirectory(), error);
     if (error) return 1;
     if (replay) {
         fs::create_directories(captures, error);
@@ -74,7 +96,7 @@ int main(int argc, char** argv) {
     }
 
     unsigned flags = FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT;
-    if (replay) flags |= FLAG_WINDOW_HIDDEN | FLAG_WINDOW_ALWAYS_RUN;
+    if (replay || !heldCatalog.empty()) flags |= FLAG_WINDOW_HIDDEN | FLAG_WINDOW_ALWAYS_RUN;
     SetConfigFlags(flags);
     InitWindow(1280, 720, "The Ashen Wilds");
     if (!IsWindowReady()) return 3;
@@ -85,9 +107,18 @@ int main(int argc, char** argv) {
     SetTargetFPS(60);
 
     ModRegistry mods;
-    mods.Scan("mods");
+    if(!heldCatalog.empty()){
+        auto scene=std::make_unique<TitleScene>();
+        scene->Initialize(GetScreenWidth(),GetScreenHeight(),mods);
+        auto realm=std::make_unique<wilds::RealmView>();
+        realm->Initialize(scene->LeafBlock(),scene->Plants(),scene->TreeParts(),scene->Torches(),scene->Cacti(),scene->Desert(),heldCatalog);
+        realm->Release();scene->Shutdown();CloseWindow();
+        return 0;
+    }
+    const auto profileDirectory=replay?captures:launcherData.empty()?ProfileDirectory():launcherData;
+    mods.Scan(launcherData.empty()?fs::path("mods"):launcherData/"mods",profileDirectory);
     GraphicsSettings graphics;
-    const fs::path prefs = "graphics.cfg";
+    const fs::path prefs = launcherData/"graphics.cfg";
     if(!replay||resumeReplay){
         std::ifstream file(replay ? captures/prefs : prefs);
         graphics.Load(file);
@@ -103,7 +134,7 @@ int main(int argc, char** argv) {
         return 4;
     }
     TitleScreen title(scene, graphics);
-    title.Initialize((replay ? captures : ProfileDirectory())/"character.name",!replay || resumeReplay);
+    title.Initialize(profileDirectory/"character.name",!replay || resumeReplay);
     std::vector<AutomationEvent> events;
     PerformanceStats stats;
     unsigned int frame = 0, event = 0, shots = 0;
@@ -137,8 +168,17 @@ int main(int argc, char** argv) {
         if (IsKeyPressed(KEY_F9)) {
             rlDrawRenderBatchActive();
             Image pixels = LoadImageFromScreen();
-            const auto dest = replay ? captures / TextFormat("frame-%02i.png", ++shots) : fs::path("AshenWilds-capture.png");
-            bool ok = IsImageValid(pixels) && ExportImage(pixels, dest.string().c_str());
+            const auto dest = replay ? captures / TextFormat("frame-%02i.png", ++shots) : launcherData/"AshenWilds-capture.png";
+            bool ok=false;
+            if(IsImageValid(pixels)){
+                int size=0;
+                if(auto* png=ExportImageToMemory(pixels,".png",&size)){
+                    std::ofstream shot(dest,std::ios::binary);
+                    shot.write(reinterpret_cast<const char*>(png),size);
+                    shot.close();ok=bool(shot);
+                    MemFree(png);
+                }
+            }
             UnloadImage(pixels);
             failed = replay && !ok;
         }
@@ -165,4 +205,12 @@ int main(int argc, char** argv) {
     scene.Shutdown();
     CloseWindow();
     return failed ? 4 : 0;
+}
+
+int main(int argc,char** argv){
+    try { return RunGame(argc,argv); }
+    catch(const std::exception& error){
+        std::fprintf(stderr,"Ashen Wilds: %s\n",error.what());
+        return 5;
+    }
 }

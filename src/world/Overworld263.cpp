@@ -111,10 +111,12 @@ struct Overworld263::State {
     struct Entry {std::shared_future<Result> result;uint64_t used;};
     std::map<std::pair<int,int>,Entry> chunks;
     uint64_t clock=0;
+    const int64_t worldSeed;
+    const bool islands;
     uint32_t decorationSeed;
 
-    explicit State(const Recipe& recipe):decorationSeed(uint32_t(recipe.seed)){
-        if(recipe.terrain==TerrainPreset::Superflat)return;
+    explicit State(const Recipe& recipe):worldSeed(recipe.seed),islands(recipe.terrain==TerrainPreset::FloatingIslands),decorationSeed(uint32_t(recipe.seed)){
+        if(islands||recipe.terrain==TerrainPreset::Superflat)return;
         const auto& rules=surface();
         generator=std::make_unique<mcc::TerrainSeed>(router(recipe.terrain),rules,recipe.seed);
         for(const auto& b:rules.palette)palette.push_back(material(b));
@@ -137,24 +139,28 @@ struct Overworld263::State {
             chunk->blocks.resize(raw.terrain.size());
             std::transform(raw.terrain.begin(),raw.terrain.end(),chunk->blocks.begin(),[&](uint16_t id){return palette[id];});
         }
+        if(islands)GenerateSkyIslands(*chunk,worldSeed);
         for(int z=0;z<16;++z)for(int x=0;x<16;++x){
             int col=z*16+x,wx=cx*16+x,wz=cz*16+z;
             auto& c=chunk->columns[col];
             c.decoration=Hash(wx,wz,decorationSeed+7);
-            if(!generator){c.height=-61;c.region=Region::Meadow;chunk->rainTop[col]=c.height;continue;}
-            int top=319;
-            while(top>-64&&!IsSolid(chunk->At(x,top,z)))--top;
-            int climateY=std::max(top,62);
-            auto surfaceBiome=raw.biomes[((climateY+64)/4*4+z/4)*4+x/4];
-            if(chunk->At(x,top,z)==Block::Grass&&(names[surfaceBiome].find("Snowy")!=std::string::npos||
-               names[surfaceBiome]=="Ice spikes"||names[surfaceBiome]=="Grove"))
-                chunk->blocks[(top+64)*256+col]=Block::Snow;
-            top=glacialColumn(*chunk,x,z,top,names[surfaceBiome],decorationSeed);
-            c.height=short(top);
+            if(!generator&&!islands){c.height=-61;c.region=Region::Meadow;chunk->rainTop[col]=c.height;continue;}
+            int top=c.height;
+            if(generator){
+                top=319;
+                while(top>-64&&!IsSolid(chunk->At(x,top,z)))--top;
+                int climateY=std::max(top,62);
+                auto surfaceBiome=raw.biomes[((climateY+64)/4*4+z/4)*4+x/4];
+                if(chunk->At(x,top,z)==Block::Grass&&(names[surfaceBiome].find("Snowy")!=std::string::npos||
+                   names[surfaceBiome]=="Ice spikes"||names[surfaceBiome]=="Grove"))
+                    chunk->blocks[(top+64)*256+col]=Block::Snow;
+                top=glacialColumn(*chunk,x,z,top,names[surfaceBiome],decorationSeed);
+                c.height=short(top);
+                int biome=((top+64)/4*4+z/4)*4+x/4;
+                auto id=raw.biomes[biome];
+                c.region=regions[id];c.habitat=habitats[id];c.biomeName=names[id].c_str();
+            }
             chunk->rainTop[col]=c.height;
-            int biome=((top+64)/4*4+z/4)*4+x/4;
-            auto id=raw.biomes[biome];
-            c.region=regions[id];c.habitat=habitats[id];c.biomeName=names[id].c_str();
             int start=-65;
             for(int y=-64;y<=319;++y){
                 auto b=chunk->At(x,y,z);

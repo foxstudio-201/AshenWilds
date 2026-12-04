@@ -7,15 +7,15 @@
 
 const PartMenu& OptionsFor(Part part) {
     static const PartMenu menus[]={
-        {"Hair",{"Shaven","Side sweep","Windswept","Braided crest","High knot","Feather crop","Willow waves","Silk ponytail","Twin falls","Elfin fringe","Woven circlet","Layered crop","Long side braid","Tapered curls"},1},
+        {"Hair",{"Shaven","Original fringe","Side part","Swept fringe","Short braid","High knot","Short crop","Long layers","High ponytail","Twin tails","Angular fringe","Bob cut","Short layers","Side braid","Long straight fringe","Long swept layers","Half-up cascade","Twin braids"},1},
         {"Complexion",{"Natural","Freckles","Waymark","Cheek scar"},0},
-        {"Eyes",{"Classic","Almond","Wide"},10}, {"Nose",{"Classic","Button","Aquiline"},0},
+        {"Eyes",{"Classic","Deep set","Wide"},18}, {"Nose",{"Classic","Button","Aquiline"},0},
         {"Top",{"Bare","Ranger tunic","Court doublet","Wayfarer coat"},9},
         {"Legwear",{"Travel shorts","Field trousers","Riding breeches"},12},
         {"Footwear",{"Bare feet","Trail boots","High greaves"},2},
         {"Eyewear",{"None","Reading frames","Brass goggles","Monocle"},5},
         {"Cloak",{"None","Short mantle","Pilgrim cloak","Split-tail cloak"},7},
-        {"Ears",{"Human","Small","Elf points","Demon points","Long elf"},0},
+        {"Ears",{"Human","Elf points","Long elf","Demon points","Swept horns"},0},
         {"Mouth",{"Soft smile","Straight","Grin","Frown","Open"},0},
         {"Brows",{"Natural","Fine","Strong","Arched"},0}
     };
@@ -23,7 +23,7 @@ const PartMenu& OptionsFor(Part part) {
 }
 const std::vector<Dye>& PaletteFor(Part p) {
     static const std::vector<Dye> skin={
-        {"Honey",{239,181,136,255}},{"Porcelain",{252,220,194,255}},{"Rose",{234,174,155,255}},
+        {"Peach",{239,203,191,255}},{"Porcelain",{252,220,194,255}},{"Rose",{234,174,155,255}},
         {"Sand",{217,161,113,255}},{"Copper",{184,123,86,255}},{"Umber",{146,91,69,255}},
         {"Mahogany",{110,67,55,255}},{"Ebony",{78,53,48,255}}
     };
@@ -36,11 +36,12 @@ const std::vector<Dye>& PaletteFor(Part p) {
         {"Ivory",{232,220,191,255}},{"Oxblood",{149,64,70,255}},{"Ember",{208,89,61,255}},
         {"Juniper",{61,113,94,255}},{"Lagoon",{59,152,159,255}},{"Cobalt",{65,96,156,255}},
         {"Slate",{102,121,138,255}},{"Silver",{174,178,181,255}},{"Amethyst",{133,96,163,255}},
-        {"Heather",{185,124,164,255}},{"Leaf",{114,156,83,255}},{"Rose",{211,113,133,255}}
+        {"Heather",{185,124,164,255}},{"Leaf",{114,156,83,255}},{"Rose",{211,113,133,255}},{"Garnet",{124,32,42,255}}
     };
     return p==Part::Face || p==Part::Ears ? skin : p==Part::Nose ? nose : dyes;
 }
 Appearance::Appearance() {
+    parts[static_cast<int>(Part::Hair)].style=1;
     for(int i=0;i<PartCount;++i) parts[i].dye=OptionsFor(static_cast<Part>(i)).defaultDye;
 }
 Color Appearance::ColorFor(Part p) const {

@@ -11,9 +11,12 @@ flat out int bakedCave;
 layout(location=12) in float headWeight;
 out float headMask;
 uniform mat4 mvp;
+#include "perspective_depth.glsl"
 uniform mat4 matModel;
 uniform mat4 matNormal;
 out vec3 fragPosition;
+out vec3 relativePosition;
+uniform vec3 viewPos;
 out vec2 fragTexCoord;
 out vec3 fragNormal;
 uniform int foliage;
@@ -22,7 +25,7 @@ flat out int plant;
 uniform float windTime,stormWind;
 layout(location=8) in mat4 plantTransform;
 uniform int instancedPlants;
-uniform vec3 canopyEye;
+uniform int detailedCanopy;
 uniform vec3 traveler;
 uniform vec2 flowOrigin;
 uniform sampler2D flowMap;
@@ -57,11 +60,8 @@ void main() {
     vec3 pos=instancedPlants!=0?(plantTransform*vec4(vertexPosition,1.)).xyz:vertexPosition;
     bool proxy=plant==1 && vertexTangent.w < -1.;
     if(proxy){
-        float tag=-vertexTangent.w;
-        bool core=tag>32.;
-        float radius=core?tag-32.:tag;
-        vec3 delta=canopyEye-vertexTangent.xyz;
-        if((dot(delta,delta)<radius*radius)!=core){gl_Position=vec4(2.,2.,2.,1.);return;}
+        bool core=vertexTangent.w==-3.;
+        if((detailedCanopy!=0)!=core){gl_Position=vec4(2.,2.,2.,1.);return;}
     }else if(plant!=0)pos=windPosition(pos,localUV,plant);
     tint = vertexColor;
     if(instancedPlants!=0 && (plant!=0||id==0||id==15))tint.rgb*=vec3(plantTransform[0][3],plantTransform[1][3],plantTransform[2][3]);
@@ -73,7 +73,9 @@ void main() {
     headMask = headWeight;
     vec4 world = instancedPlants!=0?vec4(pos,1.):matModel*vec4(pos, 1.0);
     fragPosition = world.xyz;
+    // Keep sub-pixel differences on nearby triangles even thousands of blocks from spawn.
+    relativePosition = instancedPlants!=0 ? pos-viewPos : mat3(matModel)*pos+(matModel[3].xyz-viewPos);
     fragTexCoord = vertexTexCoord;
     fragNormal = normalize(instancedPlants!=0?mat3(plantTransform)*vertexNormal:(matNormal*vec4(vertexNormal, 0.0)).xyz);
-    gl_Position = mvp*vec4(pos, 1.0);
+    gl_Position = stableDepth(mvp*vec4(pos, 1.0));
 }

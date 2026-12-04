@@ -3,7 +3,7 @@
 | Thành phần | Trách nhiệm |
 | --- | --- |
 | main.cpp | Tạo cửa sổ và icon, đọc tùy chọn, quét mod, chạy vòng lặp và lưu cấu hình khi thoát. Chế độ replay đưa sự kiện vào cùng luồng input và đọc ảnh từ framebuffer. |
-| core/ModRegistry | Đọc manifest theo thứ tự thư mục, chọn player model đầu tiên trong các mod đang bật. |
+| core/ModRegistry | Đọc gói mod, quản lý thư viện skin bên ngoài và lưu lựa chọn model player của hồ sơ. |
 | render/TitleScene | Dựng phong cảnh khối, nạp model, lấy mẫu animation, điều phối shadow/scene/bloom/composite và đổi kích thước render target. |
 | render/PlayerRig | Tính IK, nét mặt, chớp mắt và skin vị trí cùng pháp tuyến trước các pass màu và bóng. |
 | ui/CharacterProfile | Nhập, đổi, lưu tên UTF-8, ghép avatar và neo bảng tên lên đầu đã hoạt họa. |

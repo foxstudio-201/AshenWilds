@@ -30,12 +30,21 @@ std::filesystem::path FindPlayerModel(const std::filesystem::path& root) {
 }
 }
 
-void ModRegistry::Scan(const std::filesystem::path& modsDirectory) {
+void ModRegistry::Scan(const std::filesystem::path& modsDirectory,const std::filesystem::path& profileDirectory) {
+    root_ = std::filesystem::absolute(modsDirectory);
+    library_=std::filesystem::absolute(profileDirectory/"player-skins");
+    selectionFile_=library_/"active.txt";
+    Refresh();
+}
+
+void ModRegistry::Refresh() {
     mods_.clear();
-    root_ = modsDirectory;
+    selected_.clear();
+    std::ifstream selection(selectionFile_);
+    explicitSelection_=bool(std::getline(selection,selected_));
     std::error_code error;
     std::filesystem::create_directories(root_, error);
-    if (error || !std::filesystem::exists(root_)) return;
+    error.clear();
 
     std::vector<std::filesystem::path> folders;
     for (const auto& entry : std::filesystem::directory_iterator(root_, error)) {
@@ -62,11 +71,38 @@ void ModRegistry::Scan(const std::filesystem::path& modsDirectory) {
         mod.playerModel = FindPlayerModel(mod.root);
         mods_.push_back(std::move(mod));
     }
+    error.clear();
+    std::vector<std::filesystem::path> skins;
+    for(const auto& entry:std::filesystem::directory_iterator(library_,error)) {
+        if(entry.path().filename().string().starts_with("skin-") && entry.is_directory(error))skins.push_back(entry.path());
+    }
+    std::sort(skins.begin(),skins.end());
+    for(const auto& skin:skins) {
+        ModInfo mod;
+        std::ifstream file(skin/"name.txt",std::ios::binary);
+        if(!std::getline(file,mod.name) || mod.name.empty() || !std::filesystem::is_regular_file(skin/"player.glb",error))continue;
+        mod.id="local/"+skin.filename().string();
+        mod.root=skin;mod.playerModel=skin/"player.glb";
+        mods_.push_back(std::move(mod));
+    }
+}
+
+bool ModRegistry::SelectPlayer(const std::string& id) {
+    if(!id.empty() && std::none_of(mods_.begin(),mods_.end(),[&](const ModInfo& m){return m.id==id && m.enabled && !m.playerModel.empty();}))return false;
+    std::error_code ec;
+    std::filesystem::create_directories(library_,ec);
+    if(ec)return false;
+    auto temp=selectionFile_;temp+=".tmp";
+    std::ofstream out(temp,std::ios::trunc);out<<id<<'\n';out.close();
+    if(!out)return false;
+    std::filesystem::rename(temp,selectionFile_,ec);
+    if(ec)return false;
+    explicitSelection_=true;selected_=id;return true;
 }
 
 std::filesystem::path ModRegistry::GetPlayerModelOverride() const {
     for (const auto& mod : mods_) {
-        if (mod.enabled && !mod.playerModel.empty()) return mod.playerModel;
+        if(mod.enabled && !mod.playerModel.empty() && (explicitSelection_ ? mod.id==selected_ : !mod.id.starts_with("local/")))return mod.playerModel;
     }
     return {};
 }

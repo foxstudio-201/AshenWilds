@@ -1,5 +1,9 @@
 #pragma once
+#include "render/DragonSpear.h"
 #include "world/PlayerMotion.h"
+#include "render/GoblinRenderer.h"
+#include "render/DragonRenderer.h"
+#include "render/PlasmaEffects.h"
 #include "world/VoxelLighting.h"
 #include "render/TravelerAnimator.h"
 #include "render/BlockLibrary.h"
@@ -16,17 +20,22 @@
 #include <unordered_map>
 
 class TitleScene;
-struct __GLsync;
+namespace gfx { struct Fence; }
 namespace wilds {
 struct SceneryGeometry;
 class TerrainBaker;
 struct SceneryProp {Block type;Cell pos;};
-struct CanopyCell {Cell pos;Block type;Color tint;unsigned char exposed,turn;float detailRadius;};
+struct CanopyCell {Cell pos;Block type;Color tint;unsigned char exposed,turn;};
 struct TerrainRange {BoundingBox bounds;int first,count;};
+struct CreatureAim {uint32_t id;bool dragon;const char* name;int health,maximum;Vector3 label;
+    Block icon=Block::Air,weapon=Block::Air;
+    const char* activity="Idle";
+    double age=0;bool female=false;const char* stage=nullptr;const char* disposition="Hostile";float distance=0;bool tamed=false,rideable=false;unsigned trust=0,meals=0;bool animal=false;
+    DragonSpeeds speeds{};};
 struct Aim {Cell solid,adjacent;int64_t tumbleweed=-1;float hitY=.5f;};
 class RealmView {
 public:
-    void Initialize(const BlockModel& leaf,const std::array<BlockModel,PlantCount>& plants,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,2>& torches,const std::array<BlockModel,3>& cacti,const DesertModels& desert);
+    void Initialize(const BlockModel& leaf,const std::array<BlockModel,PlantCount>& plants,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,2>& torches,const std::array<BlockModel,3>& cacti,const DesertModels& desert,const std::filesystem::path& catalog={});
     void Reset();
     void UpdateWeather(const VoxelWorld& w,float dt){weather_.Step(w,Follow(w),dt);}
     const WeatherEffects& Weather()const{return weather_;}
@@ -36,6 +45,16 @@ public:
     void Present(Rectangle view);
     void Cosmos(float time,uint32_t seed,bool returning);
     void Landscape(TitleScene& renderer,const VoxelWorld& world,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage=0,float age=0,bool showSelection=true);
+    Texture2D DragonPortrait(int slot,const Dragon& dragon,bool head,double time){return dragonRenderer_.Portrait(slot,dragon,head,time);}
+    std::optional<MobView> GoblinEyes(const Goblin& g) const{return goblinRenderer_.Eyes(g);}
+    std::optional<MobView> DragonEyes(const Dragon& d,bool second)const{return dragonRenderer_.Eyes(d,second);}
+    bool DragonBodyFits(const VoxelWorld& w,const Dragon& d,float x,float y,float z){return dragonRenderer_.BodyFitsAt(w,d,x,y,z);}
+    std::optional<float> DragonRayDistance(const Dragon& d,std::array<float,3> p,std::array<float,3> dir) const{
+        auto hit=dragonRenderer_.Intersect(d,{{p[0],p[1],p[2]},{dir[0],dir[1],dir[2]}});
+        if(!hit)return {};
+        return hit->hit?hit->distance:-1.f;
+    }
+    Vector3 DragonMuzzle(const Dragon& d){return dragonRenderer_.BreathSocket(d);}
     void RestTraveler(TitleScene& scene,const VoxelWorld& world,float dt);
     void BeginDeath(TitleScene& scene,const VoxelWorld& world);
     void StepDeath(TitleScene& scene,const VoxelWorld& world,float dt,float age);
@@ -45,13 +64,20 @@ public:
     Camera3D deathCamera_{};
     Camera3D Camera(const Traveler& player) const;
     void EnterView(float yaw);
+    void SyncRider(const TitleScene& scene,VoxelWorld& world);
     void Look(Traveler& player,Vector2 delta,bool change,bool orbit,float dt);
-    void StepTraveler(TitleScene& renderer,const VoxelWorld& world,const PlayerMotion& motion,const MoveInput& input,
+    void StepTraveler(TitleScene& renderer,VoxelWorld& world,const PlayerMotion& motion,const MoveInput& input,
                       BlockGesture gesture,Block usedItem,float dt);
     const auto& Contacts() const{return footsteps_.Contacts();}
     bool Orbiting() const {return third_&&orbiting_;}
+    std::optional<CreatureAim> AimedCreature(const VoxelWorld& world,float reach,bool includeAnimals=false) const;
+    std::optional<Vector2> DamageLabel(const VoxelWorld& world,const DamageNumber& hit,int width,int height) const;
+    Vector2 CreatureLabel(Vector3 anchor,int width,int height) const;
     std::optional<Aim> Target(const VoxelWorld& world,bool liquids=false) const;
 private:
+    GoblinRenderer goblinRenderer_;
+    DragonRenderer dragonRenderer_;
+    PlasmaEffects plasmaEffects_;
     using PlantInstances=std::array<std::vector<Matrix>,PlantCount>;
     std::array<PlantInstances,Grid*Grid> vegetation_;
     struct LeafCard {
@@ -59,6 +85,8 @@ private:
         std::array<Mesh,5> species{};
     };
     std::vector<LeafCard> leafCards_;
+    std::array<std::array<std::array<int,2>,64>,16> sparseLeafCards_{};
+    std::vector<std::array<std::vector<Matrix>,5>> leafInstances_;
     std::array<Mesh,5> leafCubes_{};
     float leafExtent_=1;
     std::array<std::vector<CanopyCell>,Grid*Grid> canopies_;
@@ -91,7 +119,7 @@ private:
     uint64_t residentRevision_=1,farResidentRevision_=0;
     unsigned fullUploads_=0;
     double slowestUpload_=0;
-    __GLsync* terrainFence_=nullptr;
+    gfx::Fence* terrainFence_=nullptr;
     bool uploadedTerrain_=false;
     void ClearScenery();
     std::map<VoxelWorld::ChunkPos,DistantPatch> distant_;
@@ -107,7 +135,17 @@ private:
     uint64_t rayRevision_=2;
     bool third_=false,orbiting_=false;
     float distance_=0,orbitYaw_=0,orbitPitch_=0,bodyYaw_=0,poseTime_=0;
-    float chaseEye_=-1,releaseTime_=0;
+    static constexpr float normalFov=67.f;
+    float viewFov_=normalFov,releaseTime_=0,idleTime_=0;
+    std::optional<Vector3> eyeOffset_;
+    Vector3 mountedEye_{},mountedViewEye_{};
+    std::optional<DragonRenderer::RiderSockets> ride_;
+    Matrix riderFrame_{};
+    float cameraBank_=0;
+    Mesh reinSegment_{};
+    void DrawReins(const TitleScene& scene,Shader shader) const;
+    void UpdatePlayerCamera(const TitleScene& scene,const VoxelWorld& world,bool running,float dt);
+    void UpdateSeat(const TitleScene& scene,const VoxelWorld& world);
     Block placedItem_=Block::Air;
     struct Chip {Vector3 origin,velocity;int tile;float age,size;};
     std::vector<Chip> chips_;
@@ -128,7 +166,7 @@ private:
     Camera3D drawCamera_{};
 public:
     void MiningPose(VoxelWorld& w,std::optional<Cell> cell,float phase);
-    struct DropInfo {Block kind;int amount;Vector2 anchor;};
+    struct DropInfo {Block kind;int amount;Vector2 anchor;int wear;float distance;};
     void DrawInventoryIcon(int icon,Rectangle box,Color tint=WHITE)const;
     struct DropSurvey {std::optional<DropInfo> aimed;std::vector<DropInfo> stacks;};
     DropSurvey InspectDrops(const VoxelWorld& w,int width,int height)const;
@@ -160,8 +198,9 @@ private:
     StarSystem system_;
     Material terrain_{};
     Shader cosmic_{};
-    Mesh arm_{};
+    std::array<std::vector<std::pair<Mesh,int>>,2> viewArms_;
     Texture2D gearIcons_{};
+    DragonSpear dragonSpear_;
     std::array<Mesh,int(LastItem)+1> held_{};
     std::array<BoundingBox,int(LastBlock)+1> itemBounds_{};
     struct OutlineEdge { Vector3 a,b,normal,other; bool boundary; int face=-1; };
@@ -169,9 +208,12 @@ private:
     void BuildOutline(Block item);
     void DrawSelection(const VoxelWorld& world,const Camera3D& camera,Cell cell)const;
     Shader handShader_{};
-    int armMaterial_=-1;
+    void DrawViewArm(const Model& player,Shader shader,Matrix transform,int side) const;
+    unsigned armRevision_=0;
+    void BuildViewArm(const TitleScene& scene,int side);
+    void BindViewArm(const TitleScene& scene);
     Material handMaterial_{};
-    void FirstPerson(const TitleScene& scene,const VoxelWorld& world,const GraphicsSettings& settings,float time,Vector4 motion);
+    void FirstPerson(const TitleScene& scene,const VoxelWorld& world,const GraphicsSettings& settings,float time,Vector4 motion,const std::array<Vector4,2>& plasma);
     Texture2D starlight_{},wounds_{};
     std::array<BoundingBox,Grid*Grid> landBounds_{},waterBounds_{};
 public:

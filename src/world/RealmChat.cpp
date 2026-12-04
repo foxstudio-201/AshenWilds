@@ -1,4 +1,5 @@
 #include "world/Weather.h"
+#include "world/Atmosphere.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -35,7 +36,7 @@ void execute(VoxelWorld& w,ChatEntry& e){
     const auto& cmd=args.front();const auto n=args.size();
     auto& p=w.player;
     auto usage=[&](const char* form){e.reply="Usage";e.detail=form;};
-    if(cmd=="help"&&n==1){e.reply="World commands";e.detail="/gamemode  /time  /season  /weather  /give  /clear  /tp  /where  /seed  /heal";return;}
+    if(cmd=="help"&&n==1){e.reply="World commands";e.detail="/gamemode  /time  /season  /weather  /give  /clear  /summon goblin  /tp  /where  /seed  /heal";return;}
     if(cmd=="gamemode"||cmd=="gm"){
         constexpr const char* modes[]={"survival","creative","adventure"};
         if(n==2)for(int i=0;i<3;++i)if(args[1]==modes[i]||args[1]==std::to_string(i)){
@@ -43,6 +44,13 @@ void execute(VoxelWorld& w,ChatEntry& e){
             e.reply="Game mode";e.detail=modes[i];return;
         }
         usage("/gamemode survival | creative | adventure");return;
+    }
+    if(cmd=="summon"&&n==2&&args[1]=="goblin"){
+        int x=int(std::floor(p.x+6*std::sin(p.yaw))),z=int(std::floor(p.z-6*std::cos(p.yaw)));
+        int count=w.SpawnGoblinPack(x,z);
+        e.reply=count?"Goblin":"No safe ground for a pack.";
+        if(count)e.detail=std::to_string(count);
+        return;
     }
     if(cmd=="season"){
         if(n==3&&args[1]=="set")for(int s=0;s<4;++s)if(args[2]==key(SeasonNames[s])){
@@ -92,10 +100,10 @@ void execute(VoxelWorld& w,ChatEntry& e){
     if(cmd=="tp"||cmd=="teleport"){
         float x=0,y=0,z=0;
         if(n!=4||!coordinate(args[1],p.x,x)||!coordinate(args[2],p.y,y)||!coordinate(args[3],p.z,z)||
-           std::abs(x)>=8388500||std::abs(z)>=8388500||y<w.FloorY()||y>w.TopY()+1){
+           std::abs(x)>=8388500||std::abs(z)>=8388500||y<w.FloorY()||!atmosphere::validAltitude(y)){
             usage("/tp x y z  ·  /tp ~ ~5 ~");return;
         }
-        p.x=x;p.y=y;p.z=z;e.reply="Teleported";return;
+        p.x=x;p.y=y;p.z=z;p.driftVelocity={};e.reply="Teleported";return;
     }
     if(cmd=="clear"){
         if(n!=1&&(n!=2||args[1]!="@s")){usage("/clear [@s]");return;}
@@ -119,13 +127,8 @@ void execute(VoxelWorld& w,ChatEntry& e){
                 if(KnownItem(i)&&key(BlockName(Block(i)))==name){id=Block(i)==WaterBucket(1)?int(WaterBucket(Full)):i;break;}
         }
         if(id<=0||!KnownItem(id)||Block(id)==Block::Shrine){e.reply="Unknown item.";return;}
-        auto item=InventoryItem(Block(id));int remaining=amount;
-        while(remaining){
-            int slot=p.StorageFor(item);if(slot<0)break;
-            auto& stack=p.Slot(slot);
-            int count=std::min(remaining,StackLimit-stack.amount);
-            stack.type=item;stack.amount+=count;remaining-=count;
-        }
+        auto item=InventoryItem(Block(id));
+        int remaining=amount-p.Store(item,amount);
         e.reply=remaining?"Inventory full":"Item received";
         e.detail=std::to_string(amount-remaining)+" × "+BlockName(item);return;
     }

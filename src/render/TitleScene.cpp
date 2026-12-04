@@ -1,9 +1,11 @@
 #include "render/TitleScene.h"
 #include "render/CutoutTexture.h"
+#include "world/Atmosphere.h"
+#include "world/LunarOrbits.h"
 
 #include "raymath.h"
 #include "rlgl.h"
-#include "glad.h"
+#include "render/GraphicsCommands.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -16,17 +18,21 @@
 #include <iterator>
 
 Shader TitleScene::LoadWorldShader(const char* vertexPath,const char* fragmentPath){
+#ifdef ASHEN_DIRECT_RENDERER
+    return LoadShader(vertexPath,fragmentPath);
+#else
     auto read=[](const char* path){
         std::ifstream file(path,std::ios::binary);
         if(!file)throw std::runtime_error(std::string("Missing shader ")+path);
         return std::string(std::istreambuf_iterator<char>(file),{});
     };
     auto fragment=read(fragmentPath);
-    for(std::string name:{"shadow.glsl","cutout.glsl","cloud.glsl","minerals.glsl"}){
+    for(std::string name:{"shadow.glsl","cutout.glsl","cloud.glsl","minerals.glsl","caustics.glsl","orbit.glsl"}){
         auto token="#include \""+name+"\"";auto at=fragment.find(token);
         if(at!=std::string::npos)fragment.replace(at,token.size(),read(("shaders/"+name).c_str()));
     }
     return LoadShaderFromMemory(vertexPath?read(vertexPath).c_str():nullptr,fragment.c_str());
+#endif
 }
 
 namespace {
@@ -61,11 +67,7 @@ unsigned int MakeCloudVolume(){
     };
     for(int z=0;z<dim;++z)for(int y=0;y<dim;++y)for(int x=0;x<dim;++x)
         density[x+dim*(y+dim*z)]=static_cast<unsigned char>(255*(.55f*sample(x,y,z,4)+.29f*sample(x,y,z,9)+.16f*sample(x,y,z,21)));
-    unsigned int id=0;glGenTextures(1,&id);glBindTexture(GL_TEXTURE_3D,id);
-    glTexImage3D(GL_TEXTURE_3D,0,GL_R8,dim,dim,dim,0,GL_RED,GL_UNSIGNED_BYTE,density.data());
-    for(auto axis:{GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T,GL_TEXTURE_WRAP_R})glTexParameteri(GL_TEXTURE_3D,axis,GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
-    glBindTexture(GL_TEXTURE_3D,0);return id;
+    return gfx::Volume(dim,density.data());
 }
 
 RenderTexture2D CreateDepthTarget(int width, int height) {
@@ -115,6 +117,13 @@ void DestroyDepthTarget(RenderTexture2D& target) {
 
 void SetModelShader(Model& model, Shader shader) {
     for (int i = 0; i < model.materialCount; ++i) model.materials[i].shader = shader;
+}
+
+void DrawPlayerModel(Model& model,Shader shader,Vector3 feet,float turn,float scale){
+    const int cutout=GetShaderLocation(shader,"playerCutout"),on=1,off=0;
+    SetShaderValue(shader,cutout,&on,SHADER_UNIFORM_INT);
+    DrawModelEx(model,feet,{0,1,0},turn,{scale,scale,scale},WHITE);
+    SetShaderValue(shader,cutout,&off,SHADER_UNIFORM_INT);
 }
 
 void SetModelTexture(Model& model, Texture2D texture) {
@@ -208,9 +217,35 @@ void TitleScene::Initialize(int width, int height, const ModRegistry& mods) {
     if(!cloudField.id)throw std::runtime_error("Cannot load cloud density texture");
     GenTextureMipmaps(&cloudField);SetTextureFilter(cloudField,TEXTURE_FILTER_TRILINEAR);
     SetTextureWrap(cloudField,TEXTURE_WRAP_REPEAT);
+    auto skyMap=[&](int map,const char* uniform,const char* path){
+        auto& tex=skyDome_.materials[0].maps[map].texture;
+        tex=LoadTexture(path);
+        if(!tex.id)throw std::runtime_error(std::string("Cannot load orbital surface ")+path);
+        GenTextureMipmaps(&tex);SetTextureFilter(tex,TEXTURE_FILTER_TRILINEAR);
+        skyShader_.locs[SHADER_LOC_MAP_ALBEDO+map]=GetShaderLocation(skyShader_,uniform);
+    };
+    skyMap(MATERIAL_MAP_METALNESS,"planetSurface","assets/textures/decrus/eaturm-12_base.png");
+    skyMap(MATERIAL_MAP_ROUGHNESS,"moonSurface",wilds::eaturm::moons[0].texture);
+    skyMap(MATERIAL_MAP_OCCLUSION,"outerMoonSurface",wilds::eaturm::moons[1].texture);
+
+    // A single atlas keeps the five visiting planets within the sky pass sampler budget.
+    constexpr int tile=128;
+    Image atlas=GenImageColor(tile*int(wilds::eaturm::planets.size()),tile,BLACK);
+    for(size_t i=0;i<wilds::eaturm::planets.size();++i){
+        const auto& planet=wilds::eaturm::planets[i];
+        Image surface=LoadImage(planet.texture);
+        if(!surface.data)throw std::runtime_error(std::string("Missing planetary surface ")+planet.texture);
+        ImageDraw(&atlas,surface,{0,0,float(surface.width),float(surface.height)},{float(i*tile),0,tile,tile},WHITE);
+        UnloadImage(surface);
+    }
+    auto& atlasTexture=skyDome_.materials[0].maps[MATERIAL_MAP_NORMAL].texture;
+    atlasTexture=LoadTextureFromImage(atlas);UnloadImage(atlas);
+    SetTextureFilter(atlasTexture,TEXTURE_FILTER_BILINEAR);
+    skyShader_.locs[SHADER_LOC_MAP_NORMAL]=GetShaderLocation(skyShader_,"systemSurface");
 
     BuildTerrain();
-    BuildPlayer(mods);
+    playerOverride_=mods.GetPlayerModelOverride();
+    BuildPlayer();
     ResizeTargets(width, height);
 
     for (int i = 0; i < 45; ++i) {
@@ -361,23 +396,50 @@ void TitleScene::BuildTerrain() {
     LoadWorldTiles(worldMaterials_);
 }
 
-void TitleScene::BuildPlayer(const ModRegistry& mods) {
-    std::filesystem::path candidate = mods.GetPlayerModelOverride();
+namespace {
+// raylib's default Windows reader uses narrow fopen. Imported skins can live
+// in a Unicode profile directory even when the game's working path is ASCII.
+unsigned char* readSkinFile(const char* name,int* count) {
+    *count=0;
+    std::ifstream input(std::filesystem::path(reinterpret_cast<const char8_t*>(name)),std::ios::binary|std::ios::ate);
+    if(!input)return nullptr;
+    const auto size=input.tellg();
+    if(size<=0 || size>128*1024*1024)return nullptr;
+    auto* bytes=static_cast<unsigned char*>(MemAlloc(static_cast<unsigned>(size)));
+    input.seekg(0);
+    if(!bytes || !input.read(reinterpret_cast<char*>(bytes),size)){MemFree(bytes);return nullptr;}
+    *count=static_cast<int>(size);
+    return bytes;
+}
+}
+
+void TitleScene::BuildPlayer() {
+    ++playerRevision_;
+    std::filesystem::path candidate = playerOverride_;
     if (candidate.empty()) {
         for (const char* ext : { ".glb", ".gltf", ".obj" }) {
-            const auto file = std::filesystem::path("assets/models") / (std::string("player") + ext);
+            const auto file = std::filesystem::path("assets/models") / (std::string(appearance_.female?"player_female":"player") + ext);
             if (std::filesystem::is_regular_file(file)) { candidate = file; break; }
         }
     }
     if (!candidate.empty()) {
-        importedPlayer_ = LoadModel(candidate.string().c_str());
+        auto file=candidate.u8string();
+        auto name=reinterpret_cast<const char*>(file.c_str());
+        const bool importedGlb=!playerOverride_.empty() && candidate.extension()==".glb";
+        if(importedGlb)SetLoadFileDataCallback(readSkinFile);
+        importedPlayer_ = LoadModel(name);
+        if(importedGlb)SetLoadFileDataCallback(nullptr);
         hasImportedPlayer_ = importedPlayer_.meshCount > 0;
         if (hasImportedPlayer_) {
             const auto bounds = GetModelBoundingBox(importedPlayer_);
             playerScale_ = 1.83f / std::max(bounds.max.y - bounds.min.y, .001f);
             footOffset_ = -bounds.min.y * playerScale_;
             TraceLog(LOG_INFO, "PLAYER: height %.3f, %i bones", bounds.max.y - bounds.min.y, importedPlayer_.boneCount);
-            if (importedPlayer_.boneCount > 0) animations_ = LoadModelAnimations(candidate.string().c_str(), &animationCount_);
+            if (importedPlayer_.boneCount > 0) {
+                if(importedGlb)SetLoadFileDataCallback(readSkinFile);
+                animations_=LoadModelAnimations(name,&animationCount_);
+                if(importedGlb)SetLoadFileDataCallback(nullptr);
+            }
             for (int i = 0; i < animationCount_; ++i) {
                 if (animations_[i].frameCount < 1 || !IsModelAnimationValid(importedPlayer_, animations_[i])) continue;
                 clipIndices_.push_back(i);
@@ -392,17 +454,19 @@ void TitleScene::BuildPlayer(const ModRegistry& mods) {
             for(int i:clipIndices_)clipNames_.emplace_back(animations_[i].name);
             for(int i=0;i<importedPlayer_.boneCount;++i){
                 if(std::strcmp(importedPlayer_.bones[i].name,"head")==0)headBone_=i;
+                if(std::strcmp(importedPlayer_.bones[i].name,"hand.L")==0)leftHandBone_=i;
+                if(std::strcmp(importedPlayer_.bones[i].name,"pelvis")==0)hipBone_=i;
                 if(std::strcmp(importedPlayer_.bones[i].name,"hand.R")==0)rightHandBone_=i;
             }
             rig_.Bind(importedPlayer_);
             travelerAnimator_.Bind(importedPlayer_,animations_,clipIndices_);
-            canDress_=mods.GetPlayerModelOverride().empty() && headBone_>=0;
+            canDress_=playerOverride_.empty() && headBone_>=0;
             if(canDress_) wardrobe_.Bind(importedPlayer_);
             portrait_=LoadRenderTexture(144,144);
             portraitDirty_=true;
             if(portrait_.id) SetTextureFilter(portrait_.texture,TEXTURE_FILTER_BILINEAR);
             if(headBone_>=0) {
-                pose_.resize(importedPlayer_.boneCount);
+                pose_.assign(importedPlayer_.bindPose,importedPlayer_.bindPose+importedPlayer_.boneCount);
                 for(int i=0;i<importedPlayer_.boneCount;++i) {
                     int parent=i;
                     for(int depth=0;parent>=0 && parent<importedPlayer_.boneCount && depth<importedPlayer_.boneCount;++depth) {
@@ -418,7 +482,8 @@ void TitleScene::BuildPlayer(const ModRegistry& mods) {
                 std::vector<float> weights(mesh.vertexCount);
                 for(int v=0;v<mesh.vertexCount;++v)for(int j=0;j<4;++j){
                     int id=mesh.boneIds[v*4+j];
-                    if(std::find(headBranch_.begin(),headBranch_.end(),id)!=headBranch_.end())
+                    if(std::find(headBranch_.begin(),headBranch_.end(),id)!=headBranch_.end() ||
+                       (id<importedPlayer_.boneCount && std::strcmp(importedPlayer_.bones[id].name,"neck")==0))
                         weights[v]+=mesh.boneWeights[v*4+j];
                 }
                 rlEnableVertexArray(mesh.vaoId);
@@ -432,8 +497,26 @@ void TitleScene::BuildPlayer(const ModRegistry& mods) {
     }
 }
 
+void TitleScene::SetPlayerSkin(const std::filesystem::path& model) {
+    if(playerOverride_==model)return;
+    auto prints=wardrobe_.print.Directory();
+    ReleasePlayer();
+    playerOverride_=model;
+    BuildPlayer();
+    wardrobe_.print.SetDirectory(prints);
+    if(canDress_)wardrobe_.Apply(importedPlayer_,appearance_);
+    hasHistory_=false;
+}
+
 void TitleScene::SetAppearance(const Appearance& look) {
+    const bool changeBody=playerOverride_.empty() && appearance_.female!=look.female;
     appearance_=look;
+    if(changeBody){
+        auto directory=wardrobe_.print.Directory();
+        ReleasePlayer();
+        BuildPlayer();
+        wardrobe_.print.SetDirectory(directory);
+    }
     if(canDress_) wardrobe_.Apply(importedPlayer_,look);
     portraitDirty_=true;
 }
@@ -469,6 +552,8 @@ void TitleScene::ResizeTargets(int width, int height) {
     targetWidth_ = width;
     targetHeight_ = height;
     sceneTarget_ = CreateHdrTarget(width, height, &hasSceneDepth_);
+    SetTextureWrap(sceneTarget_.texture,TEXTURE_WRAP_CLAMP);
+    if(hasSceneDepth_)SetTextureWrap(sceneTarget_.depth,TEXTURE_WRAP_CLAMP);
     for(auto* target:{&opaqueCopy_,&waterMirrors_[0],&waterMirrors_[1]}){if(target->id)UnloadRenderTexture(*target);*target={};}
     const float bloomScale=std::min(.5f,360.f/height);
     int bw=std::max(1,static_cast<int>(std::round(width*bloomScale)));
@@ -481,6 +566,7 @@ void TitleScene::ResizeTargets(int width, int height) {
     }
     radianceTarget_=CreateHdrTarget(std::max(1,width/24),std::max(1,height/24));
     SetTextureFilter(radianceTarget_.texture,TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(radianceTarget_.texture,TEXTURE_WRAP_CLAMP);
     SetTextureFilter(sceneTarget_.texture, TEXTURE_FILTER_BILINEAR);
     TraceLog(LOG_INFO,"RENDER: scene %dx%d, sampled depth %s",width,height,hasSceneDepth_ ? "ready" : "unavailable");
 
@@ -537,7 +623,7 @@ void TitleScene::UpdatePose(float timeSeconds, Rectangle view, bool cursorLook) 
     if(clipIndices_.empty()) return;
     const auto& clip=animations_[clipIndices_[clip_]];
     if (clipStart_<0) clipStart_=timeSeconds;
-    const int frame=std::string_view(clip.name)=="Jump"?int(.45f*(clip.frameCount-1)):static_cast<int>((timeSeconds-clipStart_)*(1000.0/17.0))%clip.frameCount;
+    const int frame=static_cast<int>((timeSeconds-clipStart_)*(1000.0/17.0))%clip.frameCount;
     if(headBone_<0) { UpdateModelAnimation(importedPlayer_,clip,frame); return; }
     // raylib exposes accumulated model-space joint transforms. Rotate the head branch
     // about the animated joint without editing shared animation frames.
@@ -570,9 +656,9 @@ void TitleScene::UpdatePose(float timeSeconds, Rectangle view, bool cursorLook) 
     wardrobe_.Update(rig_.SkinMatrices(),dt,timeSeconds,clipNames_[clip_],-footOffset_/playerScale_,kPlayerYaw+previewTurn_);
 }
 
-void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float yaw,float headYaw,float pitch,bool carryLight){
+void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float yaw,float headYaw,float pitch,bool rightHeld,bool leftHeld){
     if(clipIndices_.empty())return;
-    travelerAnimator_.Update(motion,gesture,dt,pose_,carryLight);
+    travelerAnimator_.Update(motion,gesture,dt,pose_,rightHeld,leftHeld);
     rig_.Body(pose_,appearance_.female,appearance_.chestSize,dt,PI-yaw);
     if(headBone_<0){
         rig_.Skin(importedPlayer_,pose_);
@@ -581,7 +667,10 @@ void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time
     rig_.Face(pose_,time,dt,{0,0});
     if(canDress_) wardrobe_.SetMouthFrame(rig_.MouthFrame());
     Vector3 pivot=pose_[headBone_].translation;
-    auto rotation=QuaternionFromEuler(-pitch*.68f,-headYaw,0);
+    // Let the gaze continue downward after the chin reaches the collar.
+    // The eye socket stays above the shoulders even at the steepest camera pitch.
+    const float headPitch=pitch<0 ? .53f*std::tanh(pitch*.68f/.53f) : pitch*.68f;
+    auto rotation=QuaternionFromEuler(-headPitch,-headYaw,0);
     for(int i:headBranch_){
         pose_[i].rotation=QuaternionMultiply(rotation,pose_[i].rotation);
         pose_[i].translation=Vector3Add(pivot,Vector3RotateByQuaternion(Vector3Subtract(pose_[i].translation,pivot),rotation));
@@ -590,10 +679,24 @@ void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time
     if(canDress_)wardrobe_.Update(rig_.SkinMatrices(),dt,time,motion,-footOffset_/playerScale_,180-yaw*RAD2DEG);
 }
 
-bool TitleScene::TravelerGrip(Vector3 feet,float yaw,Matrix& grip) const{
-    if(rightHandBone_<0||rightHandBone_>=int(pose_.size()))return false;
-    const Transform& hand=pose_[rightHandBone_];
-    auto rotation=QuaternionMultiply(hand.rotation,QuaternionInvert(importedPlayer_.bindPose[rightHandBone_].rotation));
+std::optional<Vector3> TitleScene::TravelerEyeOffset(float yaw) const{
+    const auto eye=rig_.EyePosition(pose_);
+    if(!eye)return {};
+    const auto modelEye=Vector3Transform(*eye,importedPlayer_.transform);
+    auto offset=Vector3RotateByAxisAngle(Vector3Scale(modelEye,playerScale_),{0,1,0},PI-yaw);
+    offset.y+=footOffset_;
+    return offset;
+}
+Vector3 TitleScene::RiderHipOffset() const{
+    if(hipBone_<0||hipBone_>=int(pose_.size()))return {0,.78f,0};
+    auto p=Vector3Scale(Vector3Transform(pose_[hipBone_].translation,importedPlayer_.transform),playerScale_);
+    return {-p.x,p.y+footOffset_-.055f,-p.z};
+}
+bool TitleScene::TravelerGrip(Vector3 feet,float yaw,Matrix& grip,bool left) const{
+    int joint=left?leftHandBone_:rightHandBone_;
+    if(joint<0||joint>=int(pose_.size()))return false;
+    const Transform& hand=pose_[joint];
+    auto rotation=QuaternionMultiply(hand.rotation,QuaternionInvert(importedPlayer_.bindPose[joint].rotation));
     Vector3 center=Vector3Add(Vector3Scale(hand.translation,playerScale_),Vector3RotateByQuaternion({0,-.075f,.09f},rotation));
     auto turn=MatrixRotateY(PI-yaw);
     feet.y+=footOffset_;
@@ -617,11 +720,20 @@ void TitleScene::CaptureBody(Matrix world){
     auto transform=MatrixMultiply(importedPlayer_.transform,world);
     for(int i=0;i<importedPlayer_.meshCount;++i)moving_.push_back({&importedPlayer_.meshes[i],transform});
 }
-void TitleScene::DrawTraveler(Shader shader,Vector3 feet,float yaw,bool firstPerson){
+void TitleScene::DrawTraveler(Shader shader,Vector3 feet,float yaw,bool firstPerson,const Matrix* mount){
     if(!hasImportedPlayer_)return;
     feet.y+=footOffset_;const float turn=180-yaw*RAD2DEG;
-    SetModelShader(importedPlayer_,shader);DrawModelEx(importedPlayer_,feet,{0,1,0},turn,{playerScale_,playerScale_,playerScale_},WHITE);
+    SetModelShader(importedPlayer_,shader);
     auto world=MatrixMultiply(MatrixMultiply(MatrixScale(playerScale_,playerScale_,playerScale_),MatrixRotateY(turn*DEG2RAD)),MatrixTranslate(feet.x,feet.y,feet.z));
+    if(mount){
+        world=MatrixMultiply(world,*mount);
+        const int location=GetShaderLocation(shader,"playerCutout"),on=1,off=0;
+        SetShaderValue(shader,location,&on,SHADER_UNIFORM_INT);
+        auto transform=MatrixMultiply(importedPlayer_.transform,world);
+        for(int i=0;i<importedPlayer_.meshCount;++i)
+            DrawMesh(importedPlayer_.meshes[i],importedPlayer_.materials[importedPlayer_.meshMaterial[i]],transform);
+        SetShaderValue(shader,location,&off,SHADER_UNIFORM_INT);
+    }else DrawPlayerModel(importedPlayer_,shader,feet,turn,playerScale_);
     CaptureBody(world);
     if(canDress_)wardrobe_.Draw(shader,world,false,capturingMotion_?&moving_:nullptr,firstPerson);
 }
@@ -662,10 +774,8 @@ void TitleScene::SetSceneUniforms(float timeSeconds, const GraphicsSettings& set
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"pointShadowPixels"),&pointPixels,SHADER_UNIFORM_INT);
     rlActiveTextureSlot(pointSlot);rlEnableTexture(pointAtlas_.depth.id);rlActiveTextureSlot(0);
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"pcfRadius"),&settings.shadowFilter,SHADER_UNIFORM_INT);
-    const Vector3 moon=cycle?Vector3Negate(sun):Vector3Negate(direction);
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"sunDir"),&sun,SHADER_UNIFORM_VEC3);
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"daylight"),&daylight,SHADER_UNIFORM_FLOAT);
-    SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"lunarDir"),&moon,SHADER_UNIFORM_VEC3);
     const int skyTime = GetShaderLocation(skyShader_, "time");
     SetShaderValue(skyShader_, skyTime, &timeSeconds, SHADER_UNIFORM_FLOAT);
 }
@@ -709,8 +819,7 @@ void TitleScene::DrawWorld(bool depthOnly, float timeSeconds) {
     }
     const float floor=playerPosition_.y, px=playerPosition_.x, pz=playerPosition_.z;
     if (playerVisible_ && hasImportedPlayer_) {
-        DrawModelEx(importedPlayer_, {px, floor + footOffset_, pz}, {0, 1, 0}, kPlayerYaw+previewTurn_,
-                    {playerScale_, playerScale_, playerScale_}, WHITE);
+        DrawPlayerModel(importedPlayer_,active,{px,floor+footOffset_,pz},kPlayerYaw+previewTurn_,playerScale_);
         Matrix world=MatrixMultiply(MatrixMultiply(MatrixScale(playerScale_,playerScale_,playerScale_),
                         MatrixRotateY((kPlayerYaw+previewTurn_)*DEG2RAD)),MatrixTranslate(px,floor+footOffset_,pz));
         CaptureBody(world);wardrobe_.Draw(active,world,false,capturingMotion_?&moving_:nullptr);
@@ -851,19 +960,23 @@ void TitleScene::DrawPointShadows(const LocalLights& lights,Vector3 eye,int qual
     constexpr Vector3 ups[]={{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
     constexpr float nearPlane=.035f;
     const float edge=nearPlane*pixels/(pixels-8.f);
-    rlActiveTextureSlot(10);rlDisableTexture();rlActiveTextureSlot(0);
+    for(int slot:{10,14}){rlActiveTextureSlot(slot);rlDisableTexture();}
+    rlActiveTextureSlot(0);
     BeginTextureMode(pointAtlas_);
+    const bool perRow=gfx::SupportsDepthRegionClear();
+    if(!perRow)rlClearScreenBuffers();
     for(size_t i=0;i<lights.size();++i){
         const auto source=lights[i];
         auto& row=shadowRows_[i];
         if(source.w<=0){row={};continue;}
         Vector3 center{source.x,source.y,source.z};
         const bool distant=Vector3DistanceSqr(center,eye)>16.f*16.f;
-        if(distant&&Vector4Equals(row.light,source)&&row.revision==revision&&time>=row.time&&time-row.time<.18f)continue;
+        if(perRow&&distant&&Vector4Equals(row.light,source)&&row.revision==revision&&time>=row.time&&time-row.time<.18f)continue;
         shadowSource_=source;
+        shadowSourceSlot_=int(i);
         row={source,time,revision};
         const int y=int(i)*pixels;
-        rlEnableScissorTest();rlScissor(0,y,6*pixels,pixels);rlClearScreenBuffers();rlDisableScissorTest();
+        if(perRow)gfx::ClearDepthRegion(0,y,6*pixels,pixels);
         Matrix projection=MatrixFrustum(-edge,edge,-edge,edge,nearPlane,source.w);
         for(int face=0;face<6;++face){
             Camera3D camera{center,Vector3Add(center,axes[face]),ups[face],90,CAMERA_PERSPECTIVE};
@@ -876,14 +989,42 @@ void TitleScene::DrawPointShadows(const LocalLights& lights,Vector3 eye,int qual
     EndTextureMode();
 }
 void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,const Camera3D& viewCamera,
-                           Vector3 focusNear,Vector3 focusFar,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,float phase,float immersion,const WaterGeometry& water,const wilds::ReflectionAreas& reflectionWeights,LocalLights lights,uint64_t casterRevision,const wilds::WeatherLook& weather,const std::function<void(Texture2D)>& particles,const wilds::WeatherEffects* pools,bool inLava) {
+                           Vector3 focusNear,Vector3 focusFar,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase,float immersion,const WaterGeometry& water,const wilds::ReflectionAreas& reflectionWeights,LocalLights lights,uint64_t casterRevision,const wilds::WeatherLook& weather,const std::function<void(Texture2D)>& particles,const wilds::WeatherEffects* pools,bool inLava,const std::function<void()>& bloomOnly) {
     const bool submerged=immersion>0||inLava;
     const bool cycle=phase>=0;
-    const float angle=phase*2*PI;
-    const Vector3 sun{std::cos(angle),.8660254f*std::sin(angle),-.5f*std::sin(angle)};
-    const Vector3 direction=cycle?(sun.y>=0?Vector3Negate(sun):sun):Vector3Normalize(kLightDirection);
+    Vector3 sun{1,0,0},moonlight=Vector3Negate(Vector3Normalize(kLightDirection));
+    float lightVisibility=1.f,lunarFill=1.f;
+    bool solarKey=false;
+    if(cycle){
+        using namespace wilds::eaturm;
+        const auto sky=moonSky(viewCamera.position,phase);
+        const Vector3 eye{0,radius+viewCamera.position.y,0};
+        const auto primary=sky.stars[0];
+        sun=Vector3Normalize(Vector3Subtract({primary.x,primary.y,primary.z},eye));
+        moonlight=sky.toInner;
+        const float horizon=-std::acos(radius/(radius+std::max(0.f,viewCamera.position.y)));
+        const float solarAltitude=std::asin(std::clamp(sun.y,-1.f,1.f))-horizon;
+        solarKey=solarAltitude>=0;
+        const float dawn=std::clamp(solarAltitude/.045f,0.f,1.f);
+        lightVisibility=solarKey?dawn*dawn*(3-2*dawn):
+            std::min(1.f,sky.innerVisibility*sky.moonlight[0])*std::clamp(-solarAltitude/.035f,0.f,1.f);
+        lunarFill=std::min(1.f,sky.aboveLimb[0]*sky.moonlight[0]+sky.aboveLimb[1]*sky.moonlight[1]);
+        const float glow=std::min(1.f,sky.moonlight[0]);
+        const float spin=float(spinAngle(phase));
+        SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"siderealAngle"),&spin,SHADER_UNIFORM_FLOAT);
+        SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"lunarGlow"),&glow,SHADER_UNIFORM_FLOAT);
+        SetShaderValueV(skyShader_,GetShaderLocation(skyShader_,"moonBodies"),sky.bodies.data(),SHADER_UNIFORM_VEC4,int(sky.bodies.size()));
+        SetShaderValueV(skyShader_,GetShaderLocation(skyShader_,"moonPoles"),sky.poles.data(),SHADER_UNIFORM_VEC4,2);
+        SetShaderValueV(skyShader_,GetShaderLocation(skyShader_,"stellarBodies"),sky.stars.data(),SHADER_UNIFORM_VEC4,2);
+        SetShaderValueV(skyShader_,GetShaderLocation(skyShader_,"systemPlanets"),sky.planetsFromEye.data(),SHADER_UNIFORM_VEC4,int(sky.planetsFromEye.size()));
+    }
+    SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"lunarDir"),&moonlight,SHADER_UNIFORM_VEC3);
+    const Vector3 toLight=solarKey?sun:moonlight;
+    const Vector3 direction=Vector3Negate(toLight);
+    directionalLight_=Vector3Scale(toLight,lightVisibility);
     const float blend=std::clamp((sun.y+.13f)/.36f,0.f,1.f);
     const float daylight=cycle?blend*blend*(3-2*blend):-1.f;
+    sceneDaylight_=daylight;
     const Rectangle view=settings.Viewport();
     const float scale=GraphicsSettings::ScalePercent[settings.renderScale]*.01f;
     int mode=hardware_.Dlss()?settings.dlss:0;
@@ -900,21 +1041,28 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         SetShaderValue(shader,GetShaderLocation(shader,"stormWind"),&weather.wind,SHADER_UNIFORM_FLOAT);
     const float stormDark=weather.SolarDimming();
     if(settings.clouds==2&&!cloudVolume_)cloudVolume_=MakeCloudVolume();
+    const int cloudMode=settings.clouds==2&&weather.islandClouds?3:settings.clouds;
+    const float altitude=viewCamera.position.y;
+    const float air=cycle?1.f-wilds::atmosphere::spaceFraction(altitude):1.f;
+    const Vector2 orbitalView{cycle?wilds::atmosphere::altitudeBlend(altitude,wilds::atmosphere::lower,wilds::atmosphere::vacuum):0.f,1.f-air*air};
+    SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"orbitalView"),&orbitalView,SHADER_UNIFORM_VEC2);
     const int volumeSlot=15;
     const int skyOnlyClouds=!hasSceneDepth_;
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"mirrorClouds"),&skyOnlyClouds,SHADER_UNIFORM_INT);
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"mirrorEye"),&viewCamera.position,SHADER_UNIFORM_VEC3);
     for(auto shader:{skyShader_,compositeShader_}){
-        SetShaderValue(shader,GetShaderLocation(shader,"cloudMode"),&settings.clouds,SHADER_UNIFORM_INT);
+        SetShaderValue(shader,GetShaderLocation(shader,"cloudMode"),&cloudMode,SHADER_UNIFORM_INT);
         SetShaderValue(shader,GetShaderLocation(shader,"cloudVolume"),&volumeSlot,SHADER_UNIFORM_INT);
     }
-    if(settings.clouds==2){rlActiveTextureSlot(volumeSlot);glBindTexture(GL_TEXTURE_3D,cloudVolume_);rlActiveTextureSlot(0);}
+    if(settings.clouds==2){rlActiveTextureSlot(volumeSlot);gfx::UseVolume(cloudVolume_);rlActiveTextureSlot(0);}
     for(auto shader:{sceneShader_,skyShader_,waterShader_,compositeShader_}){
+        SetShaderValue(shader,GetShaderLocation(shader,"lightVisibility"),&lightVisibility,SHADER_UNIFORM_FLOAT);
         SetShaderValue(shader,GetShaderLocation(shader,"stormDark"),&stormDark,SHADER_UNIFORM_FLOAT);
         SetShaderValue(shader,GetShaderLocation(shader,"skyPigment"),&weather.pigment,SHADER_UNIFORM_VEC3);
         SetShaderValue(shader,GetShaderLocation(shader,"overcast"),&weather.cloud,SHADER_UNIFORM_FLOAT);
         SetShaderValue(shader,GetShaderLocation(shader,"lightning"),&weather.flash,SHADER_UNIFORM_FLOAT);
     }
+    SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"lunarFill"),&lunarFill,SHADER_UNIFORM_FLOAT);
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"outdoorView"),&weather.outdoorView,SHADER_UNIFORM_FLOAT);
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"cloudBanks"),&weather.banks,SHADER_UNIFORM_VEC4);
     const int off=0;
@@ -922,8 +1070,10 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         SetShaderValue(shader,GetShaderLocation(shader,"tileAtlas"),&off,SHADER_UNIFORM_INT);
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"waterSurface"),&off,SHADER_UNIFORM_INT);
     shadowFarCamera_.fovy=cycle?175.f:250.f;
+    const Vector3 shadowUp=std::abs(direction.y)>.999f?Vector3{0,0,1}:Vector3{0,1,0};
+    shadowNearCamera_.up=shadowFarCamera_.up=shadowUp;
     auto snap=[&](Vector3 focus,float span){
-        Vector3 right=Vector3Normalize(Vector3CrossProduct(direction,{0,1,0}));
+        Vector3 right=Vector3Normalize(Vector3CrossProduct(direction,shadowUp));
         Vector3 up=Vector3CrossProduct(right,direction);
         float texel=span/std::max(1,shadowPixels_);
         for(Vector3 axis:{right,up}){
@@ -961,9 +1111,11 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         else fire={0,-5000,0};
     }
     auto bolt=weather.BoltSource();
-    lights.back()=bolt;
-    for(auto shader:{sceneShader_,waterShader_})
+    lights[11]=bolt;
+    for(auto shader:{sceneShader_,waterShader_}){
         SetShaderValue(shader,GetShaderLocation(shader,"boltSource"),&bolt,SHADER_UNIFORM_VEC4);
+        SetShaderValueV(shader,GetShaderLocation(shader,"plasmaLights"),lights.data()+PlasmaLightSlot,SHADER_UNIFORM_VEC4,2);
+    }
     DrawPointShadows(lights,viewCamera.position,settings.shadows,timeSeconds,casterRevision,draw);
     rlSetClipPlanes(.01,1000.);
     const float noClip=-10000.f;
@@ -980,6 +1132,8 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         float nearFog=std::lerp(settings.fog?6.f:1400.f,1.5f,std::min(1.f,weather.cloud*1.9f));
         float farFog=1.f/std::lerp(1.f/clearFar,1.f/(77.f-30.f*weather.storm),weather.cloud*weather.cloud);
         nearFog=std::min(nearFog,farFog*.85f);
+        nearFog=std::lerp(nearFog,1400.f,orbitalView.y);
+        farFog=std::lerp(farFog,1800.f,orbitalView.y);
         postFogFar=farFog;atmosphere_=fog;fogRange_={nearFog,farFog};
         for(auto shader:{sceneShader_,waterShader_}){
             SetShaderValue(shader,GetShaderLocation(shader,"fogColor"),&fog,SHADER_UNIFORM_VEC3);
@@ -1001,7 +1155,7 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     EndTextureMode();
 
     const float waterTime=timeSeconds*kWaterPlayback;
-    if(water)RenderWater(waterTime,daylight,submerged,reflectionWeights,Vector3Negate(direction),viewCamera,draw,water,settings,lights,pools);
+    if(water)RenderWater(waterTime,daylight,submerged,reflectionWeights,toLight,viewCamera,draw,water,settings,lights,pools);
     if(particles&&!submerged&&(!pools||pools->HasParticles())){
         BeginTextureMode(sceneTarget_);BeginMode3D(viewCamera);JitterProjection();particles(copyHasDepth_&&hasSceneDepth_?opaqueCopy_.depth:Texture2D{});EndMode3D();EndTextureMode();
     }
@@ -1017,6 +1171,13 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
                        {0,0,1.f/cell.x,1.f/cell.y},{},0,WHITE);
         EndShaderMode();
         EndTextureMode();
+    }
+    // Camera-visible emission enters HDR after the indirect-light gather.
+    if(bloomOnly){
+        BeginTextureMode(sceneTarget_);BeginMode3D(viewCamera);JitterProjection();
+        rlDisableDepthMask();BeginBlendMode(BLEND_ADDITIVE);
+        bloomOnly();
+        EndBlendMode();rlEnableDepthMask();EndMode3D();EndTextureMode();
     }
     if(settings.bloom) DrawBloom();
 
@@ -1039,8 +1200,7 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         DrawTextureRec(sceneTarget_.texture,{0,0,res.x,-res.y},{0,0},WHITE);
         EndShaderMode();rlEnableColorBlend();EndTextureMode();
         if(targets.output)actorMotion_.Draw(moving_,targets.motion,sceneTarget_.depth.id,targetWidth_,targetHeight_,vp,oldVP_,Vector2Subtract(jitter_,previous),reset);
-        auto light=Vector3Negate(direction);
-        unsigned id=hardware_.Execute(MatrixToFloat(inverse),&light.x,jitter_.x,jitter_.y,std::clamp(timeSeconds-previousFrameTime_,.001f,.2f),reset);
+        unsigned id=hardware_.Execute(MatrixToFloat(inverse),&directionalLight_.x,jitter_.x,jitter_.y,std::clamp(timeSeconds-previousFrameTime_,.001f,.2f),reset);
         if(id)reconstructed.id=id;
         hasHistory_=id!=0;oldVP_=vp;oldJitter_=jitter_;oldEye_=viewCamera.position;oldCycle_=cycle;previousFrameTime_=timeSeconds;
     }else hasHistory_=false;
@@ -1076,9 +1236,24 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         SetShaderValueTexture(compositeShader_,GetShaderLocation(compositeShader_,"diffuseRadiance"),radianceTarget_.texture);
     const int giSamples=hasSceneDepth_ ? 6*settings.bounce : 0;
     const int raySteps[]={0,22,40,64};
-    const int raySamples=hasSceneDepth_ && settings.fog ? raySteps[settings.rays] : 0;
+    const int raySamples=hasSceneDepth_ && settings.fog && orbitalView.y<1.f ? raySteps[settings.rays] : 0;
+    const float atmosphereDensity=1.f-orbitalView.y;
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"atmosphereDensity"),&atmosphereDensity,SHADER_UNIFORM_FLOAT);
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"windTime"),&timeSeconds,SHADER_UNIFORM_FLOAT);
     const int immersed=inLava?2:int(submerged),depthReadable=hasSceneDepth_;
+    if(immersed==1&&depthReadable){
+        const int bedSlot=8,waveSlot=10;
+        const bool hasBed=water&&copyHasDepth_;
+        const unsigned bed=hasBed?opaqueCopy_.depth.id:sceneTarget_.depth.id;
+        const float causticSun=sun.y>0.f&&(!water||hasBed)?daylight*(1.f-stormDark):0.f;
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"causticSun"),&causticSun,SHADER_UNIFORM_FLOAT);
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"opaqueDepth"),&bedSlot,SHADER_UNIFORM_INT);
+        rlActiveTextureSlot(bedSlot);rlEnableTexture(bed);
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"waves"),&waveSlot,SHADER_UNIFORM_INT);
+        rlActiveTextureSlot(waveSlot);rlEnableTexture(waveNormals_.id);rlActiveTextureSlot(0);
+        SetShaderValueMatrix(compositeShader_,GetShaderLocation(compositeShader_,"inverseVP"),MatrixInvert(vp));
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"causticShadows"),&settings.shadows,SHADER_UNIFORM_INT);
+    }
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"eyeDepth"),&immersion,SHADER_UNIFORM_FLOAT);
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"immersed"),&immersed,SHADER_UNIFORM_INT);
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"depthReadable"),&depthReadable,SHADER_UNIFORM_INT);
@@ -1100,10 +1275,9 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         scatter=Vector3Lerp({.074f,.11f,.21f},daylightScatter,daylight);
         if(submerged)scatter=Vector3Multiply(scatter,{.18f,.48f,.57f});
     }
-    scatter=Vector3Scale(Vector3Multiply(scatter,weather.pigment),1-.84f*weather.cloud);
+    scatter=Vector3Scale(Vector3Multiply(scatter,weather.pigment),(1-.84f*weather.cloud)*lightVisibility);
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"shaftColor"),&scatter,SHADER_UNIFORM_VEC3);
-    const Vector3 moon=Vector3Negate(direction);
-    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"moonDirection"),&moon,SHADER_UNIFORM_VEC3);
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"moonDirection"),&toLight,SHADER_UNIFORM_VEC3);
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"giSamples"), &giSamples, SHADER_UNIFORM_INT);
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"raySamples"), &raySamples, SHADER_UNIFORM_INT);
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"sharpness"), &sharpness, SHADER_UNIFORM_FLOAT);
@@ -1161,6 +1335,7 @@ void TitleScene::RenderWater(float time,float daylight,bool submerged,const wild
     if(!opaqueCopy_.id){
         opaqueCopy_=CreateHdrTarget(targetWidth_,targetHeight_,&copyHasDepth_);
         SetTextureFilter(opaqueCopy_.texture,TEXTURE_FILTER_BILINEAR);SetTextureWrap(opaqueCopy_.texture,TEXTURE_WRAP_CLAMP);
+        if(copyHasDepth_)SetTextureWrap(opaqueCopy_.depth,TEXTURE_WRAP_CLAMP);
     }
     const int depth=hasSceneDepth_&&copyHasDepth_;
     rlBindFramebuffer(RL_READ_FRAMEBUFFER,sceneTarget_.id);rlBindFramebuffer(RL_DRAW_FRAMEBUFFER,opaqueCopy_.id);
@@ -1219,19 +1394,8 @@ void TitleScene::EndFrame() {
     if (initialized_) EndDrawing();
 }
 
-void TitleScene::Shutdown() {
-    if(cloudVolume_){glDeleteTextures(1,&cloudVolume_);cloudVolume_=0;}
-    if (!initialized_) return;
-    if(temporalFbo_)rlUnloadFramebuffer(temporalFbo_);
-    actorMotion_.Release();hardware_.Shutdown();UnloadShader(temporal_);
-    for(auto& batch:world_) ReleaseGeneratedModel(batch.model);
-    if(opaqueCopy_.id)UnloadRenderTexture(opaqueCopy_);for(auto& target:waterMirrors_)if(target.id)UnloadRenderTexture(target);
-    UnloadShader(waterShader_);UnloadTexture(waveNormals_);
+void TitleScene::ReleasePlayer(){
     wardrobe_.Release();
-    ReleaseGeneratedModel(cube_);
-    ReleaseGeneratedModel(sphere_);
-    UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_ALBEDO].texture);
-    ReleaseGeneratedModel(skyDome_);
     if(portrait_.id) UnloadRenderTexture(portrait_);
     if (animations_) UnloadModelAnimations(animations_, animationCount_);
     if (hasImportedPlayer_) {
@@ -1247,6 +1411,40 @@ void TitleScene::Shutdown() {
         UnloadModel(importedPlayer_);
         importedPlayer_ = {};
     }
+    wardrobe_={};
+    rig_={};
+    travelerAnimator_={};
+    headBranch_.clear();
+    pose_.clear();
+    clipIndices_.clear();
+    clipNames_.clear();
+    moving_.clear();
+    portrait_={};
+    animations_=nullptr;
+    animationCount_=0;
+    headBone_=rightHandBone_=leftHandBone_=hipBone_=-1;
+    clip_=0;
+    appliedFilter_=-1;
+    hasImportedPlayer_=canDress_=false;
+}
+
+void TitleScene::Shutdown() {
+    if(cloudVolume_){gfx::RemoveVolume(cloudVolume_);cloudVolume_=0;}
+    if (!initialized_) return;
+    if(temporalFbo_)rlUnloadFramebuffer(temporalFbo_);
+    actorMotion_.Release();hardware_.Shutdown();UnloadShader(temporal_);
+    for(auto& batch:world_) ReleaseGeneratedModel(batch.model);
+    if(opaqueCopy_.id)UnloadRenderTexture(opaqueCopy_);for(auto& target:waterMirrors_)if(target.id)UnloadRenderTexture(target);
+    UnloadShader(waterShader_);UnloadTexture(waveNormals_);
+    ReleasePlayer();
+    ReleaseGeneratedModel(cube_);
+    ReleaseGeneratedModel(sphere_);
+    UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_ALBEDO].texture);
+    UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_METALNESS].texture);
+    UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_ROUGHNESS].texture);
+    UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_OCCLUSION].texture);
+    UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_NORMAL].texture);
+    ReleaseGeneratedModel(skyDome_);
     for(auto tile:worldTiles_) if(tile.id) UnloadTexture(tile);
     if (sceneTarget_.id > 0) UnloadRenderTexture(sceneTarget_);
     for(auto& level:bloomLevels_) if(level.id) UnloadRenderTexture(level);

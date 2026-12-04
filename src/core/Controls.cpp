@@ -11,7 +11,7 @@ const std::array<InputAction,Controls::Count> Controls::Defaults{{
     {KEY_Z,0,"Previous color"},{KEY_X,0,"Next color"},{KEY_F2,0,"Rename character"},
     {KEY_W,1,"Move forward"},{KEY_S,3,"Move backward"},{KEY_A,4,"Strafe left"},{KEY_D,2,"Strafe right"},
     {KEY_SPACE,7,"Jump / ascend"},{KEY_LEFT_SHIFT,8,"Sneak / descend"},{KEY_LEFT_CONTROL,16,"Sprint"},
-    {KEY_F,11,"Break block"},{KEY_G,12,"Place block"},{KEY_R,5,"Rekindle shrine"},
+    {KEY_F,11,"Break block"},{KEY_G,12,"Place block"},{KEY_R,5,"Interact / mount or dismount"},
     {KEY_B,9,"Next material"},{KEY_ESCAPE,15,"Pause world"},{KEY_E,13,"Inventory"},{KEY_F5,17,"Change perspective"},{KEY_V,0,"Orbit camera"},{KEY_M,0,"World map"},{KEY_Q,0,"Drop item"},{KEY_T,0,"Open chat"}
 }};
 namespace {

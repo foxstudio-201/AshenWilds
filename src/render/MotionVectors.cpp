@@ -1,7 +1,7 @@
 #include "render/MotionVectors.h"
 #include "raymath.h"
 #include "rlgl.h"
-#include "glad.h"
+#include "render/GraphicsCommands.h"
 
 void MotionVectors::Initialize(){shader_=LoadShader("shaders/actor_motion.vs","shaders/actor_motion.fs");}
 void MotionVectors::Draw(const MovingMeshes& actors,unsigned motion,unsigned depth,int w,int h,
@@ -30,12 +30,9 @@ void MotionVectors::Draw(const MovingMeshes& actors,unsigned motion,unsigned dep
             else rlDrawVertexArray(0,mesh.vertexCount);
             rlDisableVertexAttribute(8);rlDisableVertexArray();rlDisableVertexBuffer();
         }
-        // Capture the exact deformed buffer used by this draw, including skin, hair and cloth.
-        glBindBuffer(GL_COPY_READ_BUFFER,mesh.vboId[0]);glBindBuffer(GL_COPY_WRITE_BUFFER,entry.positions);
-        glCopyBufferSubData(GL_COPY_READ_BUFFER,GL_COPY_WRITE_BUFFER,0,0,bytes);
+        gfx::CopyPositions(mesh.vboId[0],entry.positions,bytes);
         entry.world=actor.world;entry.frame=frame_;
     }
-    glBindBuffer(GL_COPY_READ_BUFFER,0);glBindBuffer(GL_COPY_WRITE_BUFFER,0);
     rlDisableTexture();rlDisableShader();rlEnableBackfaceCulling();rlEnableColorBlend();EndTextureMode();
 }
 void MotionVectors::Release(){

@@ -14,8 +14,11 @@ public:
     static bool Underwater(const VoxelWorld& world,float x,float y,float z);
     static bool InLava(const VoxelWorld& world,float x,float y,float z);
     static bool Overlaps(const Traveler& p,Cell b,Block type=Block::Stone);
+    static bool ClearBody(const VoxelWorld& world,float x,float y,float z,float radius,float height);
+    static constexpr float BodyRadius=.30f;
     float VerticalSpeed() const{return vy_;}
     bool Grounded() const {return grounded_;}
+    bool Sprinting() const {return sprintLatch_;}
     WaterMotion Swimming() const {return waterMotion_;}
     float stride=0, speed=0;
 private:
