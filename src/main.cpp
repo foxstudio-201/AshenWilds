@@ -3,6 +3,10 @@
 #include "render/TitleScene.h"
 #include "ui/TitleScreen.h"
 #include "rlgl.h"
+#include "core/DiscordPresence.h"
+#ifdef _WIN32
+#include "windows/GameWindowIcon.h"
+#endif
 
 #include <filesystem>
 #include <exception>
@@ -98,11 +102,18 @@ static int RunGame(int argc, char** argv) {
     unsigned flags = FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT;
     if (replay || !heldCatalog.empty()) flags |= FLAG_WINDOW_HIDDEN | FLAG_WINDOW_ALWAYS_RUN;
     SetConfigFlags(flags);
+#ifdef _WIN32
+    IdentifyGameProcess();
+#endif
     InitWindow(1280, 720, "The Ashen Wilds");
     if (!IsWindowReady()) return 3;
     SetWindowMinSize(800, 540);
-    Image icon = LoadImage("assets/branding/AshenWilds.png");
-    if (IsImageValid(icon)) { SetWindowIcon(icon); UnloadImage(icon); }
+#ifdef _WIN32
+    ApplyGameWindowIcon(GetWindowHandle());
+#else
+    Image icon=LoadImage("assets/branding/AshenWilds.png");
+    if(IsImageValid(icon)){SetWindowIcon(icon);UnloadImage(icon);}
+#endif
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
 
@@ -134,7 +145,8 @@ static int RunGame(int argc, char** argv) {
         return 4;
     }
     TitleScreen title(scene, graphics);
-    title.Initialize(profileDirectory/"character.name",!replay || resumeReplay);
+    title.Initialize(profileDirectory/"character.name",replay?captures/prefs:prefs,!replay || resumeReplay);
+    DiscordPresence presence;
     std::vector<AutomationEvent> events;
     PerformanceStats stats;
     unsigned int frame = 0, event = 0, shots = 0;
@@ -150,6 +162,7 @@ static int RunGame(int argc, char** argv) {
         if(IsKeyPressed(KEY_F3))graphics.showFps=!graphics.showFps;
         const double frameStart=GetTime();
         title.Update(replay ? 1.0f/60.0f : GetFrameTime(), mods);
+        if(!replay)presence.Update(title,graphics.discordPresence!=0);
         const double afterUpdate=GetTime();
         if(graphics.showFps)stats.Sample(afterUpdate,(afterUpdate-frameStart)*1000,scene.Hardware());
         else stats.Reset();
@@ -200,6 +213,7 @@ static int RunGame(int argc, char** argv) {
         if(!graphics.borderless) { graphics.windowWidth=GetScreenWidth(); graphics.windowHeight=GetScreenHeight(); }
         graphics.Save(file);
     }
+    presence.Stop();
     stats.ReleaseGpu();
     title.Shutdown();
     scene.Shutdown();

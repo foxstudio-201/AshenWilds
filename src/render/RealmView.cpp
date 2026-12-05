@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <span>
 #include <condition_variable>
 #include <deque>
 #include <thread>
@@ -23,6 +24,11 @@
 namespace wilds {
 namespace {
 constexpr Cell outward[]={{0,1,0},{0,-1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0}};
+constexpr float PlaceDuration=.24f;
+Block meshedBlock(const VoxelWorld& w,Cell p,std::span<const Cell> appearing){
+    if(std::find(appearing.begin(),appearing.end(),p)!=appearing.end())return Block::Air;
+    return w.Get(p.x,p.y,p.z);
+}
 constexpr int corners[][4]={{3,7,6,2},{0,1,5,4},{0,3,2,1},{5,6,7,4},{4,7,3,0},{1,2,6,5}};
 constexpr Vector3 cube[]={{0,0,0},{1,0,0},{1,1,0},{0,1,0},{0,0,1},{1,0,1},{1,1,1},{0,1,1}};
 struct MineralFrame {Matrix rotation;std::array<int,6> originalFace;};
@@ -59,8 +65,23 @@ int ringTile(Block b){return ForestBlock(b)?barkTile(b)+1:12;}
 int leafTile(Block b){return ForestBlock(b)?barkTile(b)+2:b==Block::Pine?8:7;}
 constexpr std::array<Block,5> canopySpecies{Block::Leaves,Block::Pine,ForestPiece(TreeSpecies::Fir,1),ForestPiece(TreeSpecies::Elder,1),ForestPiece(TreeSpecies::Cherry,1)};
 int canopySpeciesIndex(Block b){return ForestBlock(b)?2+int(SpeciesOf(b)):int(b==Block::Pine);}
-constexpr int fullCanopyChunks=1,modelCanopyChunks=8;
-int canopyChunk(float coordinate){return int(std::floor(coordinate/Chunk));}
+std::vector<BlockModel> foliageCards(const BlockModel& model){
+    std::vector<BlockModel> cards;
+    for(const auto& tri:model){
+        auto adjoining=[&](const BlockModel& card){
+            for(const auto& t:card){
+                if(std::abs(Vector3DotProduct(tri.vertices[0].normal,t.vertices[0].normal))<.999f)continue;
+                int common=0;
+                for(const auto& a:tri.vertices)for(const auto& b:t.vertices)if(Vector3DistanceSqr(a.position,b.position)<1e-8f){++common;break;}
+                if(common>=2)return true;
+            }
+            return false;
+        };
+        auto card=std::find_if(cards.begin(),cards.end(),adjoining);
+        if(card==cards.end())cards.push_back({tri});else card->push_back(tri);
+    }
+    return cards;
+}
 const Matrix& canopyRotation(unsigned turn){
     static const auto rotations=[]{
         std::array<Matrix,16> result;
@@ -182,6 +203,29 @@ struct Batch {
     void Quad(const std::array<Vector3,4>& p,int tile,Color tint,bool reverse=false,std::array<float,4> ao={1,1,1,1}){
         QuadColored(p,tile,{tint,tint,tint,tint},reverse,ao);
     }
+    void Fragments(int form,Cell cell,Color tint,bool cave=false){
+        unsigned part=0;
+        for(auto box:ModelBoxes(StoneFragments,form)){
+            const Vector3 lo{box.x0,box.y0,box.z0},extent{box.x1-box.x0,box.y1-box.y0,box.z1-box.z0};
+            for(int f=0;f<6;++f){
+                std::array<Vector3,4> pts;
+                for(int j=0;j<4;++j){
+                    const auto v=Vector3Add(lo,Vector3Multiply(cube[corners[f][j]],extent));
+                    pts[j]={cell.x+v.x,cell.y+v.y,cell.z+v.z};
+                }
+                // Sample each face at the same texel density, inside one of four stone swatches.
+                const uint32_t h=Hash(form,f,part+757);
+                const int swatch=(form+int(part/2))%4;
+                const int width=std::clamp(int(std::round(Vector3Distance(pts[0],pts[3])*112)),1,62);
+                const int height=std::clamp(int(std::round(Vector3Distance(pts[0],pts[1])*112)),1,62);
+                const int u=64*(swatch%2)+1+int(h%(63-width));
+                const int v=64*(swatch/2)+1+int((h>>11)%(63-height));
+                QuadColored(pts,WorkshopAssets[1].tile,{tint,tint,tint,tint},false,{1,1,1,1},
+                            {u/128.f,v/128.f,width/128.f,height/128.f},cave);
+            }
+            ++part;
+        }
+    }
     void Face(Cell p,int face,int tile,Color tint,float top=1.f,float bottom=0.f,std::array<float,4> ao={1,1,1,1}){
         std::array<Vector3,4> points;for(int i=0;i<4;++i){auto v=cube[corners[face][i]];points[i]={p.x+v.x,p.y+(v.y?top:bottom),p.z+v.z};}
         Quad(points,tile,tint,false,ao);
@@ -197,6 +241,23 @@ struct Batch {
             if(tile==7||tile==8||tile==56||tile==59||tile==62||(tile>=9&&tile<=11)||tile==23||tile==24||(tile>=26&&tile<=36))tint.a=static_cast<unsigned char>(255*std::clamp(v.position.y,0.f,1.f));
             color.push_back(tint);tangent.push_back({0,0,0,1});
         }
+    }
+    void FoliageCard(const BlockModel& card,int tile,bool leaf=false){
+        if(card.empty())return;
+        std::vector<Vector3> cardPoints;
+        for(const auto& triangle:card)for(const auto& vertex:triangle.vertices){
+            auto p=vertex.position;
+            if(std::none_of(cardPoints.begin(),cardPoints.end(),[&](Vector3 q){return Vector3DistanceSqr(p,q)<1e-8f;}))
+                cardPoints.push_back(p);
+        }
+        // The grass hinge is its bottom edge. A leaf is attached at the edge nearest the branch.
+        auto rank=[&](Vector3 p){return leaf?Vector3DistanceSqr(p,{0,.5f,0}):p.y;};
+        std::stable_sort(cardPoints.begin(),cardPoints.end(),[&](Vector3 a,Vector3 b){return rank(a)<rank(b);});
+        const Vector3 origin{.5f,0,.5f};
+        auto hinge=Vector3Add(origin,Vector3Scale(Vector3Add(cardPoints.front(),cardPoints[std::min<size_t>(1,cardPoints.size()-1)]),.5f));
+        size_t start=tangent.size();
+        Plant(card,origin,tile,WHITE);
+        std::fill(tangent.begin()+start,tangent.end(),Vector4{hinge.x,hinge.y,hinge.z,-.5f});
     }
     void Timber(const BlockModel& mesh,Cell p,bool cap=true,bool base=true,Block log=Block::Wood){
         for(const auto& tri:mesh){
@@ -236,6 +297,7 @@ struct Batch {
 };
 struct MiningAssets {
     std::map<Block,BlockModel> items;
+    BlockModel steelBody,steelDoor,steelGlass,firewood;
     std::array<std::array<BlockModel,6>,MineralCount> faces;
     MiningAssets(){
         BlockLibrary library("assets/models/blocks","mining.txt");
@@ -258,7 +320,7 @@ struct MiningAssets {
             }
         }
         for(const auto& tool:Tools){
-            if(tool.id==DragonStaff)continue;
+            if(tool.id==DragonStaff||tool.id==KnappingHammer||tool.id==SmithingHammer)continue;
             if(tool.id==StoneAxe||tool.id==WoodenClub){
                 auto file=std::filesystem::path("assets/models/mobs/goblin")/(std::string(tool.model)+".mesh");
                 items[tool.id]=LoadItemMesh(file,tool.id==StoneAxe?124:125);
@@ -271,7 +333,14 @@ struct MiningAssets {
                 v.uv.y=(112.f+v.uv.y*15.f)/127.f;
             }
         }
-        for(const auto& egg:SpawnEggs)items[egg.item]=LoadItemMesh("assets/models/items/spawn_egg.mesh",egg.tile);
+        for(const auto& egg:SpawnEggs){
+            auto& mesh=items[egg.item]=LoadItemMesh("assets/models/items/spawn_egg.mesh",egg.tile);
+            int index=int(egg.species);
+            for(auto& tri:mesh)for(auto& v:tri.vertices){
+                v.uv.x=(index%2*64+v.uv.x*63)/127;
+                v.uv.y=(index/2*32+v.uv.y*31)/127;
+            }
+        }
         for(int idx=0;idx<DragonCount+HatchCount;++idx){
             bool spawn=idx<DragonCount;
             auto path=std::filesystem::path("assets/models/items/spawn_egg.mesh");
@@ -279,12 +348,24 @@ struct MiningAssets {
                 auto egg=std::filesystem::path(HatchTexture(idx-DragonCount)).filename().string();
                 path=std::filesystem::path("assets/models/mobs/dragon")/(egg+".mesh");
             }
-            auto& model=items[spawn?DragonSpawnItem(idx):DragonHatchItem(idx-DragonCount)]=LoadItemMesh(path,127);
+            auto& model=items[spawn?DragonSpawnItem(idx):DragonHatchItem(idx-DragonCount)]=LoadItemMesh(path,DragonEggTile(idx));
             for(auto& triangle:model)for(auto& v:triangle.vertices){
-                v.uv.x=(idx%4*32+std::clamp(v.uv.x,0.f,1.f)*31)/127.f;
-                v.uv.y=(idx/4*16+std::clamp(v.uv.y,0.f,1.f)*15)/127.f;
+                v.uv.x=(DragonEggLeft(idx)+std::clamp(v.uv.x,0.f,1.f)*31)/127.f;
+                v.uv.y=(DragonEggTop(idx)+std::clamp(v.uv.y,0.f,1.f)*15)/127.f;
             }
         }
+        for(auto a:WorkshopAssets)
+            items[a.item]=LoadItemMesh(std::filesystem::path("assets/models/items/workshop")/(std::string(a.model)+".mesh"),a.tile);
+        auto parts=std::filesystem::path("assets/models/items/workshop");
+        items[ForgePlan]=LoadItemMesh(parts/"forge_blueprint.mesh",118);
+        for(int i=int(FirstForged);i<=int(LastItem);++i)items[Block(i)]=items.at(ForgeBase(Block(i)));
+        steelBody=items.at(SteelFurnace);
+        steelDoor=LoadItemMesh(parts/"steel_furnace_door.mesh",117);
+        steelGlass=LoadItemMesh(parts/"steel_furnace_glass.mesh",121);
+        firewood=LoadItemMesh(parts/"kiln_logs.mesh",114);
+        auto& closed=items.at(SteelFurnace);
+        closed.insert(closed.end(),steelDoor.begin(),steelDoor.end());
+        closed.insert(closed.end(),steelGlass.begin(),steelGlass.end());
         items[WoodBucket]=load("wood_bucket");
         auto water=load("bucket_water");
         for(int units=1;units<=Full;++units){
@@ -301,12 +382,10 @@ struct MiningAssets {
     }
 };
 const MiningAssets& miningAssets(){static const MiningAssets assets;return assets;}
-Color biomeTint(Habitat habitat,bool canopy,Color base=WHITE){
-    auto rgb=VegetationTint(habitat,canopy);
+Color biomeTint(std::array<unsigned char,3> rgb,Color base=WHITE){
     return {static_cast<unsigned char>(base.r*rgb[0]/255),static_cast<unsigned char>(base.g*rgb[1]/255),static_cast<unsigned char>(base.b*rgb[2]/255),base.a};
 }
-void instanceTint(Matrix& pose,Habitat habitat,bool canopy){
-    auto rgb=VegetationTint(habitat,canopy);
+void instanceTint(Matrix& pose,std::array<unsigned char,3> rgb){
     pose.m3=rgb[0]/255.f;pose.m7=rgb[1]/255.f;pose.m11=rgb[2]/255.f;
 }
 float cactusAngle(Block b){return IsCactusArm(b)?(int(b)-int(CactusArm))*PI*.5f:0.f;}
@@ -314,7 +393,9 @@ int plantTile(Block b){return PlantModels[PlantIndex(b)].tile;}
 Matrix plantShape(Block type,uint32_t hash){
     const float width=.67f+((hash>>16)%20)*.013f;
     const float height=PlantModels[PlantIndex(type)].authoredHeight>0.f?1.f:width;
-    return MatrixMultiply(MatrixScale(width,height,width),MatrixRotateY((hash%71)*.087f));
+    auto turn=MatrixMultiply(MatrixScale(width,height,width),MatrixRotateY((hash%71)*.087f));
+    const float dx=(int((hash>>6)&31)-15.5f)*.015f,dz=(int((hash>>23)&31)-15.5f)*.015f;
+    return MatrixMultiply(turn,MatrixTranslate(dx,0,dz));
 }
 struct CaveLightField {
     std::unordered_map<int64_t,voxel_light::Packed> levels;
@@ -579,6 +660,11 @@ void litFace(Batch& batch,const VoxelWorld& w,const CaveLightField& field,Cell p
     }
 }
 int tileFor(Block b,int f){
+    if(KilnPart(b))return SteelPart(b)?117:114;
+    if(AnvilPart(b))return 123;
+    if(b==Cobblestone)return 120;
+    if(BenchPart(b))return WorkshopAssets[0].tile;
+    if(b==StoneFragments)return WorkshopAssets[1].tile;
     if(int i=MineralIndex(b);i>=0)return i<4?2:3;
     b=BuildingMaterial(b);
     if(IsGroundMaterial(b)){
@@ -608,21 +694,33 @@ void cactusGeometry(Batch& batch,const std::array<BlockModel,3>& cacti,const Des
     if(type==FloweringCrown)batch.Plant(desert.blossom,pivot,50,WHITE);
     if(type==FruitingCrown)batch.Plant(desert.fruit,pivot,51,WHITE);
 }
-void slabGeometry(Batch& batch,const BlockModel& model,Block type,Cell p,Color tint,const VoxelWorld* world=nullptr){
-    for(const auto& tri:model){
-        const auto n=tri.vertices[0].normal;
-        const int face=n.y>.5f?0:n.y<-.5f?1:n.z<-.5f?2:n.z>.5f?3:n.x<0?4:5;
-        if(world&&face!=0){
-            auto d=outward[face];Block adjacent=world->Get(p.x+d.x,p.y+d.y,p.z+d.z);
-            if(SlabFor(adjacent)!=Block::Air||(face>=2&&IsSlab(adjacent)))continue;
+void slabGeometry(Batch& batch,Block type,Cell p,Color tint,const VoxelWorld* world=nullptr,std::span<const Cell> appearing={}){
+    Vector3 lo{},hi{1,1,1};
+    switch(FormOf(type)){
+        case SlabForm::Bottom:hi.y=.5f;break;
+        case SlabForm::Top:lo.y=.5f;break;
+        case SlabForm::West:hi.x=.5f;break;
+        case SlabForm::East:lo.x=.5f;break;
+        case SlabForm::North:hi.z=.5f;break;
+        case SlabForm::South:lo.z=.5f;break;
+        default:break;
+    }
+    for(int f=0;f<6;++f){
+        if(world&&!SlabCoversFace(type,f^1)){
+            auto d=outward[f];Block other=meshedBlock(*world,{p.x+d.x,p.y+d.y,p.z+d.z},appearing);
+            if(IsSlab(other)?(SlabCoversFace(other,f^1)||FormOf(other)==FormOf(type)):
+                (PairedSlab(other)||SlabFor(other)!=Block::Air))continue;
         }
-        const int tile=tileFor(type,face);
-        for(const auto& v:tri.vertices){
-            batch.positions.push_back({p.x+.5f+v.position.x,p.y+v.position.y,p.z+.5f+v.position.z});
-            batch.normals.push_back(v.normal);
-            batch.tex.push_back({(tile%4*128+.5f+127*v.uv.x)/512,(tile/4*128+.5f+127*v.uv.y)/4096});
-            batch.color.push_back(face==1?WHITE:tint);batch.tangent.push_back({0,0,0,1});
+        std::array<Vector3,4> points;
+        for(int j=0;j<4;++j){
+            auto v=cube[corners[f][j]];
+            points[j]={p.x+(v.x?hi.x:lo.x),p.y+(v.y?hi.y:lo.y),p.z+(v.z?hi.z:lo.z)};
         }
+        float u=f<4?(f==3?1-hi.x:lo.x):(f==4?1-hi.z:lo.z);
+        float v=f==0?1-hi.z:f==1?lo.z:1-hi.y;
+        Rectangle uv{u,v,f<4?hi.x-lo.x:hi.z-lo.z,f<2?hi.z-lo.z:hi.y-lo.y};
+        Color color=f==1?WHITE:tint;
+        batch.QuadColored(points,tileFor(type,f),{color,color,color,color},false,{1,1,1,1},uv);
     }
 }
 void jointGeometry(Batch& batch,Block type,Cell p){
@@ -677,7 +775,7 @@ Matrix tumbleweedPose(const Tumbleweed& t){
     auto turn=MatrixRotate({VoxelWorld::WindZ,0,-VoxelWorld::WindX},t.roll);
     return MatrixMultiply(MatrixMultiply(MatrixTranslate(0,-.4f,0),turn),MatrixTranslate(t.x,t.y+.4f,t.z));
 }
-Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& oreGlow,std::vector<CanopyCell>& canopy,std::array<std::vector<Matrix>,PlantCount>& vegetation,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,3>& cacti,const DesertModels& desert,const std::optional<Cell>& shaking,std::vector<SceneryProp>* props=nullptr,Batch* moving=nullptr){
+Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& oreGlow,std::vector<CanopyCell>& canopy,std::array<std::vector<Matrix>,PlantCount>& vegetation,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,3>& cacti,const DesertModels& desert,const std::optional<Cell>& shaking,std::vector<SceneryProp>* props=nullptr,Batch* moving=nullptr,std::span<const Cell> appearing={},std::map<Block,std::vector<Matrix>>* branches=nullptr){
     for(auto& list:vegetation)list.clear();
     canopy.clear();
     std::unordered_map<VoxelWorld::KeyType,unsigned char> exposure;
@@ -685,13 +783,23 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
         auto [it,inserted]=exposure.try_emplace(VoxelWorld::Key(p.x,p.y,p.z),0);
         if(inserted)for(int f=0;f<6;++f){
             auto d=outward[f];Cell q{p.x+d.x,p.y+d.y,p.z+d.z};
-            Block n=w.Get(q.x,q.y,q.z);
+            Block n=meshedBlock(w,q,appearing);
             if(shaking==q||(!IsCanopy(n)&&(!BlocksLight(n)||IsSlab(n)||IsStair(n)||IsTrunk(n)||TreePart(n)||IsCactus(n))))
                 it->second|=1<<f;
         }
         return it->second;
     };
     Batch b;auto origin=w.ChunkOrigin(ch);int ox=origin.x,oz=origin.z;auto caveLight=caveLightField(w,ch);
+    constexpr int habitatSide=Chunk/4+2;
+    std::array<Habitat,habitatSide*habitatSide> habitats;
+    for(int z=0;z<habitatSide;++z)for(int x=0;x<habitatSide;++x)habitats[z*habitatSide+x]=w.At(ox+4*x,oz+4*z).habitat;
+    auto pigment=[&](float x,float z,bool leaves){
+        return BlendedVegetation(x,z,leaves,[&](int gx,int gz){
+            int i=(gx-ox)/4,j=(gz-oz)/4;
+            if(i>=0&&i<habitatSide&&j>=0&&j<habitatSide)return habitats[j*habitatSide+i];
+            return w.At(gx,gz).habitat;
+        });
+    };
     auto crystals=[&](Batch& batch,Cell p,Block block,int face,bool cave,bool local=false){
         int index=MineralIndex(block);
         if(index<0)return;
@@ -719,15 +827,31 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             }
         }
     }
-    auto block=[&](Cell p){auto type=w.Get(p.x,p.y,p.z);if(type==Block::Air||type==TerrainLava||BuildingMaterial(type)==CrystalIce||(shaking&&p==*shaking))return;
+    auto block=[&](Cell p){auto type=meshedBlock(w,p,appearing);if(type==Block::Air||type==TerrainLava||BuildingMaterial(type)==CrystalIce||(shaking&&p==*shaking))return;
+        if(StationPart(type)){
+            if(StationIndex(type)==0){
+                int facing=StationFacing(type);
+                auto rotation=MatrixRotateY(StationFacing(type)*PI*.5f);
+                b.Authored(SteelPart(type)?miningAssets().steelBody:miningAssets().items.at(StationItem(type)),{p.x+.5f*StationWidth(type,facing),float(p.y),p.z+.5f*StationDepth(type,facing)},WHITE,false,&rotation);
+            }
+            return;
+        }
+        if(type==StoneFragments){
+            Vector3 pivot{p.x+.5f,float(p.y),p.z+.5f};
+            bool cave=p.y<w.At(p.x,p.z).height;
+            b.Fragments(FragmentForm(w.recipe.seed,p),p,cave?caveLightColor(caveLight,pivot):WHITE,cave);return;
+        }
         auto hash=Hash(p.x,p.z,uint32_t(w.recipe.seed));float var=.94f+(hash%12)*.006f;
+        if(branches&&TreePart(type)){
+            (*branches)[type].push_back(MatrixTranslate(float(p.x),float(p.y),float(p.z)));return;
+        }
         if(props&&(TreePart(type)||IsTrunk(type)||IsCactus(type)||IsSlab(type)||IsStair(type))){props->push_back({type,p});return;}
         if(IsTorch(type))return;
         if(IsSlab(type)||IsStair(type)){
-            Color tint=BuildingMaterial(type)==Block::Grass?biomeTint(w.At(p.x,p.z).habitat,false):WHITE;
+            Color tint=BuildingMaterial(type)==Block::Grass?biomeTint(pigment(p.x+.5f,p.z+.5f,false)):WHITE;
             auto first=b.positions.size();
             if(IsStair(type))stairGeometry(b,desert.stairs,type,p);
-            else slabGeometry(b,desert.slab,type,p,tint,&w);
+            else slabGeometry(b,type,p,tint,&w,appearing);
             if(p.y<=w.At(p.x,p.z).height)for(size_t i=first;i<b.positions.size();++i){
                 b.color[i]=caveLightColor(caveLight,Vector3Add(b.positions[i],Vector3Scale(b.normals[i],.5f)));
                 b.tangent[i].x=1;
@@ -741,7 +865,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
         if(IsTrunk(type)||TreePart(type)){
             const auto first=b.positions.size();
             if(IsTrunk(type))
-                b.Timber(treeParts[2],p,w.Get(p.x,p.y+1,p.z)!=type||shaking==Cell{p.x,p.y+1,p.z},w.Get(p.x,p.y-1,p.z)!=type||shaking==Cell{p.x,p.y-1,p.z},type);
+                b.Timber(treeParts[2],p,meshedBlock(w,{p.x,p.y+1,p.z},appearing)!=type||shaking==Cell{p.x,p.y+1,p.z},meshedBlock(w,{p.x,p.y-1,p.z},appearing)!=type||shaking==Cell{p.x,p.y-1,p.z},type);
             else if(IsTimberJoint(type))jointGeometry(b,type,p);
             else{
                 auto shape=BranchMesh(type);int id=int(shape)-int(Block::BranchE);
@@ -759,7 +883,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             int kind=PlantIndex(type);
             auto transform=MatrixMultiply(MatrixTranslate(-.5f,0,-.5f),plantShape(type,hash));
             auto pose=MatrixMultiply(transform,MatrixTranslate(p.x+.5f,float(p.y),p.z+.5f));
-            instanceTint(pose,w.At(p.x,p.z).habitat,false);vegetation[kind].push_back(pose);return;
+            instanceTint(pose,pigment(p.x+.5f,p.z+.5f,false));vegetation[kind].push_back(pose);return;
         }
         if(IsCanopy(type)){
             const auto sides=exposedSides(p);
@@ -768,7 +892,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             const int value=(IsCanopy(w.Get(p.x,p.y+1,p.z))?164:211)+int(hash%22);
             auto tintFor=[&](Block species){
                 if(species==ForestPiece(TreeSpecies::Cherry,1))return Color{(unsigned char)value,(unsigned char)(value*.94f),(unsigned char)value,255};
-                return biomeTint(w.At(p.x,p.z).habitat,true,{(unsigned char)(value*.85f),(unsigned char)value,(unsigned char)(value*.84f),255});
+                return biomeTint(pigment(p.x+.5f,p.z+.5f,true),{(unsigned char)(value*.85f),(unsigned char)value,(unsigned char)(value*.84f),255});
             };
             const auto tint=tintFor(type);
             canopy.push_back({p,type,tint,sides,static_cast<unsigned char>(variation&15)});
@@ -781,7 +905,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
                     if(!IsCanopy(inner)||exposedSides(q))continue;
                     b.Face(q,f^1,leafTile(inner),tintFor(inner));
                 }
-                const Vector4 proxy{0,0,0,outer?-2.f:-3.f};
+                const Vector4 proxy{p.x+.5f,p.y+.5f,p.z+.5f,outer?-2.f:-3.f};
                 std::fill(b.tangent.end()-6,b.tangent.end(),proxy);
             }
             return;
@@ -789,7 +913,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
         
         for(int f=0;f<6;++f){auto d=outward[f];int x=p.x+d.x,y=p.y+d.y,z=p.z+d.z;
             if(!VoxelWorld::Inside(x,y,z))continue;
-            auto adj=w.Get(x,y,z);if(BlocksLight(adj)&&!IsCanopy(adj)&&!TreePart(adj)&&!IsTrunk(adj)&&!IsCactus(adj)&&!IsStair(adj)&&(!IsSlab(adj)||f==0))continue;
+            auto adj=meshedBlock(w,{x,y,z},appearing);if(BlocksLight(adj)&&!IsCanopy(adj)&&!TreePart(adj)&&!IsTrunk(adj)&&!IsCactus(adj)&&!IsStair(adj)&&(!IsSlab(adj)||SlabCoversFace(adj,f^1)))continue;
             unsigned char n=static_cast<unsigned char>(std::clamp(248.f*var,0.f,255.f));
             int tile=tileFor(type,f);
             if(f==0 && type==Block::Flagstone && p==w.FirePit())tile=20;
@@ -798,8 +922,17 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             if(cave)litFace(b,w,caveLight,p,f,tile);
             else{
                 Color tint{n,n,n,255};
-                if(type==Block::Grass&&f!=1)tint=biomeTint(w.At(p.x,p.z).habitat,false,tint);
-                b.Face(p,f,tile,tint,1.f,0.f,faceAmbientOcclusion(w,p,f));
+                auto ao=faceAmbientOcclusion(w,p,f);
+                if(type==Block::Grass&&f!=1){
+                    std::array<Vector3,4> points;
+                    std::array<Color,4> colors;
+                    for(int i=0;i<4;++i){
+                        const auto v=cube[corners[f][i]];
+                        points[i]={p.x+v.x,p.y+v.y,p.z+v.z};
+                        colors[i]=biomeTint(pigment(points[i].x,points[i].z,false),tint);
+                    }
+                    b.QuadColored(points,tile,colors,false,ao);
+                }else b.Face(p,f,tile,tint,1.f,0.f,ao);
             }}
     };
     const auto& extras=w.Extras(ch);
@@ -809,13 +942,16 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
         auto caveFace=[&](int y,int f){
             Cell faceCell{x,y,z};
             if((shaking&&faceCell==*shaking)||y>=low||y<=Bottom||extras.contains(VoxelWorld::Key(x,y,z)))return;
-            Block material=w.Get(x,y,z);if(!IsSolid(material)||BuildingMaterial(material)==CrystalIce)return;
-            auto d=outward[f];if(BlocksLight(w.Get(x+d.x,y+d.y,z+d.z)))return;
+            Block material=meshedBlock(w,faceCell,appearing);if(!IsSolid(material)||BuildingMaterial(material)==CrystalIce)return;
+            auto d=outward[f];if(BlocksLight(meshedBlock(w,{x+d.x,y+d.y,z+d.z},appearing)))return;
             litFace(b,w,caveLight,faceCell,f,tileFor(material,f));
             crystals(b,faceCell,material,f,true);
         };
         const auto& own=w.CavesAt(x,z);
-        for(auto span:own){caveFace(span.bottom-1,0);caveFace(span.top+1,1);}
+        for(auto span:own){
+            caveFace(span.bottom-1,0);caveFace(span.top+1,1);
+            if(span.bottom<low&&!extras.contains(VoxelWorld::Key(x,span.bottom,z))&&w.Get(x,span.bottom,z)==StoneFragments)block({x,span.bottom,z});
+        }
         for(int f=2;f<6;++f){auto d=outward[f];
             for(auto span:w.CavesAt(x+d.x,z+d.z)){
                 int y=span.bottom,end=std::min<int>(span.top,low-1);
@@ -830,7 +966,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
         for(int y=low;y<=c.height;++y)if(!extras.contains(VoxelWorld::Key(x,y,z)))block({x,y,z});
         if(!extras.contains(VoxelWorld::Key(x,c.height+1,z))){
             auto above=w.Get(x,c.height+1,z);
-            if(IsPlant(above)||IsSlab(above))block({x,c.height+1,z});
+            if(IsPlant(above)||IsSlab(above)||above==StoneFragments)block({x,c.height+1,z});
         }
     }
     for(auto k:extras)block(VoxelWorld::Decode(k));
@@ -838,7 +974,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
         float height=w.LavaHeight(p);if(height<=0)continue;
         for(int f:{0,2,3,4,5}){
             auto d=outward[f];Cell q{p.x+d.x,p.y+d.y,p.z+d.z};
-            if(IsSolid(w.Get(q.x,q.y,q.z)))continue;
+            if(IsSolid(meshedBlock(w,q,appearing)))continue;
             float neighbor=w.LavaHeight(q);
             if(f==0?neighbor==0:neighbor<height)b.Face(p,f,69,WHITE,height,neighbor);
         }
@@ -849,7 +985,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             for(int f=0;f<6;++f){
                 Cell d=outward[f],adj{s.x+d.x,s.y+d.y,s.z+d.z};
                 if(adj.x<ox||adj.z<oz||adj.x>=ox+Chunk||adj.z>=oz+Chunk)continue;
-                Block side=w.Get(adj.x,adj.y,adj.z);
+                Block side=meshedBlock(w,adj,appearing);
                 if(!IsSolid(side)||TreePart(side)||IsCanopy(side)||IsTrunk(side)||IsCactus(side)||IsSlab(side)||IsStair(side))continue;
                 int face=f^1;int tile=tileFor(side,face);
                 if(face==0&&side==Block::Flagstone&&adj==w.FirePit())tile=20;
@@ -866,23 +1002,25 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
     if(moving&&shaking)bakeRadiance(*moving,caveLight,{float(shaking->x),float(shaking->y),float(shaking->z)});
     return b;
 }
-Batch waterGeometry(const VoxelWorld& w,int ch,std::map<float,int>* surfaceAreas=nullptr){Batch b;
+Batch waterGeometry(const VoxelWorld& w,int ch,ReflectiveSurfaces* surfaceAreas=nullptr,std::span<const Cell> appearing={}){Batch b;
     for(Cell p:w.ReflectiveIceCells(ch)){
-        Block ice=w.Get(p.x,p.y,p.z);
+        Block ice=meshedBlock(w,p,appearing);
+        if(ice==Block::Air)continue;
         int tile=tileFor(BuildingMaterial(ice),0);
         if(!IsStair(ice)&&!IsSlab(ice)){
             for(int face=0;face<6;++face){
                 auto d=outward[face];
-                Block other=w.Get(p.x+d.x,p.y+d.y,p.z+d.z);
-                if(IsSolid(other)&&!IsStair(other)&&!IsSlab(other)&&(ice==CrystalIce?other==CrystalIce:other!=CrystalIce))continue;
+                Block other=meshedBlock(w,{p.x+d.x,p.y+d.y,p.z+d.z},appearing);
+                if(IsSolid(other)&&!IsStair(other)&&(!IsSlab(other)||SlabCoversFace(other,face^1))&&
+                   (BuildingMaterial(ice)==CrystalIce?BuildingMaterial(other)==CrystalIce:BuildingMaterial(other)!=CrystalIce))continue;
                 b.Face(p,face,tile,WHITE);
-                if(surfaceAreas&&face==0)(*surfaceAreas)[float(p.y+1)]+=4;
+                if(surfaceAreas&&face==0)(*surfaceAreas)[float(p.y+1)].ice+=4;
             }
             continue;
         }
         auto occupied=[&](int x,int y,int z){
             int dx=x<0?-1:x/2,dy=y<0?-1:y/2,dz=z<0?-1:z/2;
-            Block t=w.Get(p.x+dx,p.y+dy,p.z+dz);
+            Block t=meshedBlock(w,{p.x+dx,p.y+dy,p.z+dz},appearing);
             if(!IsSolid(t))return false;
             if(BuildingMaterial(ice)==CrystalIce&&BuildingMaterial(t)!=CrystalIce)return false;
             if(BuildingMaterial(ice)!=CrystalIce&&BuildingMaterial(t)==CrystalIce)return false;
@@ -900,18 +1038,18 @@ Batch waterGeometry(const VoxelWorld& w,int ch,std::map<float,int>* surfaceAreas
                     points[i]={p.x+(x+v.x)*.5f,p.y+(y+v.y)*.5f,p.z+(z+v.z)*.5f};
                 }
                 b.Quad(points,tile,WHITE);
-                if(surfaceAreas&&f==0)++(*surfaceAreas)[points[0].y];
+                if(surfaceAreas&&f==0)++(*surfaceAreas)[points[0].y].ice;
             }
         }
     }
     for(Cell p:w.FluidFaces(ch)){float h=w.WaterHeight(p.x,p.y,p.z);
         const bool falls=w.recipe.terrain==TerrainPreset::FloatingIslands&&w.Current(p.x,p.y,p.z)[1]<-.5f;
-        if(h>0&&!w.Water(p.x,p.y+1,p.z)&&!IsSolid(w.Get(p.x,p.y+1,p.z))){
+        if(h>0&&!w.Water(p.x,p.y+1,p.z)&&!IsSolid(meshedBlock(w,{p.x,p.y+1,p.z},appearing))){
             b.Face(p,0,16,WHITE,h,0.f,faceAmbientOcclusion(w,p,0));
-            if(surfaceAreas)(*surfaceAreas)[p.y+h]+=4;
+            if(surfaceAreas)(*surfaceAreas)[p.y+h].water+=4;
         }
         for(int f=2;f<6;++f){auto d=outward[f];float side=w.WaterHeight(p.x+d.x,p.y,p.z+d.z);
-            if(side<h&&!IsSolid(w.Get(p.x+d.x,p.y,p.z+d.z)))b.Face(p,f,falls?17:16,WHITE,h,side,faceAmbientOcclusion(w,p,f));}
+            if(side<h&&!IsSolid(meshedBlock(w,{p.x+d.x,p.y,p.z+d.z},appearing)))b.Face(p,f,falls?17:16,WHITE,h,side,faceAmbientOcclusion(w,p,f));}
     }return b;
 }
 void scalar(Shader s,const char* name,float n){SetShaderValue(s,GetShaderLocation(s,name),&n,SHADER_UNIFORM_FLOAT);}
@@ -923,6 +1061,7 @@ void background(Shader s,int w,int h){
 }
 void RealmView::DrawItem(Block item,Rectangle box) const {
     if(IsGear(item)){DrawInventoryIcon(int(item)-512,box);return;}
+    if(StationPart(item)||item==StoneFragments){DrawPreview(StationItem(item),box,.65f);return;}
     if(MineralIndex(item)>=0||!KnownBlock(int(item))){DrawPreview(item,box,.65f);return;}
     if(IsStair(item)||IsSlab(item)||IsDesertIngredient(item)||IsCactus(item)||IsPlant(item)||IsCanopy(item)||TreePart(item)||IsTorch(item)||IsTrunk(item)){DrawPreview(item,box,.65f);return;}
     auto v=[&](float x,float y){return Vector2{box.x+x*box.width,box.y+y*box.height};};
@@ -1006,23 +1145,17 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
     leafExtent_=1;
     for(size_t i=0;i<canopySpecies.size();++i){
         Batch b;for(int f=0;f<6;++f)b.Face({},f,leafTile(canopySpecies[i]),WHITE);
+        for(auto& t:b.tangent)t.w=-4.f;
         leafCubes_[i]=b.Upload();
     }
-    std::vector<BlockModel> cards;
-    for(const auto& tri:leafModel){
-        auto adjoining=[&](const BlockModel& card){
-            for(const auto& t:card){
-                if(std::abs(Vector3DotProduct(tri.vertices[0].normal,t.vertices[0].normal))<.999f)continue;
-                int common=0;
-                for(const auto& a:tri.vertices)for(const auto& b:t.vertices)if(Vector3DistanceSqr(a.position,b.position)<1e-8f){++common;break;}
-                if(common>=2)return true;
-            }
-            return false;
-        };
-        auto card=std::find_if(cards.begin(),cards.end(),adjoining);
-        if(card==cards.end())cards.push_back({tri});else card->push_back(tri);
-    }
+    auto contactShape=[](const BlockModel& card){
+        auto lo=card.front().vertices[0].position,hi=lo;
+        for(auto& tri:card)for(auto& v:tri.vertices){lo=Vector3Min(lo,v.position);hi=Vector3Max(hi,v.position);}
+        return CardContact{Vector3Scale(Vector3Add(lo,hi),.5f),(hi.y-lo.y)*.5f};
+    };
+    auto cards=foliageCards(leafModel);
     for(const auto& geometry:cards){
+        contactShapes_.back().push_back(contactShape(geometry));
         auto& card=leafCards_.emplace_back();
         for(int turn=0;turn<16;++turn){
             const auto rotation=MatrixRotateY(turn*PI/8.f);
@@ -1036,8 +1169,30 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
             }
         }
         for(size_t i=0;i<canopySpecies.size();++i){
-            Batch b;b.Plant(geometry,{.5f,0,.5f},leafTile(canopySpecies[i]),WHITE);
+            Batch b;b.FoliageCard(geometry,leafTile(canopySpecies[i]),true);
             card.species[i]=b.Upload();
+        }
+    }
+    for(int i=0;i<PlantCount;++i){
+        if(PlantModels[i].authoredHeight<=0){
+            // Flowers and ferns are continuous meshes rather than authored grass cards.
+            if(PlantBlock(i)==Block::Flower||PlantBlock(i)==Block::Fern)
+                contactShapes_[i].push_back(contactShape(plants[i]));
+            continue;
+        }
+        auto planes=foliageCards(plants[i]);
+        for(auto& plane:planes){
+            contactShapes_[i].push_back(contactShape(plane));
+            Batch single;single.FoliageCard(plane,plantTile(PlantBlock(i)));
+            contactPlanes_[i].push_back(single.Upload());
+        }
+        int levels=std::min(8,int(planes.size()));
+        for(int level=0;level+1<levels;++level){
+            int count=1+level*(int(planes.size())-1)/(levels-1);
+            Batch batch;
+            for(int j=0;j<count;++j)
+                batch.FoliageCard(planes[j*planes.size()/count],plantTile(PlantBlock(i)));
+            grassVariants_[i].push_back(batch.Upload());
         }
     }
     std::vector<float> cardArea;
@@ -1094,10 +1249,20 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
     }
     for(const auto& plant:PlantModels)if(plant.tile>25)loadTile(plant.tile,plant.model);
     loadTile(50,"desert_flower");loadTile(51,"desert_fruit");loadTile(52,"desert_stick");loadTile(53,"golden_planks");
+    for(auto a:WorkshopAssets){
+        auto path=std::filesystem::path("assets/models/items/workshop")/(std::string(a.model)+".png");
+        auto im=LoadImage(path.string().c_str());
+        if(im.width!=128||im.height!=128)throw std::runtime_error("Invalid workshop atlas: "+path.string());
+        ImageDraw(&map,im,{0,0,128,128},{float(a.tile%4*128),float(a.tile/4*128),128,128},WHITE);UnloadImage(im);
+    }
     int treeTile=54;
     for(auto species:{"fir","elder","cherry"})for(auto part:{"bark","endgrain","canopy"})
         loadTile(treeTile++,std::string(species)+"_"+part);
     for(auto name:{"floe_ice","packed_ice","blue_ice","crystal_ice","sole_normal","furrow_normal"})loadTile(treeTile++,name);
+    // Smoked glazing uses the crystal ice pattern at a lower transmittance.
+    auto glassTile=ImageFromImage(map,{256,2048,128,128});
+    ImageDraw(&map,glassTile,{0,0,128,128},{128,3840,128,128},{112,143,159,255});
+    UnloadImage(glassTile);
     for(int i=0;i<MineralCount;++i)loadTile(70+i,std::string("mineral_")+Minerals[i].slug);
     auto loadGround=[&](int slot,const char* filename){
         auto path=tiles.parent_path()/"blocks"/(std::string(filename)+".png");
@@ -1142,10 +1307,10 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
                 mesh.QuadColored(points,tile,{WHITE,WHITE,WHITE,WHITE},false,{1,1,1,1},{(x+.5f)/24,(y+.5f)/24,0,0});
             }
         }
-        held_[int(GearItem(Gear(i)))]=mesh.Upload();
+        auto id=int(GearItem(Gear(i)));held_[id]=mesh.Upload();itemBounds_[id]=GetMeshBoundingBox(held_[id]);
     }
     UnloadImage(icons);
-    for(int i=1;i<=int(LastBlock);++i){
+    for(int i=1;i<=int(LastItem);++i){
         if(!KnownBlock(i))continue;
         auto b=Block(i);int k=b==Block::Water?16:b==Block::Leaves?7:b==Block::Pine?8:tileFor(b,0);
 
@@ -1160,6 +1325,7 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
         if(!ExportImage(map,(catalog/"atlas.png").string().c_str()))throw std::runtime_error("Cannot export held-item atlas");
     }
     goblinRenderer_.Load();
+    fishRenderer_.Load();
     dragonSpear_.Load();
     reinSegment_=GenMeshCube(1,1,1);
     atlas_=LoadBlockMipmaps(map,128);UnloadImage(map);
@@ -1167,14 +1333,32 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
     handShader_=TitleScene::LoadWorldShader("shaders/held.vs","shaders/held.fs");
     handMaterial_=LoadMaterialDefault();handMaterial_.shader=handShader_;
     Batch bush;bush.Plant(desert.tumbleweed,{},52,WHITE);tumbleweedMesh_=bush.Upload();
+    auto uploadPart=[](const BlockModel& model){Batch part;part.Authored(model,{});return part.Upload();};
+    kilnWood_=uploadPart(miningAssets().firewood);
+    furnaceDoor_=uploadPart(miningAssets().steelDoor);
+    furnaceGlass_=uploadPart(miningAssets().steelGlass);
+    for(int i=0;i<FragmentForms;++i){
+        Batch pile;pile.Fragments(i,{},WHITE);
+        fragmentMeshes_[i]=pile.Upload();
+        fragmentBounds_[i]=GetMeshBoundingBox(fragmentMeshes_[i]);
+        for(auto box:ModelBoxes(StoneFragments,i))for(auto v:cube)
+            fragmentRims_[i].push_back({{v.x?box.x1:box.x0,v.y?box.y1:box.y0,v.z?box.z1:box.z0},-1});
+    }
+    for(int i=1;i<=int(LastItem);++i)if(TreePart(Block(i))){
+        int tile=barkTile(Block(i));
+        if(branchCubes_.contains(tile))continue;
+        Batch proxy;for(int face=0;face<6;++face)proxy.Face({},face,tile,WHITE);
+        branchCubes_[tile]=proxy.Upload();
+    }
     const auto& authored=miningAssets().items;
     for(int i=1;i<=int(LastItem);++i){
         if(!KnownItem(i)||IsGear(Block(i))||Block(i)==DragonStaff)continue;
         Block item=Block(i);Batch batch;
+        if(StationPart(item)&&item!=StationItem(item))continue;
         if(auto m=authored.find(item);m!=authored.end())batch.Authored(m->second,{.5f,0,.5f});
         else if(IsCactus(item))cactusGeometry(batch,cacti,desert,item,{.5f,0,.5f});
         else if(IsStair(item))stairGeometry(batch,desert.stairs,item,{});
-        else if(IsSlab(item))slabGeometry(batch,desert.slab,item,{},WHITE);
+        else if(IsSlab(item))slabGeometry(batch,item,{},WHITE);
         else if(IsDesertIngredient(item)){
             const auto& model=item==StickItem?desert.stick:item==CactusFruit?desert.fruit:desert.blossom;
             batch.Plant(model,{.5f,0,.5f},tileFor(item,0),WHITE);
@@ -1184,18 +1368,25 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
         else if(IsTimberJoint(item))jointGeometry(batch,item,{});
         else if(TreePart(item)){
             auto shape=BranchMesh(item);int id=int(shape)-int(Block::BranchE);batch.Plant(treeParts_[int(shape)>=FirstTreeLink?3+(int(shape)-FirstTreeLink)/4:id/4],{.5f,0,.5f},barkTile(item),WHITE,1,(id%4)*PI*.5f);
-        }else if(IsPlant(item))batch.Plant(plants[PlantIndex(item)],{.5f,0,.5f},plantTile(item),WHITE);
+        }else if(IsPlant(item)){
+            int kind=PlantIndex(item);
+            if(PlantModels[kind].authoredHeight>0){
+                for(const auto& card:foliageCards(plants[kind]))batch.FoliageCard(card,plantTile(item));
+            }else batch.Plant(plants[kind],{.5f,0,.5f},plantTile(item),WHITE);
+        }
         else if(IsCanopy(item))batch.Plant(leafModel,{.5f,0,.5f},leafTile(item),WHITE);
         else for(int f=0;f<6;++f)batch.Face({},f,item==Block::Water?16:tileFor(item,f),WHITE,item==Block::Water?8.f/9.f:1.f);
+        if(item==WoodBench)for(auto& p:batch.positions)p={.5f+(p.x-.5f)*.5f,p.y*.5f,.5f+(p.z-.5f)*.5f};
         held_[i]=batch.Upload();
-        if(!KnownBlock(i))continue;
         itemBounds_[i]=GetMeshBoundingBox(held_[i]);
-        BuildOutline(item);
+        if(KnownBlock(i))BuildOutline(item);
     }
+    itemBounds_[int(DragonStaff)]={{0,0,0},{1,1,1}};
     if(!catalog.empty())exportHeldCatalog(catalog,held_,dragonSpear_);
     cosmic_=LoadShader(nullptr,"shaders/genesis.fs");
     starlight_=starSprite();
     plasmaEffects_.Load();
+    forgeEffects_.Load();
     weatherShader_=LoadShader("shaders/weather.vs","shaders/weather.fs");
     Image wound=GenImageColor(256,256,BLANK);auto pixels=static_cast<Color*>(wound.data);
     for(int y=0;y<256;++y)for(int x=0;x<256;++x){
@@ -1205,24 +1396,37 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
     wounds_=LoadTextureFromImage(wound);UnloadImage(wound);SetTextureFilter(wounds_,TEXTURE_FILTER_BILINEAR);
 }
 void RealmView::Reset(){
+    foliageBends_.clear();
+    benchAnchor_.reset();benchTravel_=false;drawCamera_={};
     goblinRenderer_.ClearCorpses();
     dragonRenderer_.ResetInstances();
     plasmaEffects_.Reset();
     for(auto& canopy:canopies_)canopy.clear();
+    for(auto& parts:branches_)parts.clear();
     for(auto& ranges:landRanges_)ranges.clear();
     for(auto& field:oreGlow_)field.Clear();
     dropGlow_.Clear();dropGlowSources_.clear();
-    weather_.Reset();ClearMapCache();ClearScenery();if(miningMesh_.vaoId)UnloadMesh(miningMesh_);miningMesh_={};shaking_.reset();chips_.clear();++rayRevision_;flowAge_=-1;waterBends_={};for(auto& group:vegetation_)for(auto& list:group)list.clear();for(auto* array:{&land_,&water_,&glass_})for(auto& m:*array){if(m.vaoId)UnloadMesh(m);m={};}}
-void RealmView::Release(){Reset();dragonRenderer_.Clear();plasmaEffects_.Release();goblinRenderer_.Release();if(frame_.id)UnloadRenderTexture(frame_);frame_={};if(!atlas_.id)return;
+    weather_.Reset();ClearMapCache();ClearScenery();if(miningMesh_.vaoId)UnloadMesh(miningMesh_);miningMesh_={};shaking_.reset();chips_.clear();placements_.clear();++rayRevision_;flowAge_=-1;waterBends_={};for(auto& group:vegetation_)for(auto& list:group)list.clear();for(auto* array:{&land_,&water_,&glass_})for(auto& m:*array){if(m.vaoId)UnloadMesh(m);m={};}}
+void RealmView::Release(){Reset();dragonRenderer_.Clear();plasmaEffects_.Release();forgeEffects_.Release();goblinRenderer_.Release();fishRenderer_.Release();if(frame_.id)UnloadRenderTexture(frame_);frame_={};if(!atlas_.id)return;
     for(auto& card:leafCards_)for(auto& mesh:card.species)UnloadMesh(mesh);
+    for(auto& shapes:contactShapes_)shapes.clear();
+    for(auto& parts:contactPlanes_){for(auto mesh:parts)UnloadMesh(mesh);parts.clear();}
+    for(auto& parts:grassVariants_){for(auto& mesh:parts)UnloadMesh(mesh);parts.clear();}
+    for(auto& [tile,mesh]:branchCubes_)UnloadMesh(mesh);
+    branchCubes_.clear();
     leafCards_.clear();leafInstances_.clear();
     for(auto& mesh:leafCubes_){UnloadMesh(mesh);mesh={};}
+    for(int i=0;i<FragmentForms;++i){UnloadMesh(fragmentMeshes_[i]);fragmentMeshes_[i]={};fragmentRims_[i].clear();}
     UnloadMesh(reinSegment_);reinSegment_={};
     dragonSpear_.Release();
     UnloadShader(weatherShader_);
     for(auto& arm:viewArms_){for(auto& part:arm)UnloadMesh(part.first);arm.clear();}
 
-    if(mapBackdrop_.id)UnloadRenderTexture(mapBackdrop_);mapBackdrop_={};if(mapResolve_.id)UnloadRenderTexture(mapResolve_);mapResolve_={};UnloadTexture(flowMap_);footsteps_.Release();for(auto m:held_)if(m.vaoId)UnloadMesh(m);if(tumbleweedMesh_.vaoId)UnloadMesh(tumbleweedMesh_);
+    if(mapBlurPass_.id)UnloadRenderTexture(mapBlurPass_);mapBlurPass_={};
+    if(backdropBlur_.id)UnloadShader(backdropBlur_);backdropBlur_={};
+    if(mapBackdrop_.id)UnloadRenderTexture(mapBackdrop_);mapBackdrop_={};if(mapResolve_.id)UnloadRenderTexture(mapResolve_);mapResolve_={};UnloadTexture(flowMap_);footsteps_.Release();for(auto m:held_)if(m.vaoId)UnloadMesh(m);
+    for(auto m:{kilnWood_,furnaceDoor_,furnaceGlass_})if(m.vaoId)UnloadMesh(m);
+    kilnWood_=furnaceDoor_=furnaceGlass_={};if(tumbleweedMesh_.vaoId)UnloadMesh(tumbleweedMesh_);
     MemFree(handMaterial_.maps);UnloadShader(handShader_);
     system_.Release();UnloadTexture(starlight_);UnloadTexture(wounds_);UnloadTexture(gearIcons_);UnloadTexture(atlas_);atlas_={};MemFree(terrain_.maps);UnloadShader(cosmic_);}
 int RealmView::Build(VoxelWorld& w,int budget){
@@ -1236,46 +1440,69 @@ int RealmView::Build(VoxelWorld& w,int budget){
                 if(shaking_->x>=origin.x&&shaking_->x<origin.x+Chunk&&shaking_->z>=origin.z&&shaking_->z<origin.z+Chunk){ch=candidate;break;}
             }
         }
-        if(!wet&&!w.felledChunks.empty()){ch=*w.felledChunks.begin();w.felledChunks.erase(ch);}
-        set.erase(ch);if(!wet)w.lightingDirty.erase(ch);auto& m=(wet?water_:land_)[ch];
-        if(wet)waterOrigins_[ch]=w.ChunkOrigin(ch);
-        if(!wet){
-            ++rayRevision_;
-            if(m.vaoId&&meshOrigins_[ch]!=w.ChunkOrigin(ch)&&farChunks_>0){
-                auto old=meshOrigins_[ch];auto& patch=distant_[{old.x/Chunk,old.z/Chunk}];
-                if(patch.mesh.vaoId)UnloadMesh(patch.mesh);if(patch.water.vaoId)UnloadMesh(patch.water);if(patch.glass.vaoId)UnloadMesh(patch.glass);
-                patch.oreGlow.Clear();patch={};patch.oreGlow=oreGlow_[ch];oreGlow_[ch]={};patch.bounds=landBounds_[ch];patch.bounds.max.y+=2;patch.mesh=m;m={};patch.glass=glass_[ch];glass_[ch]={};
-                patch.lightVersion=meshLightVersions_[ch];
-                patch.plants=std::move(vegetation_[ch]);
-                patch.canopy=std::move(canopies_[ch]);
-                patch.ranges=std::move(landRanges_[ch]);
-                if(waterOrigins_[ch]==old){patch.water=water_[ch];water_[ch]={};patch.surfaceAreas=std::move(surfaceAreas_[ch]);}
-            }
-            if(!m.vaoId||meshOrigins_[ch]!=w.ChunkOrigin(ch)){++residentRevision_;meshOrigins_[ch]=w.ChunkOrigin(ch);}
+        if(!wet&&!w.felledChunks.empty())ch=*w.felledChunks.begin();
+        BuildChunk(w,ch,wet);
+    }
+    return int(w.dirty.size()+w.waterDirty.size());
+}
+void RealmView::BuildChunk(VoxelWorld& w,int ch,bool wet){
+    (wet?w.waterDirty:w.dirty).erase(ch);
+    if(!wet){w.lightingDirty.erase(ch);w.felledChunks.erase(ch);}
+    auto& m=(wet?water_:land_)[ch];
+    const Cell o=w.ChunkOrigin(ch);
+    std::vector<Cell> appearing;
+    for(const auto& fx:placements_){
+        const auto p=fx.cell;
+        if(fx.age<PlaceDuration&&fx.type!=Block::Water&&fx.type!=TerrainLava&&
+           p.x>=o.x-1&&p.x<=o.x+Chunk&&p.z>=o.z-1&&p.z<=o.z+Chunk&&w.Get(p.x,p.y,p.z)==fx.type)
+            appearing.push_back(p);
+    }
+    if(wet)waterOrigins_[ch]=w.ChunkOrigin(ch);
+    if(!wet){
+        ++rayRevision_;
+        if(m.vaoId&&meshOrigins_[ch]!=w.ChunkOrigin(ch)&&farChunks_>0){
+            auto old=meshOrigins_[ch];auto& patch=distant_[{old.x/Chunk,old.z/Chunk}];
+            if(patch.mesh.vaoId)UnloadMesh(patch.mesh);if(patch.water.vaoId)UnloadMesh(patch.water);if(patch.glass.vaoId)UnloadMesh(patch.glass);
+            patch.oreGlow.Clear();patch={};patch.oreGlow=oreGlow_[ch];oreGlow_[ch]={};patch.bounds=landBounds_[ch];patch.bounds.max.y+=2;patch.mesh=m;m={};patch.glass=glass_[ch];glass_[ch]={};
+            patch.lightVersion=meshLightVersions_[ch];
+            patch.plants=std::move(vegetation_[ch]);
+            patch.canopy=std::move(canopies_[ch]);
+            patch.trees=std::move(branches_[ch]);
+            patch.ranges=std::move(landRanges_[ch]);
+            if(waterOrigins_[ch]==old){patch.water=water_[ch];water_[ch]={};patch.surfaceAreas=std::move(surfaceAreas_[ch]);}
         }
-        if(m.vaoId)UnloadMesh(m);
-        if(wet){
-            surfaceAreas_[ch].clear();
-            m=waterGeometry(w,ch,&surfaceAreas_[ch]).Upload();
+        if(!m.vaoId||meshOrigins_[ch]!=w.ChunkOrigin(ch)){++residentRevision_;meshOrigins_[ch]=w.ChunkOrigin(ch);}
+    }
+    if(m.vaoId)UnloadMesh(m);
+    if(wet){
+        surfaceAreas_[ch].clear();
+        m=waterGeometry(w,ch,&surfaceAreas_[ch],appearing).Upload();
+    }
+    else{
+        meshLightVersions_[ch]=w.LightVersion({o.x/Chunk,o.z/Chunk});
+        const bool target=shaking_&&shaking_->x>=o.x&&shaking_->x<o.x+Chunk&&shaking_->z>=o.z&&shaking_->z<o.z+Chunk;
+        Batch moving,glass;MineralGlowField mineralLight;
+        branches_[ch].clear();
+        auto land=landGeometry(w,ch,glass,mineralLight,canopies_[ch],vegetation_[ch],treeParts_,cacti_,desert_,shaking_,nullptr,target?&moving:nullptr,appearing,&branches_[ch]);
+        landRanges_[ch]=land.SurfaceRanges();m=land.Upload();
+        if(glass_[ch].vaoId)UnloadMesh(glass_[ch]);
+        glass_[ch]=glass.Upload();oreGlow_[ch].Upload(mineralLight);
+        if(target){
+            if(miningMesh_.vaoId)UnloadMesh(miningMesh_);
+            miningMesh_=moving.Upload();
         }
-        else{
-            const Cell o=w.ChunkOrigin(ch);
-            meshLightVersions_[ch]=w.LightVersion({o.x/Chunk,o.z/Chunk});
-            const bool target=shaking_&&shaking_->x>=o.x&&shaking_->x<o.x+Chunk&&shaking_->z>=o.z&&shaking_->z<o.z+Chunk;
-            Batch moving,glass;MineralGlowField mineralLight;
-            auto land=landGeometry(w,ch,glass,mineralLight,canopies_[ch],vegetation_[ch],treeParts_,cacti_,desert_,shaking_,nullptr,target?&moving:nullptr);
-            landRanges_[ch]=land.SurfaceRanges();m=land.Upload();
-            if(glass_[ch].vaoId)UnloadMesh(glass_[ch]);
-            glass_[ch]=glass.Upload();oreGlow_[ch].Upload(mineralLight);
-            if(target){
-                if(miningMesh_.vaoId)UnloadMesh(miningMesh_);
-                miningMesh_=moving.Upload();
-            }
-        }
-        if(m.vertexCount)(wet?waterBounds_:landBounds_)[ch]=GetMeshBoundingBox(m);
-    }return int(w.dirty.size()+w.waterDirty.size());
+    }
+    if(m.vertexCount)(wet?waterBounds_:landBounds_)[ch]=GetMeshBoundingBox(m);
+    if(!wet)for(const auto& [kind,parts]:branches_[ch])for(const auto& pose:parts){
+        landBounds_[ch].max.y=std::max(landBounds_[ch].max.y,pose.m13+2);
+        landBounds_[ch].min.y=std::min(landBounds_[ch].min.y,pose.m13);
+    }
 }
 void RealmView::MiningPose(VoxelWorld& w,std::optional<Cell> cell,float phase){
+    if(cell){
+        Block b=w.Get(cell->x,cell->y,cell->z);
+        if(StationPart(b)||b==StoneFragments)cell.reset();
+    }
     if(cell!=shaking_){
         for(int i=0;i<Grid*Grid;++i){
             auto origin=w.ChunkOrigin(i);
@@ -1301,6 +1528,7 @@ Camera3D RealmView::Camera(const Traveler& p) const{
     return {eye,Vector3Add(eye,Vector3Scale(dir,64.f)),Vector3RotateByAxisAngle(up,dir,-cameraBank_),viewFov_,CAMERA_PERSPECTIVE};
 }
 void RealmView::EnterView(float yaw){
+    hammerKickAge_=1.f;
     footsteps_.Reset();third_=orbiting_=false;distance_=orbitYaw_=orbitPitch_=poseTime_=0;bodyYaw_=yaw;
     eyeOffset_.reset();ride_.reset();cameraBank_=0;viewFov_=normalFov;releaseTime_=idleTime_=0;placedSlot_=-1;placedItem_=Block::Air;
 }
@@ -1404,9 +1632,101 @@ Camera3D RealmView::Follow(const VoxelWorld& w) const{
     cam.up=Vector3RotateByAxisAngle(up,dir,-cameraBank_);
     cam.target=Vector3Add(cam.position,Vector3Scale(dir,64.f));return cam;
 }
+static Vector3 forgeStockScale(const WorkbenchGrid& grid){
+    float t=std::clamp(float(grid.hits)/grid.Blows(),0.f,1.f);
+    if(grid.pattern==2)return {.52f+.23f*t,.65f-.06f*t,.55f-.13f*t};
+    if(grid.pattern==1)t=t*t*(2.f-t);
+    return {.48f+.31f*t,.65f-.46f*t,.49f+.34f*t};
+}
+static Matrix forgeHammerPose(const Traveler& player,float yaw){
+    const auto& grid=*player.forging;
+    auto contact=grid.Contact();
+    float lift=grid.stroke>.24f?(grid.stroke-.24f)/.21f:1.f-std::clamp(grid.stroke/.20f,0.f,1.f);
+    lift=std::clamp(lift,0.f,1.f);lift=lift*lift*(3.f-2.f*lift);
+    // Rest one flat striking face on the stock; the haft points back toward the right shoulder.
+    const Vector3 towardHand{.56f,0,.8285f},up{0,1,0};
+    const float angle=lift*1.16f;
+    auto x=Vector3Add(Vector3Scale(towardHand,std::sin(angle)),Vector3Scale(up,std::cos(angle)));
+    auto y=Vector3Add(Vector3Scale(towardHand,-std::cos(angle)),Vector3Scale(up,std::sin(angle)));
+    auto z=Vector3CrossProduct(x,y);
+    Matrix axes=MatrixIdentity();
+    axes.m0=x.x;axes.m1=x.y;axes.m2=x.z;
+    axes.m4=y.x;axes.m5=y.y;axes.m6=y.z;
+    axes.m8=z.x;axes.m9=z.y;axes.m10=z.z;
+    auto pose=MatrixMultiply(MatrixTranslate(-(.5f-3.f/16.f),-10.65f/16.f,-.5f),MatrixScale(.70f,.70f,.70f));
+    pose=MatrixMultiply(MatrixMultiply(pose,axes),MatrixRotateY(-yaw));
+    auto arc=Vector3Transform({.30f*lift,.28f*lift,.04f*lift},MatrixRotateY(-yaw));
+    float top=contact[1]+forgeStockScale(grid).y*3.4f/16.f;
+    return MatrixMultiply(pose,MatrixTranslate(contact[0]+arc.x,top+arc.y,contact[2]+arc.z));
+}
+void RealmView::StepFoliage(const VoxelWorld& w,float dt){
+    for(auto& [key,plant]:foliageBends_)for(auto& bend:plant.cards)bend.target={};
+    auto press=[&](float x,float y,float z,float radius,float height,float yaw){
+        if(y>w.TopY()+2||y+height<w.FloorY()||std::hypot(x-w.player.x,z-w.player.z)>64.f+radius)return;
+        const float search=radius+1.4f;
+        for(int bx=int(std::floor(x-search));bx<=int(std::floor(x+search));++bx)
+        for(int bz=int(std::floor(z-search));bz<=int(std::floor(z+search));++bz)
+        for(int by=int(std::floor(y-2));by<=int(std::floor(y+height+.45f));++by){
+            const auto type=w.Get(bx,by,bz);
+            const bool leaf=IsCanopy(type);
+            if(!leaf&&!IsPlant(type))continue;
+            if(leaf&&w.BodyMaterial(bx,by,bz)!=Block::Air)continue;
+            auto& shapes=contactShapes_[leaf?PlantCount:PlantIndex(type)];
+            if(shapes.empty())continue;
+            auto form=leaf?MatrixRotateY(float(Hash(bx,bz,uint32_t(by))&15)*PI/8.f):
+                           plantShape(type,Hash(bx,bz,uint32_t(w.recipe.seed)));
+            for(size_t i=0;i<shapes.size();++i){
+                auto at=Vector3Transform(shapes[i].center,form);
+                float cy=by+at.y,halfHeight=.08f+shapes[i].halfHeight*form.m5;
+                if(y>=cy+halfHeight||y+height<=cy-halfHeight)continue;
+                Vector2 delta{bx+.5f+at.x-x,bz+.5f+at.z-z};
+                float distance=Vector2Length(delta);
+                float t=std::clamp((radius+.48f-distance)/.48f,0.f,1.f);
+                if(t<=0)continue;
+                auto& plant=foliageBends_[VoxelWorld::Key(bx,by,bz)];
+                if(plant.type!=type){plant.type=type;plant.cards.assign(shapes.size(),{});}
+                auto& bend=plant.cards[i];
+                Vector2 push=distance>.035f?Vector2Scale(delta,1.f/distance):Vector2{std::sin(yaw),-std::cos(yaw)};
+                float strength=t*t*(3-2*t);
+                if(strength*strength>Vector2LengthSqr(bend.target))bend.target=Vector2Scale(push,strength);
+            }
+        }
+    };
+    auto& p=w.player;
+    press(p.x,p.y,p.z,PlayerMotion::BodyRadius,p.Height(),p.yaw);
+    for(const auto& g:w.goblins)if(g.health>0)press(g.x,g.y,g.z,g.Radius,g.Height,g.yaw);
+    for(const auto& d:w.dragons)if(d.health>0)press(d.x,d.y,d.z,d.BodyRadius(),d.BodyHeight(),d.yaw);
+    for(const auto& [id,a]:w.animals)if(a.health>0)press(a.x,a.y,a.z,.4f,1.1f,0);
+    dt=std::clamp(dt,0.f,.12f);
+    int steps=std::max(1,int(std::ceil(dt*120)));
+    float h=dt/steps;
+    for(auto it=foliageBends_.begin();it!=foliageBends_.end();){
+        bool active=false;
+        for(auto& b:it->second.cards){
+            bool touching=Vector2LengthSqr(b.target)>0;
+            for(int i=0;i<steps;++i){
+                Vector2 force=Vector2Subtract(Vector2Scale(Vector2Subtract(b.target,b.tilt),touching?150.f:95.f),
+                                              Vector2Scale(b.velocity,touching?20.f:8.5f));
+                b.velocity=Vector2Add(b.velocity,Vector2Scale(force,h));
+                b.tilt=Vector2Add(b.tilt,Vector2Scale(b.velocity,h));
+            }
+            active|=touching||Vector2LengthSqr(b.tilt)+Vector2LengthSqr(b.velocity)>.000004f;
+        }
+        if(!active)it=foliageBends_.erase(it);
+        else ++it;
+    }
+}
+void RealmView::ApplyFoliageBend(Matrix& pose,const FoliageBend& bend){
+    // The instance shader uses xyz only for positions. Its spare homogeneous
+    // component carries two signed spring components without another vertex stream.
+    auto pack=[](float v){return int(std::lround(std::clamp(v,-1.24f,1.24f)*400))+512;};
+    pose.m15=float(2+pack(bend.tilt.x)+1024*pack(bend.tilt.y));
+}
 void RealmView::StepTraveler(TitleScene& renderer,VoxelWorld& w,const PlayerMotion& motion,const MoveInput& input,
                              BlockGesture gesture,Block usedItem,float dt){
+    hammerKickAge_=std::min(1.f,hammerKickAge_+dt);
     const auto& p=w.player;
+    StepFoliage(w,dt);
     const float speed=motion.speed;
     const float limit=(speed>.3f?65.f:62.f)*DEG2RAD;
     float gap=std::remainder(p.yaw-bodyYaw_,2*PI);
@@ -1446,7 +1766,14 @@ void RealmView::StepTraveler(TitleScene& renderer,VoxelWorld& w,const PlayerMoti
         releaseTime_=gesture==BlockGesture::Place?.17f:0;
         placedItem_=usedItem;placedSlot_=p.selected;
     }
-    renderer.PoseTraveler(clip,gesture,poseTime_,dt,bodyYaw_,std::remainder(p.yaw-bodyYaw_,2*PI),p.pitch,p.belt[p.selected].amount>0||(releaseTime_>0&&placedSlot_==p.selected),p.Offhand().amount>0);
+    Vector3 hand{};
+    bool forging=p.ForgeInReach();
+    if(forging){
+        bodyYaw_+=std::remainder(p.yaw-bodyYaw_,2*PI)*(1.f-std::exp(-10.f*dt));
+        hand=Vector3Subtract(Vector3Transform({.5f,.14f,.5f},forgeHammerPose(p,bodyYaw_)),{p.x,p.y,p.z});
+    }
+    renderer.PoseTraveler(clip,gesture,poseTime_,dt,bodyYaw_,std::remainder(p.yaw-bodyYaw_,2*PI),p.pitch,p.belt[p.selected].amount>0||(releaseTime_>0&&placedSlot_==p.selected),p.Offhand().amount>0,
+        motion.Grounded()&&!p.flying&&!w.mountedDragon&&motion.Swimming()==WaterMotion::Dry?&w:nullptr,forging?&hand:nullptr);
     const bool running=w.mountedDragon?w.riderInput.fast&&w.riderInput.forward>.2f:motion.Sprinting()&&speed>.35f&&!p.flying&&motion.Swimming()==WaterMotion::Dry&&p.stance==Stance::Standing;
     UpdatePlayerCamera(renderer,w,running,dt);
     if(ride_){
@@ -1460,10 +1787,16 @@ void RealmView::StepTraveler(TitleScene& renderer,VoxelWorld& w,const PlayerMoti
 
 namespace {
 bool shaped(Block type){
-    return MineralIndex(type)>=0||IsStair(type)||IsSlab(type)||IsCactus(type)||IsTorch(type)||IsPlant(type)||IsCanopy(type)||TreePart(type)||IsTrunk(type);
+    return StationPart(type)||type==StoneFragments||MineralIndex(type)>=0||IsStair(type)||IsSlab(type)||IsCactus(type)||IsTorch(type)||IsPlant(type)||IsCanopy(type)||TreePart(type)||IsTrunk(type);
 }
 Matrix blockPose(const VoxelWorld& world,Cell cell,Block type){
     auto at=MatrixTranslate(float(cell.x),float(cell.y),float(cell.z));
+    if(StationPart(type)){
+        Cell a=BenchAnchor(cell,type);
+        int facing=StationFacing(type);float size=BenchPart(type)?2.f:1.f;
+        auto local=MatrixMultiply(MatrixTranslate(-.5f,0,-.5f),MatrixScale(size,size,size));
+        return MatrixMultiply(MatrixMultiply(local,MatrixRotateY(StationFacing(type)*PI*.5f)),MatrixTranslate(a.x+StationWidth(type,facing)*.5f,float(a.y),a.z+StationDepth(type,facing)*.5f));
+    }
     if(MineralIndex(type)>=0){
         auto centered=MatrixMultiply(MatrixTranslate(-.5f,-.5f,-.5f),mineralFrame(world.recipe.seed,cell).rotation);
         return MatrixMultiply(centered,MatrixTranslate(cell.x+.5f,cell.y+.5f,cell.z+.5f));
@@ -1479,9 +1812,7 @@ void RealmView::BuildOutline(Block type){
     if(!shaped(type))return;
     outlines_[int(type)].clear();
     const auto& mesh=held_[int(type)];
-    using Key=std::array<int,3>;
-    auto key=[](Vector3 v)->Key{return {int(std::round(v.x*4096)),int(std::round(v.y*4096)),int(std::round(v.z*4096))};};
-    std::map<std::pair<Key,Key>,OutlineEdge> edges;
+    std::set<std::array<int,4>> seen;
     for(int i=0;i<mesh.vertexCount;i+=3){
         Vector3 p[3];
         for(int j=0;j<3;++j){const float* v=mesh.vertices+3*(i+j);p[j]={v[0],v[1],v[2]};}
@@ -1491,33 +1822,69 @@ void RealmView::BuildOutline(Block type){
             int tile=int(uv[0]*4)+4*int(uv[1]*32);
             if(tile>=70)face=mineralFace(Vector3Subtract(Vector3Scale(Vector3Add(Vector3Add(p[0],p[1]),p[2]),1.f/3.f),{.5f,.5f,.5f}));
         }
-        auto n=Vector3Normalize(Vector3CrossProduct(Vector3Subtract(p[1],p[0]),Vector3Subtract(p[2],p[0])));
-        for(int j=0;j<3;++j){
-            auto a=p[j],b=p[(j+1)%3];auto ka=key(a),kb=key(b);
-            if(kb<ka)std::swap(ka,kb);
-            auto [it,added]=edges.try_emplace({ka,kb},OutlineEdge{a,b,n,n,true,face});
-            if(!added){it->second.other=n;it->second.boundary=false;}
-        }
+        for(auto v:p)
+            if(seen.insert({int(std::round(v.x*4096)),int(std::round(v.y*4096)),int(std::round(v.z*4096)),face}).second)
+                outlines_[int(type)].push_back({v,face});
     }
-    for(auto& [endpoints,edge]:edges)
-        if(edge.boundary||Vector3DotProduct(edge.normal,edge.other)<.999f)outlines_[int(type)].push_back(edge);
+}
+Matrix RealmView::DisplayPose(const VoxelWorld& w,Cell cell,Block type) const{
+    auto pose=blockPose(w,cell,type);
+    Cell anchor=StationPart(type)?BenchAnchor(cell,type):cell;
+    for(const auto& fx:placements_){
+        if(fx.cell!=anchor||fx.age>=PlaceDuration||StationItem(fx.type)!=StationItem(type))continue;
+        float t=fx.age/PlaceDuration;
+        float size=.65f+.35f*ease(t)+.09f*std::sin(PI*t);
+        Matrix local=MatrixMultiply(MatrixTranslate(-.5f,0,-.5f),MatrixScale(size,size,size));
+        local=MatrixMultiply(local,MatrixTranslate(.5f,.13f*(1-t),.5f));
+        pose=MatrixMultiply(local,pose);
+        break;
+    }
+    return pose;
 }
 void RealmView::DrawSelection(const VoxelWorld& w,const Camera3D& camera,Cell cell)const{
     const auto type=w.Get(cell.x,cell.y,cell.z);
     const Color ink{238,209,150,189};
-    if(!shaped(type)){DrawCubeWires({cell.x+.5f,cell.y+.5f,cell.z+.5f},1.004f,1.004f,1.004f,ink);return;}
-    const Matrix pose=blockPose(w,cell,type);
-    const auto eye=Vector3Transform(camera.position,MatrixInvert(pose));
+    const Matrix pose=DisplayPose(w,cell,type);
+    if(!shaped(type)){
+        DrawCubeWires(Vector3Transform({.5f,.5f,.5f},pose),pose.m0*1.004f,pose.m5*1.004f,pose.m10*1.004f,ink);
+        return;
+    }
+    // One projected envelope for the whole model, including disconnected pieces.
+    // Keep world coordinates on its rim so the terrain still occludes the line.
+    const auto forward=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
+    const auto right=Vector3Normalize(Vector3CrossProduct(forward,camera.up));
+    const auto up=Vector3CrossProduct(right,forward);
+    struct Projected { float u,v,depth;Vector3 world; };
+    std::vector<Projected> points;
     std::array<Vector3,6> shifts{};
     if(MineralIndex(type)>=0)for(int f=0;f<6;++f)shifts[f]=mineralOffset(w.recipe.seed,cell,f);
-    for(const auto& edge:outlines_[int(type)]){
-        Vector3 shift=edge.face<0?Vector3{}:shifts[edge.face];
-        auto view=Vector3Subtract(eye,Vector3Add(edge.a,shift));
-        if(!edge.boundary&&((Vector3DotProduct(edge.normal,view)>0)==(Vector3DotProduct(edge.other,view)>0)))continue;
-        auto a=Vector3Transform(Vector3Add(edge.a,shift),pose),b=Vector3Transform(Vector3Add(edge.b,shift),pose);
-        a=Vector3MoveTowards(a,camera.position,.009f);b=Vector3MoveTowards(b,camera.position,.009f);
-        DrawLine3D(a,b,ink);
+    for(auto sample:type==StoneFragments?fragmentRims_[FragmentForm(w.recipe.seed,cell)]:outlines_[int(StationItem(type))]){
+        if(sample.face>=0)sample.position=Vector3Add(sample.position,shifts[sample.face]);
+        auto world=Vector3Transform(sample.position,pose),offset=Vector3Subtract(world,camera.position);
+        float depth=Vector3DotProduct(offset,forward);
+        if(depth<=.001f)continue;
+        float divisor=camera.projection==CAMERA_ORTHOGRAPHIC?1.f:depth;
+        points.push_back({Vector3DotProduct(offset,right)/divisor,Vector3DotProduct(offset,up)/divisor,depth,world});
     }
+    std::sort(points.begin(),points.end(),[](const auto& a,const auto& b){
+        return std::tie(a.u,a.v,a.depth)<std::tie(b.u,b.v,b.depth);
+    });
+    points.erase(std::unique(points.begin(),points.end(),[](const auto& a,const auto& b){return a.u==b.u&&a.v==b.v;}),points.end());
+    if(points.size()<3)return;
+    std::vector<Projected> rim;
+    auto append=[&](const Projected& p,size_t start){
+        while(rim.size()>=start+2){
+            const auto& a=rim[rim.size()-2];const auto& b=rim.back();
+            if((b.u-a.u)*(p.v-a.v)>(b.v-a.v)*(p.u-a.u))break;
+            rim.pop_back();
+        }
+        rim.push_back(p);
+    };
+    for(const auto& p:points)append(p,0);
+    const auto start=rim.size()-1;
+    for(auto it=points.rbegin()+1;it!=points.rend();++it)append(*it,start);
+    for(size_t i=1;i<rim.size();++i)
+        DrawLine3D(Vector3MoveTowards(rim[i-1].world,camera.position,.009f),Vector3MoveTowards(rim[i].world,camera.position,.009f),ink);
 }
 std::optional<CreatureAim> RealmView::AimedCreature(const VoxelWorld& w,float reach,bool includeAnimals) const{
     auto cam=Follow(w);
@@ -1533,12 +1900,23 @@ std::optional<CreatureAim> RealmView::AimedCreature(const VoxelWorld& w,float re
         if(!w.ClearDropPath({cam.position.x,cam.position.y,cam.position.z},{hit.point.x,hit.point.y,hit.point.z}))return;
         if(!w.ClearDropPath({w.player.x,w.player.y+w.player.Eye(),w.player.z},{feet.x,feet.y+height*.5f,feet.z}))return;
         mob.distance=hit.distance;
-        if(dragon)mob.label=hit.point;
+        if(dragon)mob.label=dragonRenderer_.HeadLabel(*dragon).value_or(mob.label);
         result=mob;nearest=hit.distance;
     };
     if(includeAnimals)for(auto& [id,a]:w.animals)if(a.health>0){
         CreatureAim info{uint32_t(id),false,"Animal",a.health,a.health,{a.x,a.y+1.f,a.z}};
         info.animal=true;test(info,{a.x,a.y,a.z},.4f,1.1f);
+    }
+    if(!includeAnimals)for(const auto& f:w.fish){
+        const auto& kind=FishKinds[f.species];
+        float size=f.Growth(),rear=(kind.tail-.02f)*.5f*size;
+        float horizontal=rear*std::cos(f.pitch);
+        Vector3 center{f.x-horizontal*std::sin(f.yaw),f.y-rear*std::sin(f.pitch),f.z+horizontal*std::cos(f.yaw)};
+        CreatureAim info{f.id,false,kind.name,f.health,f.MaxHealth(),center};
+        info.fish=true;info.female=f.female;info.stage=f.age<180?"Fry":"Adult";
+        info.activity=f.stranded?"Stranded":f.flee>0?"Fleeing":"Swimming";
+        float halfHeight=(.12f+.28f*std::abs(std::sin(f.pitch)))*size;
+        test(info,{center.x,center.y-halfHeight,center.z},kind.halfWidth*size,2*halfHeight);
     }
     static constexpr const char* activities[]={"Roaming","Noticing a target","Hunting","Attacking","Parrying","Dodging","Stepping back","Rolling","Fleeing","Seeking shelter","Dancing"};
     for(const auto& g:w.goblins){
@@ -1571,6 +1949,113 @@ std::optional<Vector2> RealmView::DamageLabel(const VoxelWorld& w,const DamageNu
     p.x+=height*.065f*hit.drift*(.3f+hit.age);
     if(p.x<0||p.x>width||p.y<0||p.y>height)return {};
     return p;
+}
+namespace {
+// The board in WoodBench.bbmodel spans (1, 11.3, -7) to (10, 11.3, 2).
+// Its 46-texel UV island has a two-texel border around the six-by-six grid.
+Vector3 benchWorld(const WorkbenchGrid& grid,float x,float y,float z){
+    float unit=grid.kiln||grid.anvil?16.f:12.f;
+    Block station=grid.anvil?StoneAnvil:grid.kiln?EarthenKiln:WoodBench;
+    if(grid.kiln)y=grid.steel?(y+.2f)*1.3322455f:(y+.1f)*1.2178735f;
+    auto p=Vector3Transform({x/unit,y/unit,z/unit},MatrixRotateY(grid.facing*PI*.5f));
+    return Vector3Add(p,{grid.anchor.x+StationWidth(station,grid.facing)*.5f,float(grid.anchor.y),grid.anchor.z+StationDepth(station,grid.facing)*.5f});
+}
+Vector3 benchSurface(const WorkbenchGrid& grid,int index,float u,float v){
+    if(grid.anvil){
+        if(index==0)return benchWorld(grid,12.6f-5.f*u,16.03f,2.5f-5.f*v);
+        if(index==36)return benchWorld(grid,-8.2f-5.5f*u,16.03f,2.75f-5.5f*v);
+        int slot=index-1;
+        return benchWorld(grid,4.6f-(slot%3+u)*3.1f,16.03f,4.5f-(slot/3+v)*2.9f);
+    }
+    if(grid.kiln){
+        // Both picking and the items follow the horizontal shelf and firebox floors.
+        const float shelf=grid.steel?9.f:9.6f;
+        if(index==36)return benchWorld(grid,1.2f-u*2.4f,shelf+.025f,-6.45f-v*1.7f);
+        int inputs=grid.InputCount();
+        if(index<inputs){
+            int columns=inputs/2;
+            float side=grid.steel?3.45f:3.2f;
+            return benchWorld(grid,(columns*.5f-(index%columns+u))*side,shelf+.025f,-.4f-(index/columns+v)*2.9f);
+        }
+        return benchWorld(grid,(1.f-(index-inputs+u))*3.65f,2.025f,-3.1f-v*3.5f);
+    }
+    if(index==36)return benchWorld(grid,-4.6f-3.4f*u,11.04f,-3.1f-3.4f*v);
+    // Invert Batch::Authored's half-texel inset at the centers of the painted grid lines.
+    auto face=[](float texel){return ((texel-.5f)*128.f/127.f-77.f)/46.f;};
+    float x=1+9*face(121.5f-7*(index%6+u));
+    float z=2-9*face(79.5f+7*(index/6+v));
+    return benchWorld(grid,x,11.3f,z);
+}
+Matrix furnaceOrientation(const WorkbenchGrid& grid){
+    const auto& p=grid.anchor;
+    return MatrixMultiply(MatrixRotateY(grid.facing*PI*.5f),MatrixTranslate(p.x+.5f,float(p.y),p.z+.5f));
+}
+Matrix furnaceDoorPose(const WorkbenchGrid& grid){
+    constexpr float x=7.f/16,z=-7.4f/16;
+    float ease=grid.door*grid.door*(3.f-2.f*grid.door);
+    auto swing=MatrixMultiply(MatrixTranslate(-x,0,-z),MatrixRotateY(-104*DEG2RAD*ease));
+    return MatrixMultiply(MatrixMultiply(swing,MatrixTranslate(x,0,z)),furnaceOrientation(grid));
+}
+Vector3 benchEyePosition(const WorkbenchGrid& grid){return grid.anvil?benchWorld(grid,-4.f,43,-12):grid.kiln?benchWorld(grid,-2.2f,19.5f,-42):benchWorld(grid,-1.6f,25.5f,-6.1f);}
+Camera3D benchCamera(const WorkbenchGrid& grid,float aspect){
+    auto target=grid.anvil?benchWorld(grid,-4.f,16,0):grid.kiln?benchWorld(grid,-2.2f,8.5f,-5.5f):benchWorld(grid,-1.6f,11.3f,-2.5f);
+    auto eye=benchEyePosition(grid);
+    float span=std::max(1.38f,2.45f/aspect);
+    float fov=2*RAD2DEG*std::atan(span/(2*Vector3Distance(eye,target)));
+    return {eye,target,{0,1,0},fov,CAMERA_PERSPECTIVE};
+}
+}
+Camera3D RealmView::WorkbenchCamera(const VoxelWorld& w,float aspect,float time){
+    const auto& station=w.player.station;
+    auto player=Follow(w);
+    std::optional<Cell> anchor=station?std::optional<Cell>{station->anchor}:std::nullopt;
+    if(anchor!=benchAnchor_){
+        benchAnchor_=anchor;
+        benchCameraFrom_=drawCamera_.fovy>0?drawCamera_:player;
+        benchTravel_=true;
+        benchTravelStart_=time;
+    }
+    auto destination=station?benchCamera(*station,aspect):player;
+    if(!benchTravel_)return destination;
+    float t=ease((time-benchTravelStart_)/(station?.72f:.55f));
+    if(t>=1){benchTravel_=false;return destination;}
+    if(t<=0)return benchCameraFrom_;
+    auto orientation=[](Camera3D c){
+        return QuaternionNormalize(QuaternionFromMatrix(MatrixInvert(GetCameraMatrix(c))));
+    };
+    auto facing=QuaternionSlerp(orientation(benchCameraFrom_),orientation(destination),t);
+    auto eye=Vector3Lerp(benchCameraFrom_.position,destination.position,t);
+    eye.y+=.35f*4*t*(1-t);
+    return {eye,Vector3Add(eye,Vector3RotateByQuaternion({0,0,-1},facing)),
+            Vector3RotateByQuaternion({0,1,0},facing),std::lerp(benchCameraFrom_.fovy,destination.fovy,t),CAMERA_PERSPECTIVE};
+}
+std::array<Vector2,4> RealmView::WorkbenchSlot(const WorkbenchGrid& grid,int index,int width,int height)const{
+    std::array<Vector2,4> points;
+    for(int i=0;i<4;++i)points[i]=GetWorldToScreenEx(benchSurface(grid,index,i==1||i==2,i>=2),drawCamera_,width,height);
+    return points;
+}
+std::optional<Vector2> RealmView::WorkbenchLabel(const VoxelWorld& w,Cell anchor,int width,int height)const{
+    Block part=w.Get(anchor.x,anchor.y,anchor.z);
+    if(!StationPart(part))return {};
+    const auto& bounds=itemBounds_[int(StationItem(part))];
+    Vector3 top{(bounds.min.x+bounds.max.x)*.5f,bounds.max.y,(bounds.min.z+bounds.max.z)*.5f};
+    // Snap to a real corner of the upper surface, even on a slanted chimney or offset shelf.
+    const auto& rim=outlines_[int(StationItem(part))];
+    if(!rim.empty()){
+        auto score=[&](const auto& v){
+            Vector3 d=Vector3Subtract(v.position,top);
+            return d.x*d.x+d.z*d.z+8.f*d.y*d.y;
+        };
+        top=std::min_element(rim.begin(),rim.end(),[&](const auto& a,const auto& b){return score(a)<score(b);})->position;
+    }
+    auto point=Vector3Transform(top,blockPose(w,anchor,part));
+    Vector3 delta=Vector3Subtract(point,drawCamera_.position);
+    if(Vector3LengthSqr(delta)>12*12||Vector3DotProduct(delta,Vector3Subtract(drawCamera_.target,drawCamera_.position))<=0)return {};
+    auto eye=drawCamera_.position;
+    if(!w.ClearDropPath({eye.x,eye.y,eye.z},{point.x,point.y,point.z},anchor))return {};
+    auto screen=CreatureLabel(point,width,height);
+    if(screen.x<0||screen.y<0||screen.x>width||screen.y>height)return {};
+    return screen;
 }
 Vector2 RealmView::CreatureLabel(Vector3 anchor,int width,int height) const{
     return GetWorldToScreenEx(anchor,drawCamera_,width,height);
@@ -1616,7 +2101,9 @@ std::optional<Aim> RealmView::Target(const VoxelWorld& w,bool liquids) const {
             auto inv=MatrixInvert(pose);
             Ray local{Vector3Transform(ray.position,inv),{}};
             local.direction=Vector3Normalize(Vector3Subtract(Vector3Transform(Vector3Add(ray.position,ray.direction),inv),local.position));
-            auto bounds=itemBounds_[int(b)];
+            Block meshType=StationItem(b);
+            const int form=b==StoneFragments?FragmentForm(w.recipe.seed,q):-1;
+            auto bounds=form>=0?fragmentBounds_[form]:itemBounds_[int(meshType)];
             int mineral=MineralIndex(b);
             if(mineral>=0){bounds.min=Vector3SubtractValue(bounds.min,.18f);bounds.max=Vector3AddValue(bounds.max,.18f);}
             auto hit=GetRayCollisionBox(local,bounds);
@@ -1640,17 +2127,22 @@ std::optional<Aim> RealmView::Target(const VoxelWorld& w,bool liquids) const {
                     hit.normal=Vector3RotateByQuaternion(hit.normal,QuaternionFromMatrix(mineralFrame(w.recipe.seed,q).rotation));
                 }
             }else if(shaped(b)){
-                hit=GetRayCollisionMesh(ray,held_[int(b)],pose);
+                hit=GetRayCollisionMesh(ray,form>=0?fragmentMeshes_[form]:held_[int(meshType)],pose);
             }else hit.point=Vector3Transform(hit.point,pose);
             if(!hit.hit)continue;
             float distance=Vector3Distance(ray.position,hit.point);
             if(distance>=nearest)continue;
+            if(StationPart(b)){
+                auto inside=Vector3Subtract(hit.point,Vector3Scale(hit.normal,.005f));
+                Cell part{int(std::floor(inside.x)),int(std::floor(inside.y)),int(std::floor(inside.z))};
+                if(StationItem(w.Get(part.x,part.y,part.z))==StationItem(b)&&BenchAnchor(part,w.Get(part.x,part.y,part.z))==BenchAnchor(q,b))q=part;
+            }
             Cell adjacent=q;
             auto n=hit.normal;
             if(std::abs(n.y)>=std::max(std::abs(n.x),std::abs(n.z)))adjacent.y+=n.y>0?1:-1;
             else if(std::abs(n.x)>std::abs(n.z))adjacent.x+=n.x>0?1:-1;
             else adjacent.z+=n.z>0?1:-1;
-            nearest=distance;aim=Aim{q,adjacent,-1,std::clamp(hit.point.y-q.y,0.f,1.f)};
+            nearest=distance;aim=Aim{q,adjacent,-1,std::clamp(hit.point.y-q.y,0.f,1.f),hit.point.x-q.x,hit.point.z-q.z};
         }
     }
     for(const auto& bush:w.Tumbleweeds()){
@@ -1666,6 +2158,18 @@ std::optional<Aim> RealmView::Target(const VoxelWorld& w,bool liquids) const {
         if(!w.ClearDropPath({eye.x,eye.y,eye.z},{before.x,before.y,before.z}))return {};
     }
     return aim;
+}
+Cell Aim::PlacementCell(const VoxelWorld& w) const{
+    Block target=w.Get(solid.x,solid.y,solid.z);
+    if(IsPlant(target))return solid;
+    if(!BenchPart(target))return adjacent;
+    // The tabletop, shelves and legs share a two-cell-wide footprint.
+    Cell a=BenchAnchor(solid,target);
+    Cell result=adjacent;
+    if(result.x>=a.x&&result.x<a.x+2&&result.y>=a.y&&result.y<a.y+2&&result.z>=a.z&&result.z<a.z+2){
+        result.x+=adjacent.x-solid.x;result.y+=adjacent.y-solid.y;result.z+=adjacent.z-solid.z;
+    }
+    return result;
 }
 namespace {
 struct Frustum {
@@ -1696,7 +2200,7 @@ bool visible(const BoundingBox& b,const Frustum& frustum,float margin=0){
 struct SceneryGeometry {
     Batch solid,water,glass;
     MineralGlowField oreGlow;
-    std::map<float,int> surfaceAreas;
+    ReflectiveSurfaces surfaceAreas;
     std::shared_ptr<SurfaceSheet> survey;
     std::array<std::vector<Matrix>,PlantCount> plants;
     std::vector<CanopyCell> canopy;
@@ -1726,7 +2230,7 @@ std::shared_ptr<SceneryGeometry> bakeScenery(VoxelWorld snapshot){
             pose=MatrixMultiply(MatrixMultiply(MatrixTranslate(-.5f,0,-.5f),MatrixRotateY(direction*PI*.5f)),
                                 MatrixTranslate(p.x+.5f,float(p.y),p.z+.5f));
         }
-        if(IsSlab(type)&&SlabBase(type)==Block::Grass)instanceTint(pose,snapshot.At(p.x,p.z).habitat,false);
+        if(IsSlab(type)&&SlabBase(type)==Block::Grass)instanceTint(pose,BlendedVegetation(p.x+.5f,p.z+.5f,false,[&](int x,int z){return snapshot.At(x,z).habitat;}));
         result->trees[type].push_back(pose);
     }
     result->water=waterGeometry(snapshot,0,&result->surfaceAreas);
@@ -1846,6 +2350,7 @@ void RealmView::UpdateDistance(const VoxelWorld& w,int chunks){
             float lo=data->low,hi=data->high;
             patch.bounds={{ox-1.f,lo-1,oz-1.f},{float(ox+Chunk+1),std::max(hi+2,w.SeaSurface()),float(oz+Chunk+1)}};
             w.ChartChunk(it->pos);
+            if(patch.survey)RememberSurvey(w,it->pos,*patch.survey);
             uploadedTerrain_=true;++fullUploads_;slowestUpload_=std::max(slowestUpload_,(GetTime()-at)*1000.);
         }
         it=sceneryJobs_.erase(it);if(GetTime()-start>.002)break;
@@ -1858,7 +2363,7 @@ void RealmView::UpdateDistance(const VoxelWorld& w,int chunks){
     }
 }
 
-void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage,float age,bool showSelection){
+void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage,float age,bool showSelection,Block benchPreview,bool placeFirst){
     GoblinRagdoll::Contacts contacts;
     if(w.goblinCorpses.size()+w.dragonCorpses.size()>1){
         goblinRenderer_.GatherCorpseContacts(contacts);dragonRenderer_.GatherCorpseContacts(contacts);
@@ -1875,7 +2380,8 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         }
         renderer.Hardware().Geometry(rayRevision_,surface);
     }
-    auto camera=Follow(w);
+    auto viewportSize=settings.Viewport();
+    auto camera=WorkbenchCamera(w,viewportSize.width/viewportSize.height,time);
     auto& p=w.player;Vector3 feet{p.x,p.y,p.z};
     if(passage>0){
         float t=1-ease((age-1.68f)/(genesis::Arrival-1.68f));
@@ -1884,7 +2390,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         Vector3 wanted=Vector3Add(anchor,Vector3Add(Vector3Scale(away,3.8f),{1.25f,1.32f,.1f}));
         Vector3 safe=anchor;
         for(int i=1;i<=45;++i){auto q=Vector3Lerp(anchor,wanted,i/45.f);
-            if(IsSolid(w.Get(int(std::floor(q.x)),int(std::floor(q.y)),int(std::floor(q.z)))))break;safe=q;}
+            if(IsSolid(w.BodyMaterial(int(std::floor(q.x)),int(std::floor(q.y)),int(std::floor(q.z)))))break;safe=q;}
         const auto gaze=Vector3Add(camera.position,Vector3Normalize(Vector3Subtract(camera.target,camera.position)));
         camera.position=Vector3Lerp(camera.position,safe,t);camera.target=Vector3Lerp(gaze,anchor,t);
     }else if(passage<0){
@@ -1896,6 +2402,16 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         gaze=Vector3Lerp(gaze,Vector3Add(camera.position,{.28f,2,-.39f}),ease((age-1.85f)/1.55f));
         camera.target=gaze;
     }
+    if(passage==0&&hammerKickAge_<.22f){
+        const float t=hammerKickAge_,fade=1.f-t/.22f;
+        const float kick=hammerKickStrength_*fade*fade;
+        const auto forward=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
+        const auto right=Vector3Normalize(Vector3CrossProduct(forward,camera.up));
+        const auto offset=Vector3Add(Vector3Scale(camera.up,-.040f*kick*std::sin(72.f*t)),
+                                     Vector3Scale(right,.012f*kick*std::sin(111.f*t)));
+        camera.position=Vector3Add(camera.position,offset);
+        camera.target=Vector3Add(camera.position,Vector3RotateByAxisAngle(forward,right,-.014f*kick*std::sin(72.f*t)));
+    }
     if(!w.plasmaBursts.empty()){
         Vector3 offset{};
         for(const auto& burst:w.plasmaBursts){
@@ -1905,7 +2421,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         }
         camera.position=Vector3Add(camera.position,offset);camera.target=Vector3Add(camera.target,offset);
     }
-    bool bodyView=(settings.bodyView||ride_.has_value())&&passage==0&&distance_<.4f;
+    bool bodyView=!p.station&&(settings.bodyView||ride_.has_value()||p.ForgeInReach())&&passage==0&&distance_<.4f;
     drawCamera_=camera;
     auto direction=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
     if(filter_!=settings.textureFilter){
@@ -1982,6 +2498,17 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         const auto source=Vector3Add(torchWick(w,torchCells[i]),{0,.1f,0});
         lights[i]={source.x,source.y,source.z,8};
     }
+    std::vector<std::pair<float,Vector3>> kilns;
+    for(const auto& [key,grid]:w.Workbenches())if(grid->kiln&&grid->remaining>0){
+        auto mouth=benchWorld(*grid,0,5,-8.1f);
+        float distance=Vector3DistanceSqr(camera.position,mouth);
+        if(distance<24*24)kilns.emplace_back(distance,mouth);
+    }
+    std::sort(kilns.begin(),kilns.end(),[](auto& a,auto& b){return a.first<b.first;});
+    for(auto& [distance,mouth]:kilns){
+        if(torches>=(twoTorches?7:8))break;
+        lights[torches++]={mouth.x,mouth.y,mouth.z,4.3f};
+    }
     const float eyeDistance=Vector3Distance(camera.position,Camera(p).position);
     const bool closeHandView=highlight&&!bodyView&&eyeDistance<.42f;
     const bool external=eyeDistance>.77f;
@@ -2007,7 +2534,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             float size=.55f;
             for(int i=1;i<=12;++i){
                 auto q=Vector3Add(camera.position,Vector3Scale(projected,.55f*i/12));
-                if(IsSolid(w.Get(int(std::floor(q.x)),int(std::floor(q.y)),int(std::floor(q.z))))){size=std::max(.06f,(i-1)*.55f/12);break;}
+                if(IsSolid(w.BodyMaterial(int(std::floor(q.x)),int(std::floor(q.y)),int(std::floor(q.z))))){size=std::max(.06f,(i-1)*.55f/12);break;}
             }
             world=MatrixMultiply(MatrixScale(size*spread,size*spread,size),world);
             hand.pose={MatrixMultiply(pose.arm,world),MatrixMultiply(pose.item,world)};
@@ -2026,11 +2553,12 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         auto viewport=settings.Viewport();
         float aspect=viewport.width/viewport.height;
         Frustum clip(MatrixMultiply(GetCameraMatrix(camera),MatrixPerspective(camera.fovy*DEG2RAD,aspect,.01,1000.)));
-        auto weigh=[&](const std::map<float,int>& areas,BoundingBox bounds){
+        auto weigh=[&](const ReflectiveSurfaces& areas,BoundingBox bounds){
             if(!visible(bounds,clip))return;
             visibleWater=true;
-            for(auto [height,area]:areas){
-                if(height>=camera.position.y)continue;
+            for(auto [height,surface]:areas){
+                int area=surface.ice+(settings.waterReflection?surface.water:0);
+                if(!area||height>=camera.position.y)continue;
                 bounds.min.y=bounds.max.y=height;
                 if(!visible(bounds,clip))continue;
                 Vector3 center=Vector3Scale(Vector3Add(bounds.min,bounds.max),.5f);
@@ -2046,10 +2574,10 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             if(wanted!=sceneryWanted_.end()&&patch.water.vaoId)
                 weigh(patch.surfaceAreas,patch.bounds);
         }
-        weather_.AddReflectionWeights(camera,aspect,reflectionWeights);
+        if(settings.puddleRadius&&settings.puddleReflection)weather_.AddReflectionWeights(camera,aspect,reflectionWeights);
     }
     TitleScene::WaterGeometry drawWater;
-    if(visibleWater||!reflectionWeights.empty()||weather_.NeedsDepthCopy())drawWater=[&](Shader shader){
+    if(visibleWater||(settings.puddleRadius&&weather_.HasPuddles())||!reflectionWeights.empty()||weather_.NeedsDepthCopy())drawWater=[&](Shader shader){
         Material mat=terrain_;mat.shader=shader;rlDisableBackfaceCulling();
         Frustum clip(MatrixMultiply(rlGetMatrixModelview(),rlGetMatrixProjection()));
         for(auto& [pos,patch]:distant_){
@@ -2059,8 +2587,8 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         for(int i=0;i<Grid*Grid;++i)if(nearby(i)&&waterOrigins_[i]==w.ChunkOrigin(i)&&water_[i].vaoId&&visible(waterBounds_[i],clip))DrawMesh(water_[i],mat,MatrixIdentity());
         rlEnableBackfaceCulling();
     };
-    const int cameraChunkX=canopyChunk(camera.position.x),cameraChunkZ=canopyChunk(camera.position.z);
-    auto canopyRing=[&](int cx,int cz){return std::max(std::abs(cx-cameraChunkX),std::abs(cz-cameraChunkZ));};
+    const float leafRange=settings.leafDensity?float(settings.leafRadius):0.f;
+    const Vector4 canopyLod{camera.position.x,camera.position.y,camera.position.z,leafRange};
     std::vector<std::vector<unsigned char>> fallingExposure;
     for(const auto& tree:w.fallingTrees){
         std::unordered_set<VoxelWorld::KeyType> canopy;
@@ -2083,6 +2611,22 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         if(pass==TitleScene::Pass::Opaque)spearCores.push_back(pose);
     };
     std::function<void()> bloomOnly;
+    struct LitKiln{const WorkbenchGrid* grid;Vector3 chimney,wind;float clock;uint32_t seed;};
+    std::vector<LitKiln> visibleKilns;
+    Frustum kilnClip(MatrixMultiply(GetCameraMatrix(camera),MatrixPerspective(camera.fovy*DEG2RAD,viewportSize.width/viewportSize.height,.01,1000.)));
+    for(const auto& [id,grid]:w.Workbenches()){
+        if(!grid->kiln||grid->remaining<=0)continue;
+        auto chimney=benchWorld(*grid,grid->steel?-1.f:0.f,24,grid->steel?3.f:0.f);
+        if(Vector3DistanceSqr(chimney,camera.position)>64*64||!kilnClip.intersects(chimney,6))continue;
+        auto air=w.AirVelocity(chimney.x,chimney.y,chimney.z);
+        visibleKilns.push_back({grid.get(),chimney,{air[0],air[1],air[2]},time+float(id%113),uint32_t(id)});
+    }
+    std::function<void(bool)> drawSmoke;
+    if(!visibleKilns.empty())drawSmoke=[&](bool layer){
+        std::vector<ForgeEffects::Puff> puffs;
+        for(const auto& k:visibleKilns)forgeEffects_.AppendSmoke(puffs,camera,k.chimney,k.wind,renderer.SceneDaylight(),k.clock,k.seed);
+        forgeEffects_.DrawSmoke(puffs,camera,layer);
+    };
     if(handItems[0]==DragonStaff||handItems[1]==DragonStaff||(releaseTime_>0&&placedItem_==DragonStaff)||
        std::any_of(w.drops.begin(),w.drops.end(),[](const auto& drop){return drop.kind==DragonStaff;})){
         bloomOnly=[&]{for(const auto& pose:spearCores)dragonSpear_.DrawGlow(pose,time);};
@@ -2143,31 +2687,27 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 gfx::Ranges(starts,counts,mesh.indices!=nullptr);
             };
             std::vector<const DistantPatch*> visibleScenery;
-            struct SurfaceDraw {const Mesh* mesh;const BoundingBox* bounds;const std::vector<TerrainRange>* ranges;const MineralGlowTexture* glow;float distance;bool detailedCanopy;};
+            struct SurfaceDraw {const Mesh* mesh;const BoundingBox* bounds;const std::vector<TerrainRange>* ranges;const MineralGlowTexture* glow;float distance;};
             std::vector<SurfaceDraw> surfaces;
             const auto forward=clip.planes.back();
-            auto queueSurface=[&](const Mesh& mesh,const BoundingBox& bounds,const std::vector<TerrainRange>& ranges,const MineralGlowTexture& glow,int ring){
+            auto queueSurface=[&](const Mesh& mesh,const BoundingBox& bounds,const std::vector<TerrainRange>& ranges,const MineralGlowTexture& glow){
                 auto c=Vector3Scale(Vector3Add(bounds.min,bounds.max),.5f);
-                surfaces.push_back({&mesh,&bounds,&ranges,&glow,c.x*forward.x+c.y*forward.y+c.z*forward.z,ring<=modelCanopyChunks});
+                surfaces.push_back({&mesh,&bounds,&ranges,&glow,c.x*forward.x+c.y*forward.y+c.z*forward.z});
             };
             for(auto& [pos,patch]:distant_){
                 auto wanted=sceneryWanted_.find(pos);
                 if(wanted==sceneryWanted_.end()||!visible(patch.bounds,clip,leafExtent_+2.f))continue;
-                if(patch.mesh.vaoId)queueSurface(patch.mesh,patch.bounds,patch.ranges,patch.oreGlow,canopyRing(pos.first,pos.second));
+                if(patch.mesh.vaoId)queueSurface(patch.mesh,patch.bounds,patch.ranges,patch.oreGlow);
                 visibleScenery.push_back(&patch);
 
             }
             for(int i=0;i<Grid*Grid;++i)if(nearby(i)&&meshOrigins_[i]==w.ChunkOrigin(i)&&land_[i].vaoId&&visible(landBounds_[i],clip)){
-                queueSurface(land_[i],landBounds_[i],landRanges_[i],oreGlow_[i],canopyRing(meshOrigins_[i].x/Chunk,meshOrigins_[i].z/Chunk));
+                queueSurface(land_[i],landBounds_[i],landRanges_[i],oreGlow_[i]);
 
             }
             std::sort(surfaces.begin(),surfaces.end(),[](auto a,auto b){return a.distance<b.distance;});
-            int previousDetail=-1;
+            SetShaderValue(shader,GetShaderLocation(shader,"canopyLod"),&canopyLod,SHADER_UNIFORM_VEC4);
             for(const auto& surface:surfaces){
-                if(previousDetail!=int(surface.detailedCanopy)){
-                    previousDetail=int(surface.detailedCanopy);
-                    integer(shader,"detailedCanopy",previousDetail);
-                }
                 bindOre(*surface.glow);drawSurface(*surface.mesh,*surface.bounds,*surface.ranges);
             }
             rlDisableVertexArray();rlActiveTextureSlot(0);rlDisableTexture();rlDisableShader();
@@ -2176,7 +2716,8 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 Vector3 center{q.x+.5f,q.y+.5f,q.z+.5f};
                 if(!clip.intersects(center,1)||!nearSource(center,1))continue;
                 if(shaking_&&q==*shaking_)continue;
-                DrawMesh(held_[int(w.Get(q.x,q.y,q.z))],mat,MatrixTranslate(float(q.x),float(q.y),float(q.z)));
+                Block torch=w.Get(q.x,q.y,q.z);
+                DrawMesh(held_[int(torch)],mat,DisplayPose(w,q,torch));
             }
             for(const auto& d:w.dragons){
                 Vector3 center{d.x,d.y+1,d.z};
@@ -2191,6 +2732,16 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 Vector3 center{nest.x+.5f,nest.y+.5f,nest.z+.5f};
                 if(clip.intersects(center,1)&&nearSource(center,1))
                     dragonRenderer_.DrawNest(nest,mat);
+            }
+            for(const auto& f:w.fish){
+                Vector3 center{f.x,f.y,f.z};
+                if(Vector3DistanceSqr(center,camera.position)<80*80&&clip.intersects(center,1.2f)&&nearSource(center,1.2f))
+                    fishRenderer_.Draw(f,mat);
+            }
+            for(const auto& eggs:w.fishRoe){
+                Vector3 center{eggs.x,eggs.y,eggs.z};
+                if(Vector3DistanceSqr(center,camera.position)<32*32&&clip.intersects(center,.2f)&&nearSource(center,.2f))
+                    fishRenderer_.DrawRoe(eggs,mat);
             }
             for(const auto& goblin:w.goblins){
                 Vector3 center{goblin.x,goblin.y+.8f,goblin.z};
@@ -2210,6 +2761,10 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                     DrawMesh(tumbleweedMesh_,mat,tumbleweedPose(bush));
             }
             for(const auto& b:w.debris){
+                // Release time encodes a stable random byte from the source block, including in saved worlds.
+                int seed=int(std::lround((b.release-1.1f)/.012f));
+                unsigned rank=(unsigned(seed)*149u+37u)&255u;
+                if(!settings.debrisEffects||rank*100u>=unsigned(settings.debrisDensity)*256u)continue;
                 if(!clip.intersects({b.x,b.y,b.z},2)||!nearSource({b.x,b.y,b.z},1)||std::hypot(b.x-p.x,b.z-p.z)>range+3)continue;
                 auto spin=MatrixRotateXYZ({b.age*1.8f,b.age*2.5f,b.age*.65f});
                 auto pose=MatrixMultiply(MatrixMultiply(MatrixTranslate(-.5f,-.5f,-.5f),spin),MatrixTranslate(b.x,b.y,b.z));
@@ -2222,6 +2777,80 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 auto chunk=MatrixMultiply(MatrixTranslate(-.5f,-.5f,-.5f),MatrixScale(scale,scale*.81f,scale*.9f));
                 auto spin=MatrixRotateXYZ({f.spin*f.age,.64f*f.spin*f.age,.37f*f.spin*f.age});
                 DrawMesh(held_[int(f.material)],mat,MatrixMultiply(MatrixMultiply(chunk,spin),MatrixTranslate(at.x,at.y,at.z)));
+            }
+            for(const auto& fx:placements_){
+                if(fx.age>=PlaceDuration||IsTorch(fx.type)||shaking_==fx.cell)continue;
+                auto [x,y,z]=fx.cell;
+                if(fx.type==Block::Water?w.Water(x,y,z)<=0:fx.type==TerrainLava?w.Lava(fx.cell)<=0:w.Get(x,y,z)!=fx.type)continue;
+                Block meshType=StationItem(fx.type);
+                if(PairedSlab(fx.type)&&IsSlab(fx.previous)){
+                    DrawMesh(held_[int(fx.previous)],mat,blockPose(w,fx.cell,fx.previous));
+                    meshType=SlabState(fx.previous,SlabForm(int(FormOf(fx.previous))^1));
+                }
+                if(!held_[int(meshType)].vaoId)continue;
+                DrawMesh(fx.type==StoneFragments?fragmentMeshes_[FragmentForm(w.recipe.seed,fx.cell)]:held_[int(meshType)],mat,DisplayPose(w,fx.cell,fx.type));
+            }
+            for(const auto& [key,grid]:w.Workbenches()){
+                auto center=benchSurface(*grid,grid->anvil?5:grid->kiln?0:15,.5f,.5f);
+                if(!clip.intersects(center,2)||!nearSource(center,2))continue;
+                if(grid->kiln){
+                    bool placing=std::any_of(placements_.begin(),placements_.end(),[&](const auto& fx){return fx.cell==grid->anchor&&fx.age<PlaceDuration;});
+                    if(grid->steel&&!placing)DrawMesh(furnaceDoor_,mat,furnaceDoorPose(*grid));
+                    if(grid->remaining>0){
+                        auto logs=furnaceOrientation(*grid);
+                        if(grid->steel){
+                            float ratio=1.3322455f/1.2178735f;
+                            logs=MatrixMultiply(MatrixMultiply(MatrixScale(1,ratio,1),MatrixTranslate(0,.1f*1.3322455f/16,0)),logs);
+                        }
+                        DrawMesh(kilnWood_,mat,logs);
+                    }
+                }
+                if(Vector3DistanceSqr(center,camera.position)>32*32)continue;
+                const auto benchEye=benchEyePosition(*grid);
+                if(grid->anvil&&grid->pattern>=0){
+                    auto pos=grid->Contact();
+                    auto size=forgeStockScale(*grid);
+                    auto blank=MatrixMultiply(MatrixTranslate(-.5f,0,-.5f),MatrixScale(size.x,size.y,size.z));
+                    blank=MatrixMultiply(blank,MatrixRotateY(grid->facing*PI*.5f));
+                    DrawMesh(held_[int(IronIngot)],mat,MatrixMultiply(blank,MatrixTranslate(pos[0],pos[1],pos[2])));
+                }
+                for(int i=0;i<=36;++i){
+                    if(!grid->Visible(i))continue;
+                    const Stack& slot=grid->slots[i];
+                    bool output=i==36;
+                    Block item=slot.amount?slot.type:(output&&grid==p.station?benchPreview:Block::Air);
+                    if(item==Block::Air||(output&&grid->remaining>0))continue;
+                    auto at=benchSurface(*grid,i,.5f,.5f);
+                    const auto bounds=itemBounds_[int(item)];
+                    auto extent=Vector3Subtract(bounds.max,bounds.min);
+                    auto midpoint=Vector3Scale(Vector3Add(bounds.min,bounds.max),.5f);
+                    bool flat=extent.y>1.35f*std::max(extent.x,extent.z);
+                    auto pose=MatrixTranslate(-midpoint.x,-midpoint.y,-midpoint.z);
+                    if(flat){pose=MatrixMultiply(pose,MatrixRotateX(PI*.5f));std::swap(extent.y,extent.z);}
+                    const float turn=output?time*.72f:.12f;
+                    const float slotWidth=Vector3Distance(benchSurface(*grid,i,0,0),benchSurface(*grid,i,1,0));
+                    const float slotDepth=Vector3Distance(benchSurface(*grid,i,0,0),benchSurface(*grid,i,0,1));
+                    const float c=std::abs(std::cos(turn)),sn=std::abs(std::sin(turn));
+                    // Fit the projected footprint. The rotating result keeps the same scale throughout its turn.
+                    float footprintX=output?std::hypot(extent.x,extent.z):c*extent.x+sn*extent.z;
+                    float footprintZ=output?std::hypot(extent.x,extent.z):sn*extent.x+c*extent.z;
+                    if(output)footprintZ=footprintZ*std::cos(26*DEG2RAD)+extent.y*std::sin(26*DEG2RAD);
+                    const float scale=.91f*std::min(slotWidth/std::max(.001f,footprintX),slotDepth/std::max(.001f,footprintZ));
+                    pose=MatrixMultiply(pose,MatrixScale(scale,scale,scale));
+                    float height=.002f+scale*.5f*extent.y;
+                    pose=MatrixMultiply(pose,MatrixRotateY(turn));
+                    if(output){
+                        constexpr float tilt=26*DEG2RAD;
+                        pose=MatrixMultiply(pose,MatrixRotateX(tilt));
+                        float depth=std::abs(std::sin(turn))*extent.x+std::abs(std::cos(turn))*extent.z;
+                        height=.018f+.008f*std::sin(time*2.8f)+scale*.5f*(extent.y*std::cos(tilt)+depth*std::sin(tilt));
+                    }
+                    pose=MatrixMultiply(pose,MatrixRotateY(grid->facing*PI*.5f));
+                    // Center the elevated mesh on the same viewing ray as the painted slot.
+                    if(grid->kiln||grid->anvil)at.y+=height;
+                    else at=Vector3Lerp(at,benchEye,height/(benchEye.y-at.y));
+                    drawItemMesh(item,mat,MatrixMultiply(pose,MatrixTranslate(at.x,at.y,at.z)),pass);
+                }
             }
             for(const auto& d:w.drops){
                 if(!clip.intersects({d.x,d.y,d.z},1)||!nearSource({d.x,d.y,d.z},1))continue;
@@ -2250,29 +2879,36 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             }
             bindOre(emptyGlow);
             PlantInstances visiblePlants;
+            // Only touched plants need per-card instance transforms. The entire
+            // field still uses the combined density mesh for undisturbed plants.
+            std::map<std::pair<int,size_t>,std::vector<Matrix>> pressedGrass;
             leafInstances_.resize(leafCards_.size());
             for(auto& card:leafInstances_)for(auto& poses:card)poses.clear();
-            auto addLeafCards=[&](int ring,int turn,int mask,int species,const Matrix& pose){
-                if(ring>fullCanopyChunks){
-                    for(int card:sparseLeafCards_[turn][mask])if(card>=0)leafInstances_[card][species].push_back(pose);
-                    return;
+            auto addLeafCards=[&](float distance,int turn,int mask,int species,const Matrix& pose,const BentPlant* contact=nullptr){
+                float proximity=std::clamp(2.f*(1.f-distance/std::max(1.f,leafRange)),0.f,1.f);
+                float fraction=proximity*settings.leafDensity*.01f;
+                auto primary=sparseLeafCards_[turn][mask];
+                for(size_t j=0;j<leafCards_.size();++j){
+                    if(fraction<1.f&&mask!=63&&!(leafCards_[j].sides[turn]&mask))continue;
+                    if(int(j)!=primary[0]&&!(int(j)==primary[1]&&settings.leafDensity>=50)&&
+                       (Hash(int(j),turn,87)&65535)>=65536.f*fraction)continue;
+                    auto& instance=leafInstances_[j][species].emplace_back(pose);
+                    if(contact)ApplyFoliageBend(instance,contact->cards[j]);
                 }
-                for(size_t j=0;j<leafCards_.size();++j)
-                    if(mask==63||(leafCards_[j].sides[turn]&mask))leafInstances_[j][species].push_back(pose);
             };
             auto addCanopy=[&](const std::vector<CanopyCell>& cells){
-                if(cells.empty())return;
-                const auto origin=cells.front().pos;
-                const int ring=canopyRing(canopyChunk(float(origin.x)),canopyChunk(float(origin.z)));
-                if(ring>modelCanopyChunks)return;
+                if(leafRange<=0)return;
                 for(const auto& leaf:cells){
                     auto cell=leaf.pos;Vector3 center{cell.x+.5f,cell.y+.5f,cell.z+.5f};
+                    float distance=Vector3Distance(center,camera.position);if(distance>=leafRange)continue;
                     if(!clip.intersects(center,leafExtent_*1.733f)||!nearSource(center,leafExtent_*1.733f))continue;
                     auto pose=canopyRotation(leaf.turn);
                     pose.m12+=center.x;pose.m13+=float(cell.y);pose.m14+=center.z;
                     pose.m3=leaf.tint.r/255.f;pose.m7=leaf.tint.g/255.f;pose.m11=leaf.tint.b/255.f;
                     auto species=canopySpeciesIndex(leaf.type);
-                    addLeafCards(ring,leaf.turn,leaf.exposed,species,pose);
+                    auto bend=foliageBends_.find(VoxelWorld::Key(cell.x,cell.y,cell.z));
+                    addLeafCards(distance,leaf.turn,leaf.exposed,species,pose,
+                                 bend!=foliageBends_.end()&&bend->second.type==leaf.type?&bend->second:nullptr);
                 }
             };
             auto addInstances=[&](auto& out,const auto& poses,Block type){
@@ -2281,18 +2917,41 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 float radius=Vector3Length(extent)+.9f;
                 for(const auto& pose:poses){
                     Vector3 at{pose.m12,pose.m13,pose.m14};
-                    if(clip.intersects(at,radius)&&nearSource(at,radius))out.push_back(pose);
+                    if(!clip.intersects(at,radius)||!nearSource(at,radius))continue;
+                    if(IsPlant(type)&&!foliageBends_.empty()){
+                        auto root=Vector3Transform({.5f,0,.5f},pose);
+                        auto bend=foliageBends_.find(VoxelWorld::Key(int(std::floor(root.x)),int(std::floor(root.y)),int(std::floor(root.z))));
+                        if(bend!=foliageBends_.end()&&bend->second.type==type){
+                            int kind=PlantIndex(type);
+                            size_t total=contactPlanes_[kind].size(),levels=grassVariants_[kind].size();
+                            if(total==0){
+                                auto& instance=out.emplace_back(pose);
+                                ApplyFoliageBend(instance,bend->second.cards.front());
+                                continue;
+                            }
+                            size_t level=(levels*settings.grassDensity+50)/100;
+                            size_t count=level<levels?1+level*(total-1)/levels:total;
+                            for(size_t j=0;j<count;++j){
+                                size_t index=j*total/count;
+                                auto& instance=pressedGrass[{kind,index}].emplace_back(pose);
+                                ApplyFoliageBend(instance,bend->second.cards[index]);
+                            }
+                            continue;
+                        }
+                    }
+                    out.push_back(pose);
                 }
             };
+            std::map<Block,std::vector<Matrix>> visibleTrees;
             for(int i=0;i<Grid*Grid;++i){
                 auto bounds=landBounds_[i];bounds.max.y+=2.f;
                 if(!nearby(i)||meshOrigins_[i]!=w.ChunkOrigin(i)||!land_[i].vaoId||!visible(bounds,clip,leafExtent_+1.f))continue;
                 addCanopy(canopies_[i]);
+                for(const auto& [type,parts]:branches_[i])addInstances(visibleTrees[type],parts,type);
                 for(int kind=0;kind<PlantCount;++kind){
                     addInstances(visiblePlants[kind],vegetation_[i][kind],PlantBlock(kind));
                 }
             }
-            std::map<Block,std::vector<Matrix>> visibleTrees;
             std::array<std::vector<Matrix>,5> fallingCubes;
             for(size_t t=0;t<w.fallingTrees.size();++t){
                 const auto& tree=w.fallingTrees[t];
@@ -2304,18 +2963,18 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                     Matrix local=MatrixMultiply(MatrixTranslate(-.5f,-.5f,-.5f),MatrixScale(size,size,size));
                     const bool canopy=IsCanopy(type);
                     const auto variation=Hash(cell.x,cell.z,uint32_t(cell.y));
-                    const int ring=canopyRing(canopyChunk(center.x),canopyChunk(center.z));
+                    float distance=Vector3Distance(center,camera.position);
                     const auto mask=fallingExposure[t][i-tree.first];
-                    bool detailed=canopy&&mask&&ring<=modelCanopyChunks;
+                    bool detailed=canopy&&mask&&distance<leafRange;
                     if(detailed)local=MatrixMultiply(MatrixMultiply(canopyRotation(cell),MatrixTranslate(0,-.5f,0)),MatrixScale(size,size,size));
                     Matrix pose=MatrixMultiply(MatrixMultiply(local,rotation),MatrixTranslate(center.x,center.y,center.z));
                     if(!canopy){visibleTrees[type].push_back(pose);continue;}
                     if(type==ForestPiece(TreeSpecies::Cherry,1))pose.m3=pose.m7=pose.m11=1;
-                    else instanceTint(pose,w.At(cell.x,cell.z).habitat,true);
+                    else instanceTint(pose,BlendedVegetation(cell.x+.5f,cell.z+.5f,true,[&](int x,int z){return w.At(x,z).habitat;}));
                     const auto species=canopySpeciesIndex(type);
                     if(detailed){
-                        addLeafCards(ring,variation&15,mask,species,pose);
-                    }else if(mask||ring<=modelCanopyChunks)fallingCubes[species].push_back(pose);
+                        addLeafCards(distance,variation&15,mask,species,pose);
+                    }else if(mask||distance<leafRange)fallingCubes[species].push_back(pose);
                 }
             }
             for(const auto* patch:visibleScenery){
@@ -2334,12 +2993,31 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             integer(shader,"flowMap",11);rlActiveTextureSlot(11);rlEnableTexture(flowMap_.id);rlActiveTextureSlot(0);
             int locs[RL_MAX_SHADER_LOCATIONS];std::copy_n(shader.locs,RL_MAX_SHADER_LOCATIONS,locs);
             Material instanced=mat;instanced.shader.locs=locs;locs[SHADER_LOC_MATRIX_MODEL]=8;
-            for(int kind=0;kind<PlantCount;++kind)if(!visiblePlants[kind].empty())DrawMeshInstanced(held_[int(PlantBlock(kind))],instanced,visiblePlants[kind].data(),int(visiblePlants[kind].size()));
+            for(int kind=0;kind<PlantCount;++kind)if(!visiblePlants[kind].empty()){
+                auto& variants=grassVariants_[kind];
+                size_t level=(variants.size()*settings.grassDensity+50)/100;
+                auto mesh=level<variants.size()?variants[level]:held_[int(PlantBlock(kind))];
+                DrawMeshInstanced(mesh,instanced,visiblePlants[kind].data(),int(visiblePlants[kind].size()));
+            }
+            for(auto& [card,instances]:pressedGrass)
+                DrawMeshInstanced(contactPlanes_[card.first][card.second],instanced,instances.data(),int(instances.size()));
             for(size_t j=0;j<leafInstances_.size();++j)for(size_t species=0;species<canopySpecies.size();++species){
                 auto& poses=leafInstances_[j][species];
                 if(!poses.empty())DrawMeshInstanced(leafCards_[j].species[species],instanced,poses.data(),int(poses.size()));
             }
-            for(auto& [type,items]:visibleTrees)if(!items.empty())DrawMeshInstanced(held_[int(type)],instanced,items.data(),int(items.size()));
+            std::map<int,std::vector<Matrix>> coarseBranches;
+            for(auto& [type,items]:visibleTrees){
+                if(TreePart(type)){
+                    auto split=std::partition(items.begin(),items.end(),[&](const Matrix& pose){
+                        return Vector3DistanceSqr(Vector3Transform({.5f,.5f,.5f},pose),camera.position)<settings.branchRadius*settings.branchRadius;
+                    });
+                    auto& cubes=coarseBranches[barkTile(type)];
+                    cubes.insert(cubes.end(),split,items.end());items.erase(split,items.end());
+                }
+                if(!items.empty())DrawMeshInstanced(held_[int(type)],instanced,items.data(),int(items.size()));
+            }
+            for(auto& [tile,items]:coarseBranches)if(!items.empty())
+                DrawMeshInstanced(branchCubes_.at(tile),instanced,items.data(),int(items.size()));
             for(size_t i=0;i<fallingCubes.size();++i)if(!fallingCubes[i].empty())
                 DrawMeshInstanced(leafCubes_[i],instanced,fallingCubes[i].data(),int(fallingCubes[i].size()));
             integer(shader,"instancedPlants",0);
@@ -2349,7 +3027,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             const int casterLight=pointDepth?renderer.ShadowSourceSlot():-1;
             const bool viewTorch=casterLight>=0&&closeHandView&&
                 (casterLight==lit[0].lightSlot||casterLight==lit[1].lightSlot);
-            if((pass!=TitleScene::Pass::Opaque || external || bodyView)&&nearSource({feet.x,feet.y+1,feet.z},1.6f)){
+            if(!p.station&&(pass!=TitleScene::Pass::Opaque || external || bodyView)&&nearSource({feet.x,feet.y+1,feet.z},1.6f)){
                 bool clipBody=pass==TitleScene::Pass::Opaque&&bodyView;
                 if(clipBody)integer(shader,"insideBody",1);
                 integer(shader,"tileAtlas",0);integer(shader,"foliage",0);
@@ -2366,7 +3044,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                     Matrix grip{};
                     if(item==Block::Air||!renderer.TravelerGrip(ride_?Vector3{}:feet,ride_?0:bodyYaw_,grip,side==1))continue;
                     integer(shader,"tileAtlas",1);
-                    Matrix shape=HeldItemPose(item,grip,ride_?PI:PI-bodyYaw_);
+                    Matrix shape=side==0&&p.ForgeInReach()?forgeHammerPose(p,bodyYaw_):HeldItemPose(item,grip,ride_?PI:PI-bodyYaw_);
                     if(ride_)shape=MatrixMultiply(shape,riderFrame_);
                     if(IsCanopy(item)||IsPlant(item))rlDisableBackfaceCulling();
                     drawItemMesh(item,mat,depth&&lit[side].foreground?lit[side].pose.item:shape,pass);
@@ -2377,6 +3055,13 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             integer(shader,"tileAtlas",1);
             if(!depth)integer(shader,"worldSurface",1);
             if(!depth)rlDisableDepthMask();
+            for(const auto& [id,grid]:w.Workbenches()){
+                if(!grid->steel)continue;
+                auto center=benchWorld(*grid,0,8,-8);
+                if(!clip.intersects(center,2)||!nearSource(center,2))continue;
+                if(std::any_of(placements_.begin(),placements_.end(),[&](const auto& fx){return fx.cell==grid->anchor&&fx.age<PlaceDuration;}))continue;
+                DrawMesh(furnaceGlass_,mat,furnaceDoorPose(*grid));
+            }
             for(const auto* patch:visibleScenery)if(patch->glass.vaoId){bindOre(patch->oreGlow);DrawMesh(patch->glass,mat,MatrixIdentity());}
             for(int i=0;i<Grid*Grid;++i)
                 if(glass_[i].vaoId&&nearby(i)&&meshOrigins_[i]==w.ChunkOrigin(i)&&visible(landBounds_[i],clip))
@@ -2385,6 +3070,8 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             if(!depth)rlEnableDepthMask();
             if(pass!=TitleScene::Pass::Opaque)return;
             footsteps_.Draw(w,camera);DrawChips(camera);
+            DrawPlacementDust();
+            if(highlight&&StationPart(p.belt[p.selected].type)&&!w.mountedDragon)DrawBenchGhost(w,camera,placeFirst);
             for(auto& effect:w.summonEffects){
                 Vector3 origin{effect.x,effect.y,effect.z};
                 if(Vector3DistanceSqr(camera.position,origin)>90*90)continue;
@@ -2434,6 +3121,21 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 }
                 rlDrawRenderBatchActive();rlEnableDepthMask();EndBlendMode();
             }
+            for(const auto& [id,grid]:w.Workbenches()){
+                if(grid->anvil&&grid->sparkAge<.76f){
+                    auto impact=grid->Contact();
+                    Vector3 point{impact[0],impact[1]+forgeStockScale(*grid).y*3.4f/16.f,impact[2]};
+                    forgeEffects_.HammerSparks(camera,point,grid->sparkAge,Hash(grid->hits,grid->anchor.y,uint32_t(id)),grid->onMark);
+                }
+            }
+            for(const auto& k:visibleKilns){
+                const auto* grid=k.grid;
+                for(int jet=-1;jet<=1;++jet){
+                    auto base=benchWorld(*grid,jet*1.7f,2.6f,-4.0f+.65f*std::abs(jet));
+                    renderer.DrawFire(camera,base,k.clock+jet*1.9f,(grid->steel?.59f:.46f)*(1-.19f*std::abs(jet)));
+                }
+                forgeEffects_.KilnEmbers(camera,k.chimney,benchWorld(*grid,0,3.4f,-5.4f),k.wind,k.clock,k.seed);
+            }
             if(shrineFire)renderer.DrawFire(camera,hearth,time,w.player.beacon?1.85f:1.22f);
             if(burning)renderer.DrawFire(camera,camp,time+.8f,1.25f);
             for(auto q:torchCells){
@@ -2453,7 +3155,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                     renderer.DrawFire(camera,hand.wick,time,flameSize(hand.pose.item));
             }
             if(highlight&&showSelection&&!AimedCreature(w,4))if(auto aim=Target(w);aim&&aim->tumbleweed<0)DrawSelection(w,camera,aim->solid);
-        },w.OrbitalDay(),immersion,drawWater,reflectionWeights,lights,rayRevision_,weather_.look,[&](Texture2D depth){weather_.Draw(camera,weatherShader_,depth,renderer.FogColor(),renderer.FogRange());},&weather_,inLava,bloomOnly);
+        },w.OrbitalDay(),immersion,drawWater,reflectionWeights,lights,rayRevision_,weather_.look,[&](Texture2D depth){weather_.Draw(camera,weatherShader_,depth,renderer.FogColor(),renderer.FogRange());},&weather_,inLava,bloomOnly,drawSmoke);
     if(uploadedTerrain_){terrainFence_=gfx::InsertFence();uploadedTerrain_=false;}
     if(closeHandView&&(!worldLitHand(handItems[0])||(handItems[1]!=Block::Air&&!worldLitHand(handItems[1]))))FirstPerson(renderer,w,settings,time,handMotion,plasmaLights);
 }
@@ -2547,7 +3249,7 @@ void RealmView::FirstPerson(const TitleScene& renderer,const VoxelWorld& w,const
         auto light=storm.BoltSource();
         SetShaderValue(handShader_,GetShaderLocation(handShader_,"boltSource"),&light,SHADER_UNIFORM_VEC4);
         SetShaderValueMatrix(handShader_,GetShaderLocation(handShader_,"cameraToWorld"),MatrixInvert(GetCameraMatrix(viewCamera)));
-        renderer.BindPointShadows(handShader_,settings.shadows,settings.shadowFilter);
+        renderer.BindPointShadows(handShader_,settings);
     }
     scalar(handShader_,"daylight",day);SetShaderValue(handShader_,GetShaderLocation(handShader_,"key"),&key,SHADER_UNIFORM_VEC3);
     const Block items[]={p.belt[p.selected].type,p.Offhand().type};
@@ -2575,6 +3277,62 @@ void RealmView::BreakParticles(Cell b,Block item){
         auto center=Vector3Add({b.x+.5f,b.y+.48f,b.z+.5f},Vector3Scale(dir,.27f));
         chips_.push_back({center,Vector3Scale(dir,1.35f),tile,0,.055f+.021f*(i%4)});
     }
+}
+void RealmView::Placed(Cell p,Block b,Block previous){
+    std::erase_if(placements_,[&](const auto& fx){return fx.cell==p;});
+    placements_.push_back({p,b,0,previous});
+}
+void RealmView::StepPlacement(VoxelWorld& w,float dt){
+    std::set<int> settled;
+    for(auto& fx:placements_){
+        float before=fx.age;fx.age+=dt;
+        if(before<PlaceDuration&&fx.age>=PlaceDuration&&fx.type!=Block::Water&&fx.type!=TerrainLava)
+            w.Dirty(fx.cell,settled);
+    }
+    // Hand the whole shared boundary to the static meshes in the same frame.
+    for(int ch:settled){
+        BuildChunk(w,ch,false);
+        BuildChunk(w,ch,true);
+    }
+    std::erase_if(placements_,[](const auto& fx){return fx.age>=.62f;});
+}
+void RealmView::DrawPlacementDust()const{
+    for(auto& fx:placements_){
+        float t=fx.age/.62f;
+        float half=BenchPart(fx.type)?1.f:.5f;
+        for(int i=0;i<10;++i){
+            auto h=Hash(fx.cell.x+i,fx.cell.z,37);
+            float angle=(i+(h%19)*.025f)*2*PI/10;
+            float r=half*(.68f+.67f*t);
+            Vector3 p{fx.cell.x+half+r*std::cos(angle),fx.cell.y+.06f+t*(.43f+(h%11)*.034f),fx.cell.z+half+r*std::sin(angle)};
+            float s=(.075f+.08f*std::sin(PI*t))*(1-t);
+            DrawCubeV(p,{s,s,s},Fade({179,166,144,255},.62f*(1-t)));
+        }
+    }
+}
+void RealmView::DrawBenchGhost(const VoxelWorld& w,const Camera3D& cam,bool placeFirst)const{
+    Block item=w.player.belt[w.player.selected].type;int facing=(FacingDirection(w.player.yaw)+1)%4;
+    float width=float(StationWidth(item,facing)),depth=float(StationDepth(item,facing));
+    auto aim=Target(w);Cell a{};bool valid=false;
+    if(aim&&aim->tumbleweed<0){
+        a=aim->PlacementCell(w);
+        Block target=w.Get(aim->solid.x,aim->solid.y,aim->solid.z);
+        valid=(placeFirst||(!StationPart(target)&&target!=Block::Shrine))&&w.CanPlaceBench(a,item,facing);
+    }else{
+        auto point=Vector3Add(cam.position,Vector3Scale(Vector3Normalize(Vector3Subtract(cam.target,cam.position)),3.8f));
+        a={int(std::floor(point.x)),int(std::floor(point.y)),int(std::floor(point.z))};
+    }
+    auto type=Block(int(item)+(BenchPart(item)?8:2)*facing);
+    Matrix transform=blockPose(w,a,type);
+    Color ink=valid?Color{93,232,152,115}:Color{245,88,79,115};
+    const auto& mesh=held_[int(item)];
+    rlDrawRenderBatchActive();rlDisableDepthMask();rlBegin(RL_TRIANGLES);
+    for(int i=0;i<mesh.vertexCount;++i){
+        auto normal=mesh.normals+i*3;float light=.72f+.28f*std::max(0.f,normal[1]);
+        rlColor4ub(static_cast<unsigned char>(ink.r*light),static_cast<unsigned char>(ink.g*light),static_cast<unsigned char>(ink.b*light),ink.a);
+        auto v=mesh.vertices+i*3;auto p=Vector3Transform({v[0],v[1],v[2]},transform);rlVertex3f(p.x,p.y,p.z);
+    }
+    rlEnd();DrawCubeWires({a.x+width*.5f,a.y+.018f,a.z+depth*.5f},width,.028f,depth,ink);rlDrawRenderBatchActive();rlEnableDepthMask();
 }
 void RealmView::DrawReins(const TitleScene& scene,Shader shader) const{
     auto leather=handMaterial_;

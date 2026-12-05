@@ -56,8 +56,21 @@ float SnowFraction(Habitat biome,float height,bool modern){
     if(biome==Habitat::Desert||biome==Habitat::Jungle)line+=15.f;
     return ramp(line-6,line+6,height);
 }
+void VoxelWorld::FastForwardTo(double target){
+    clockDistance=std::fmod(target-dayTime+DaySeconds,DaySeconds);
+    clockDuration=std::min(4.,clockDistance);
+    clockElapsed=0;
+}
 void VoxelWorld::AdvanceClock(double dt){
-    double clock=dayTime+std::max(0.,dt);
+    double advance=std::max(0.,dt);
+    if(clockElapsed<clockDuration){
+        const double end=std::min(clockDuration,clockElapsed+advance);
+        auto ease=[](double t){return t*t*(3.-2.*t);};
+        advance+=(clockDistance-clockDuration)*(ease(end/clockDuration)-ease(clockElapsed/clockDuration));
+        clockElapsed=end;
+        if(end==clockDuration)clockDuration=clockDistance=clockElapsed=0;
+    }
+    double clock=dayTime+advance;
     const auto elapsed=calendarDay+static_cast<unsigned>(clock/DaySeconds);
     calendarYear+=elapsed/(4*DaysPerSeason);
     calendarDay=elapsed%(4*DaysPerSeason);
@@ -132,7 +145,13 @@ void VoxelWorld::ChangeWeather(double target){
 }
 WeatherFront VoxelWorld::WeatherAt(double x,double z)const{
     auto current=FrontAt(recipe.seed,x,z,weatherTime,SeasonPhase());
-    if(pastWeather_.empty())return current;
+    auto adjusted=[&](WeatherFront front){
+        front.wind-=1.65f*front.storm*(1-weatherStrength.storm)+.55f*front.vortex*(1-weatherStrength.tornado);
+        front.storm*=weatherStrength.storm;
+        front.vortex*=weatherStrength.tornado;
+        return front;
+    };
+    if(pastWeather_.empty())return adjusted(current);
     WeatherFront result;float t=WeatherBlend();
     auto add=[&](const WeatherFront& f,float weight){
         result.cloud+=f.cloud*weight;result.precipitation+=f.precipitation*weight;
@@ -143,7 +162,7 @@ WeatherFront VoxelWorld::WeatherAt(double x,double z)const{
     };
     add(current,t);
     for(auto past:pastWeather_)add(FrontAt(recipe.seed,x,z,weatherTime+past.offset,SeasonPhase()),past.weight*(1-t));
-    return result;
+    return adjusted(result);
 }
 float VoxelWorld::GroundRain(double x,double z)const{
     float reserve=RainReserve(recipe.seed,x,z,weatherTime,SeasonPhase());
@@ -186,6 +205,9 @@ void VoxelWorld::StepTemperature(float dt){
     };
     for(auto key:torches_){auto q=Decode(key);warm(q.x+.5f,q.y+.7f,q.z+.5f,6.f,19.f);}
     warm(beacon.x+.5f,beacon.y+4.6f,beacon.z+.5f,7.f,24.f);
+    for(const auto& [key,grid]:benches_)if(grid->kiln&&grid->Heat()>21.f){
+        auto a=grid->anchor;warm(a.x+.5f,a.y+.55f,a.z+.5f,5.f,(grid->Heat()-20.f)*.052f);
+    }
     auto pit=FirePit();
     if(std::abs(pit.x-p.x)<8&&std::abs(pit.z-p.z)<8&&Get(pit.x,pit.y,pit.z)==Block::Flagstone&&
        Get(pit.x,pit.y+1,pit.z)==Block::Air&&!Water(pit.x,pit.y+1,pit.z))warm(pit.x+.5f,pit.y+1.5f,pit.z+.5f,7.f,24.f);
@@ -230,8 +252,9 @@ void VoxelWorld::StepWeather(float dt){
     SettleDebris(dt);
 }
 void VoxelWorld::ScourVortex(float dt){
-    if(vortex.power<.43f){scourColumns_.clear();stripRadius_=0;return;}
-    if((stormTick_+=dt)<.08f)return;
+    const float pull=weatherStrength.pull;
+    if(pull<=0||vortex.power<.43f){scourColumns_.clear();stripRadius_=0;return;}
+    if((stormTick_+=dt*pull)<.08f)return;
     stormTick_=std::fmod(stormTick_,.08f);
     float r=vortex.radius;
     if(std::hypot(vortex.x-stripX_,vortex.z-stripZ_)>24){scourColumns_.clear();stripRadius_=0;}
@@ -259,7 +282,7 @@ void VoxelWorld::ScourVortex(float dt){
             auto h=Hash(cell.x,cell.z,uint32_t(recipe.seed)^++stormSerial_);
             if(debris.size()<192){
                 float dx=cell.x+.5f-vortex.x,dz=cell.z+.5f-vortex.z;
-                debris.push_back({block,cell.x+.5f,cell.y+.5f,cell.z+.5f,-dz,5.f+vortex.grade,dx,
+                debris.push_back({block,cell.x+.5f,cell.y+.5f,cell.z+.5f,-dz*pull,(5.f+vortex.grade)*pull,dx*pull,
                                   0,1.1f+float((h>>8)&255)*.012f,(h%3)==0});
             }else Drop(cell,block);
             if(y>column.y)scourColumns_.insert(scourColumns_.begin(),column);
@@ -270,16 +293,20 @@ void VoxelWorld::ScourVortex(float dt){
 void VoxelWorld::SettleDebris(float dt){
     std::erase_if(debris,[&](WindborneBlock& b){
         float dx=b.x-vortex.x,dz=b.z-vortex.z,r=std::max(.5f,std::hypot(dx,dz));
-        bool orbit=vortex.power>.25f&&b.age<b.release&&r<15+vortex.radius;
+        bool orbit=weatherStrength.pull>0&&vortex.power>.25f&&b.age<b.release&&r<15+vortex.radius;
         b.age+=dt;
         if(orbit){
-            float speed=7.f+2*vortex.grade,ring=1.5f+.32f*std::max(0.f,b.y-vortex.y);
-            float inward=std::clamp((r-ring)*2.f,-5.f,15.f);
+            float speed=(7.f+2*vortex.grade)*weatherStrength.pull,ring=1.5f+.32f*std::max(0.f,b.y-vortex.y);
+            float inward=std::clamp((r-ring)*2.f,-5.f,15.f)*weatherStrength.pull;
             float follow=1-std::exp(-4.f*dt);
             b.vx=std::lerp(b.vx,(-dx*inward-dz*speed)/r,follow);
             b.vz=std::lerp(b.vz,(-dz*inward+dx*speed)/r,follow);
-            b.vy=std::lerp(b.vy,4.f+vortex.grade*1.65f,follow);
-            if(b.age>=b.release){b.vx+=dx/r*speed;b.vz+=dz/r*speed;b.vy+=3;}
+            b.vy=std::lerp(b.vy,(4.f+vortex.grade*1.65f)*weatherStrength.pull,follow);
+            if(b.age>=b.release){
+                b.vx=(b.vx+dx/r*speed)*weatherStrength.eject;
+                b.vz=(b.vz+dz/r*speed)*weatherStrength.eject;
+                b.vy=(b.vy+3)*weatherStrength.eject;
+            }
         }else{b.vy=std::max(-34.f,b.vy-19.f*dt);b.vx*=std::exp(-.19f*dt);b.vz*=std::exp(-.19f*dt);}
         float elapsed=0;
         while(elapsed<dt){

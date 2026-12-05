@@ -27,6 +27,8 @@ def package(staging: Path) -> Path:
             for path in sorted(staging.rglob('*')):
                 if not path.is_file() or path.name.casefold().startswith('readme'):
                     continue
+                if path.parent == staging and path.suffix.lower() == '.exe' and path.name.lower() != 'ashenwilds.exe':
+                    continue
                 if path.parent == staging and path.suffix.lower() == '.md':
                     continue
                 if path.parent == shader_dir and path.suffix.lower() in {*stages, '.glsl', '.hlsl'}:

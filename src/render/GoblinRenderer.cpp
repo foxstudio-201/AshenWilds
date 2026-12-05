@@ -57,6 +57,9 @@ BlockModel LoadItemMesh(const std::filesystem::path& path,int atlasTile){
 }
 Mesh LoadCreatureMesh(const std::filesystem::path& path){
     std::ifstream in(path,std::ios::binary);
+    return LoadCreatureMesh(in);
+}
+Mesh LoadCreatureMesh(std::istream& in){
     return upload(vertices(in));
 }
 void PaintMobItems(Image& atlas){
@@ -71,8 +74,8 @@ void PaintMobItems(Image& atlas){
             pixels[y*mask.width+x]={static_cast<unsigned char>(rgb[0]*m.r/255),
                 static_cast<unsigned char>(rgb[1]*m.r/255),static_cast<unsigned char>(rgb[2]*m.r/255),255};
         }
-        ImageResizeNN(&tile,128,128);
-        ImageDraw(&atlas,tile,{0,0,128,128},{float(egg.tile%4*128),float(egg.tile/4*128),128,128},WHITE);
+        int index=int(egg.species);
+        ImageDraw(&atlas,tile,{0,0,64,32},{float(egg.tile%4*128+index%2*64),float(egg.tile/4*128+index/2*32),64,32},WHITE);
         UnloadImage(tile);
     }
     for(int i=0;i<DragonCount+HatchCount;++i){
@@ -102,10 +105,10 @@ void PaintMobItems(Image& atlas){
         }
         if(!tile.data)throw std::runtime_error("Missing hatching egg texture");
         ImageResizeNN(&tile,32,16);
-        ImageDraw(&atlas,tile,{0,0,32,16},{float(384+i%4*32),float(3968+i/4*16),32,16},WHITE);
+        int atlasTile=DragonEggTile(i);
+        ImageDraw(&atlas,tile,{0,0,32,16},{float(atlasTile%4*128+DragonEggLeft(i)),float(atlasTile/4*128+DragonEggTop(i)),32,16},WHITE);
         UnloadImage(tile);
     }
-    static_assert(DragonCount+HatchCount==31,"Reserve the final mob atlas cell for riding equipment");
     Image riding=LoadImage("assets/models/items/dragon_riding.png");
     if(riding.width!=32||riding.height!=16)throw std::runtime_error("Missing riding equipment palette");
     ImageDraw(&atlas,riding,{0,0,32,16},{480,4080,32,16},WHITE);

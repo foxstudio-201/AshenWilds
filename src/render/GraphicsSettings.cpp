@@ -14,6 +14,41 @@ constexpr RenderQuality profiles[] = {
 };
 struct Field { const char* name; int GraphicsSettings::*member; int min, max; };
 constexpr Field fields[] = {
+    {"leafDensity",&GraphicsSettings::leafDensity,0,100},
+    {"leafRadius",&GraphicsSettings::leafRadius,0,256},
+    {"branchRadius",&GraphicsSettings::branchRadius,0,256},
+    {"grassDensity",&GraphicsSettings::grassDensity,0,100},
+    {"localShadows",&GraphicsSettings::localShadows,0,1},
+    {"cloudShadows",&GraphicsSettings::cloudShadows,0,1},
+    {"cloudShadowQuality",&GraphicsSettings::cloudShadowQuality,0,2},
+    {"waterReflection",&GraphicsSettings::waterReflection,0,1},
+    {"waterSharpness",&GraphicsSettings::waterSharpness,0,100},
+    {"puddleRadius",&GraphicsSettings::puddleRadius,0,100},
+    {"puddleReflection",&GraphicsSettings::puddleReflection,0,1},
+    {"puddleSharpness",&GraphicsSettings::puddleSharpness,0,100},
+    {"stormEffects",&GraphicsSettings::stormEffects,0,1},
+    {"stormIntensity",&GraphicsSettings::stormIntensity,0,100},
+    {"tornadoEffects",&GraphicsSettings::tornadoEffects,0,1},
+    {"tornadoIntensity",&GraphicsSettings::tornadoIntensity,0,100},
+    {"debrisEffects",&GraphicsSettings::debrisEffects,0,1},
+    {"debrisDensity",&GraphicsSettings::debrisDensity,0,100},
+    {"debrisThrow",&GraphicsSettings::debrisThrow,0,100},
+    {"floatingMist",&GraphicsSettings::floatingMist,0,1},
+    {"mistDensity",&GraphicsSettings::mistDensity,0,100},
+    {"discordPresence",&GraphicsSettings::discordPresence,0,1},
+    {"brightness",&GraphicsSettings::brightness,0,100},
+    {"surround",&GraphicsSettings::surround,0,1},
+    {"surroundWidth",&GraphicsSettings::surroundWidth,0,100},
+    {"headphoneAudio",&GraphicsSettings::headphoneAudio,0,1},
+    {"earStrength",&GraphicsSettings::earStrength,0,100},
+    {"musicVolume",&GraphicsSettings::musicVolume,0,100},
+    {"environmentVolume",&GraphicsSettings::environmentVolume,0,100},
+    {"soundVolume",&GraphicsSettings::soundVolume,0,100},
+    {"mouseSpeed",&GraphicsSettings::mouseSpeed,10,250},
+    {"padSpeed",&GraphicsSettings::padSpeed,10,250},
+    {"invertMouse",&GraphicsSettings::invertMouse,0,1},
+    {"invertPad",&GraphicsSettings::invertPad,0,1},
+
     {"viewDistance",&GraphicsSettings::viewDistance,0,int(GraphicsSettings::ViewChunks.size())-1},{"bodyView",&GraphicsSettings::bodyView,0,1},{"dlss",&GraphicsSettings::dlss,0,3},{"rayShadows",&GraphicsSettings::rayShadows,0,1},
     {"textures",&GraphicsSettings::textures,0,3},{"shadows",&GraphicsSettings::shadows,0,3},
     {"renderScale",&GraphicsSettings::renderScale,0,4},{"contactShading",&GraphicsSettings::contactShading,0,1},
@@ -28,6 +63,7 @@ constexpr Field fields[] = {
     {"cursorLook",&GraphicsSettings::cursorLook,0,1},{"showFps",&GraphicsSettings::showFps,0,1}
 };
 }
+float GraphicsSettings::BrightnessGain() const {return std::exp2((brightness-50)/50.f*1.5f);}
 int GraphicsSettings::Preset() const {
     for(int i=0;i<4;++i) if(static_cast<const RenderQuality&>(*this)==profiles[i]) return i;
     return 4;

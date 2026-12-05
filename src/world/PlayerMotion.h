@@ -13,9 +13,10 @@ public:
     void Respawn(VoxelWorld& world);
     static bool Underwater(const VoxelWorld& world,float x,float y,float z);
     static bool InLava(const VoxelWorld& world,float x,float y,float z);
-    static bool Overlaps(const Traveler& p,Cell b,Block type=Block::Stone);
+    static bool Overlaps(const Traveler& p,Cell b,Block type=Block::Stone,int64_t seed=0);
     static bool ClearBody(const VoxelWorld& world,float x,float y,float z,float radius,float height);
     static constexpr float BodyRadius=.30f;
+    std::array<float,2> HorizontalVelocity() const{return {vx_,vz_};}
     float VerticalSpeed() const{return vy_;}
     bool Grounded() const {return grounded_;}
     bool Sprinting() const {return sprintLatch_;}

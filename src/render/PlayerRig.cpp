@@ -148,17 +148,21 @@ void PlayerRig::Rotate(Pose& pose,int root,Quaternion change) const {
         pose[i].rotation=QuaternionMultiply(change,pose[i].rotation);
     }
 }
-void PlayerRig::Reach(Pose& pose,const Limb& l,Vector3 target,Vector3 pole) const {
+void PlayerRig::Reach(Pose& pose,const Limb& l,Vector3 target,Vector3 pole,bool knee) const {
     const Vector3 a=pose[l.upper].translation,b=pose[l.middle].translation,c=pose[l.end].translation;
     if(Vector3DistanceSqr(c,target)<.0000001f) return;
     const float upper=Vector3Distance(a,b),lower=Vector3Distance(b,c);
     if(std::min(upper,lower)<.001f) return;
     Vector3 axis=Vector3Normalize(Vector3Subtract(target,a));
     if(Vector3LengthSqr(axis)<.5f) return;
-    const float d=std::clamp(Vector3Distance(target,a),std::abs(upper-lower)+.0001f,upper+lower-.0001f);
+    // Limit knee flexion to 158 degrees, preserving segment lengths at either limit.
+    const float minimum=knee?std::sqrt(upper*upper+lower*lower+2.f*upper*lower*std::cos(158.f*DEG2RAD)):std::abs(upper-lower);
+    const float d=std::clamp(Vector3Distance(target,a),minimum+.0001f,upper+lower-.0001f);
     target=Vector3Add(a,Vector3Scale(axis,d));
     auto project=[&](Vector3 v){return Vector3Subtract(v,Vector3Scale(axis,Vector3DotProduct(axis,v)));};
-    Vector3 bend=project(Vector3Subtract(b,a));
+    // A nearly straight leg has no reliable bend plane. Both knees hinge toward model-forward (+Z).
+    Vector3 bend=knee?project(pole):project(Vector3Subtract(b,a));
+    if(knee&&Vector3LengthSqr(bend)<.000001f)bend=Vector3CrossProduct(axis,{1,0,0});
     if(Vector3LengthSqr(bend)<.000025f) bend=project(pole);
     if(Vector3LengthSqr(bend)<.000001f) bend=Vector3Perpendicular(axis);
     const float along=(upper*upper-lower*lower+d*d)/(2*d);
@@ -170,6 +174,38 @@ void PlayerRig::Reach(Pose& pose,const Limb& l,Vector3 target,Vector3 pole) cons
     const auto elbow=pose[l.middle].translation;
     Rotate(pose,l.middle,align(Vector3Subtract(pose[l.end].translation,elbow),Vector3Subtract(target,elbow)));
     Rotate(pose,l.end,QuaternionMultiply(original,QuaternionInvert(pose[l.end].rotation)));
+}
+void PlayerRig::PlaceRightHand(Pose& pose,Vector3 wrist) const{
+    const auto& arm=limbs_[3];
+    if(arm.upper>=0&&arm.middle>=0&&arm.end>=0)Reach(pose,arm,wrist,{-.65f,0,-1.f});
+}
+void PlayerRig::GroundLegs(Pose& pose,float floor,float dt,const std::function<float(Vector3)>& surface){
+    if(!surface){supportOffset_={};return;}
+    auto soles=Soles(pose);
+    float settle=1-std::exp(-20.f*std::clamp(dt,0.f,.15f));
+    for(int i=0;i<2;++i){
+        auto& l=limbs_[i];
+        if(l.upper<0||l.middle<0||l.end<0||l.sole.empty()){supportOffset_[i]=0;continue;}
+        auto mid=soles[i].point;
+        float top=surface(mid);
+        // Probe inside the footprint so an adjacent rock only lifts a foot that overlaps it.
+        for(const auto& probe:l.sole){
+            auto corner=Point(pose,probe);
+            if(corner.y<mid.y+.045f)top=std::max(top,surface(Vector3Lerp(mid,corner,.78f)));
+        }
+        float goal=std::isfinite(top)?top-floor:0.f;
+        supportOffset_[i]=std::lerp(supportOffset_[i],goal,settle);
+    }
+    float pelvis=std::min({0.f,supportOffset_[0],supportOffset_[1]});
+    for(auto& bone:pose)bone.translation.y+=pelvis;
+    for(int i=0;i<2;++i){
+        const auto& limb=limbs_[i];
+        if(limb.end<0||limb.middle<0||limb.upper<0||limb.sole.empty())continue;
+        auto target=pose[limb.end].translation;
+        // Retain the swing height authored in the walk and run clips.
+        target.y+=supportOffset_[i]-pelvis+std::max(0.f,floor-soles[i].point.y);
+        Reach(pose,limb,target,{0,0,1},true);
+    }
 }
 void PlayerRig::Contacts(Pose& pose,const std::string& clip,const std::function<float(Vector3)>& surface) {
     if(clip.starts_with("Fly")||clip.starts_with("Swim")||clip=="TreadWater"||clip=="DiveDown"||clip=="Jump"||clip=="Fall"||clip=="Roll") return;
@@ -196,7 +232,7 @@ void PlayerRig::Contacts(Pose& pose,const std::string& clip,const std::function<
             float weight=1.f-SmoothStep(capture*.48f,capture,lowest);
             target.y+=std::clamp(.002f-lowest,-capture,.22f)*weight;
         }
-        Reach(pose,limb,target,hand ? Vector3{i==2?.6f:-.6f,0,-1} : Vector3{0,0,1});
+        Reach(pose,limb,target,hand ? Vector3{i==2?.6f:-.6f,0,-1} : Vector3{0,0,1},!hand);
     }
 }
 void PlayerRig::Body(Pose& pose,bool female,const std::array<float,2>& sizes,float dt,float yaw) {

@@ -1,5 +1,7 @@
 # Dựng bản native trên Windows
 
+Chạy các bài kiểm tra native bằng `python tools/run_windows_check.py check_ik assets/models/player.glb` hoặc `python tools/run_windows_check.py check_world out/qa-realm-unit`. Lệnh tự dọn tệp EXE kiểm thử sau khi chạy. Các replay giao diện dùng trực tiếp `Release/AshenWilds.exe`.
+
 ## Tùy chọn GPU cho bản x64
 
 Bản Windows dùng một thiết bị Direct3D 12 cho cửa sổ, địa hình, giao diện, DLSS và DXR. Phần vẽ raster dùng D3D11On12 trên hàng đợi đồ họa của thiết bị này. Khi build, CMake dùng Python 3, glslang, SPIRV-Cross và FXC trong Windows SDK để tạo bytecode ở `shaders/direct/`. CMake tải hai công cụ Khronos khi chưa tìm thấy chúng. Bản phân phối chỉ cần bytecode.
@@ -37,7 +39,7 @@ Mã thoát 0 báo replay đã tới cuối và ghi được ảnh. Fixture ở `
 
 Kiểm tra rig, tiếp xúc của các clip, vòng lặp và bốn đích IK bằng `blender -b art/player/Wayfarer.blend --python-exit-code 1 -P tests/check_player.py`.
 
-Bài test IK của bản C++ dùng cùng GLB và bộ giải tiếp xúc với game. Chạy `cmake --build out/win64-058 --config Release --target check_ik`, rồi chạy `.\\out\\win64-058\\Release\\check_ik.exe assets/models/player.glb`. Test đặt một chân trên bậc 4 cm, kiểm tra độ dài xương, lòng bàn tay khi ngồi/nằm sấp và tư thế trên không.
+Bài test IK của bản C++ dùng cùng GLB và bộ giải tiếp xúc với game. Chạy `cmake --build out/win64-058 --config Release --target check_ik`, rồi chạy `.\\out\\win64-058\\tests\\Release\\check_ik.exe assets/models/player.glb`. Test đặt một chân trên bậc 4 cm, kiểm tra độ dài xương, lòng bàn tay khi ngồi/nằm sấp và tư thế trên không.
 
 Khi chạy thường, game đọc và ghi `graphics.cfg` cạnh executable cho màn hình, hiệu năng, hiệu ứng và camera. Bộ đọc chuyển sáu giá trị từ bản cấu hình cũ sang các tùy chọn tương ứng. Replay dùng mặc định riêng.
 
@@ -51,7 +53,7 @@ Chạy thêm `--replay tests/appearance.rae <thư-mục-ảnh>` để thử tạ
 
 Chạy `python tests/check_cape_art.py out/win64-058/Release/AshenWilds.exe out/qa-cape-art` để thử màu HEX, nhập ảnh PNG và TIFF, xếp lớp, kéo hình và mở lại hồ sơ sau khi gỡ ảnh nguồn thử nghiệm. Bài test tạo ảnh riêng trong thư mục đầu ra.
 
-Dùng `cmake --build out/win64-058 --config Release --target check_turn_physics` rồi chạy `out/win64-058/Release/check_turn_physics.exe` từ gốc dự án. Bài thử giữ camera và pose cố định, so sánh ảnh của bốn kiểu tóc và ba kiểu áo choàng khi đổi hướng và khi đã ổn định.
+Dùng `cmake --build out/win64-058 --config Release --target check_turn_physics` rồi chạy `out/win64-058/tests/Release/check_turn_physics.exe` từ gốc dự án. Bài thử giữ camera và pose cố định, so sánh ảnh của bốn kiểu tóc và ba kiểu áo choàng khi đổi hướng và khi đã ổn định.
 
 Chạy `python tests/check_skin_library.py out/win64-058/Release/AshenWilds.exe out/qa-library` để kiểm tra ô chọn model, đổi thông tin nhân vật, nhiều skin, mở lại hồ sơ và các nút về title.
 
@@ -59,7 +61,7 @@ Chạy `python tests/check_preferences.py out/win64-058/Release/AshenWilds.exe o
 
 ## Kiểm thử thế giới
 
-Build thêm target `check_world` và chạy `out/win64-058/Release/check_world.exe out/qa-realm-unit`. Bài thử kiểm tra seed, vùng sinh thái, tầng địa chất, biên ±300, nước chảy và bảo toàn thể tích khi phá/đặt khối.
+Build thêm target `check_world` và chạy `out/win64-058/tests/Release/check_world.exe out/qa-realm-unit`. Bài thử kiểm tra seed, vùng sinh thái, tầng địa chất, biên ±300, nước chảy và bảo toàn thể tích khi phá/đặt khối.
 
 Để tái hiện ánh sáng hang sau khi phá block, dùng tệp `underground.realm` do `check_world.exe` tạo: `python tests/check_cave_mining.py <AshenWilds.exe> <hồ-sơ-có-character.name-appearance.cfg-character-library.cfg> out/qa-realm-unit/underground.realm out/qa-cave-mining`. Replay đào block thật trong khoang sâu, lưu ảnh trước/sau và xác nhận mặt vừa lộ vẫn tối khi không có nguồn sáng.
 
@@ -85,3 +87,6 @@ Sau khi chạy `tests/check_world_flow.py`, dùng thư mục hồ sơ `voyage` m
 
 `tests/check_view_streaming.py` nhận cùng ba đối số. Replay đi qua biên chunk ở các mức 8, 24 và 32, kiểm tra số chunk đưa lên GPU và thời gian tải mesh. Bài đối chiếu trong `check_world` so từng block giữa dữ liệu dựng cảnh và vùng mô phỏng.
 
+## Discord Rich Presence trên Windows x64
+
+Giải nén Discord Social SDK cho C++ và truyền đường dẫn thư mục chứa include, lib và bin cho CMake qua -DASHEN_DISCORD_SDK_ROOT="đường/dẫn/discord_social_sdk". Bản đã kiểm thử dùng SDK 1.11.24259. Khi liên kết game, CMake chép discord_partner_sdk.dll và Discord-License-Notices.txt cạnh AshenWilds.exe. Bản build có SDK sẽ hiện công tắc chia sẻ hoạt động trong Cài đặt → Chung.

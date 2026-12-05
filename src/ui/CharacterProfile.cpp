@@ -134,7 +134,7 @@ void TitleScreen::DrawIdentity() {
     float s=card.height-6;
     if(avatar.id) DrawTexturePro(avatar,{0,0,static_cast<float>(avatar.width),-static_cast<float>(avatar.height)},
                                  {card.x+3,card.y+3,s,s},{},0,WHITE);
-    else DrawTexturePro(seal_,{0,0,256,256},{card.x+3,card.y+3,s,s},{},0,WHITE);
+    else DrawTexturePro(seal_,{0,0,float(seal_.width),float(seal_.height)},{card.x+3,card.y+3,s,s},{},0,WHITE);
     float fs=h*.026f;
     auto nameWidth=[&](float scale){return MeasureTextEx(nameFont_,name_.c_str(),scale,.4f).x;};
     float available=card.width-card.height-12;

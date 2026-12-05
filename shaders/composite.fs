@@ -4,6 +4,8 @@ uniform sampler2D texture0;
 uniform sampler2D sceneTexture;
 uniform sampler2D diffuseRadiance;
 uniform sampler2D sceneDepth;
+uniform sampler2D kilnSmoke,kilnSmokeDepth;
+uniform int hasKilnSmoke;
 uniform sampler2D opaqueDepth,waves;
 uniform float bloomStrength;
 uniform float exposure;
@@ -21,6 +23,9 @@ uniform vec3 shaftColor;
 uniform int immersed,depthReadable,causticShadows;
 uniform float daylight,windTime,waterTime,eyeDepth,causticSun;
 uniform float airFogFar;
+uniform vec3 mist; // strength, lowest base, highest top
+uniform vec2 mistOrigin;
+uniform vec4 mistField[49];
 uniform vec4 lensDrops[16],lensShape[16];
 uniform int lensTiles[64];
 uniform vec3 skyPigment;
@@ -36,6 +41,47 @@ vec3 viewPosition(vec2 uv) {
     float depth = textureLod(sceneDepth,uv,0.).r;
     float z = 10.0 / (1000.0-depth*999.99);
     return vec3((2.*uv-1.)*projectionScale*z,-z);
+}
+// Sample each column at the ray's elevation before interpolating. A cliff or
+// an empty column cannot pull its neighbour's fog up into the sky.
+vec3 mistColumn(int index,float elevation){
+    vec4 node=mistField[index];
+    float h=(elevation-node.x+.4)/8.9;
+    return node.yzw*smoothstep(0.,.16,h)*(1.-smoothstep(.43,1.,h));
+}
+vec3 driftingMist(vec3 scene,vec3 eye,vec3 ray,float distanceToSurface){
+    float reach=min(distanceToSurface,40.);
+    float base=mist.y, top=mist.z;
+    float start=0.,end=reach;
+    if(abs(ray.y)>.0001){
+        vec2 band=(vec2(base,top)-eye.y)/ray.y;
+        start=max(start,min(band.x,band.y));end=min(end,max(band.x,band.y));
+    }else if(eye.y<base||eye.y>top)return scene;
+    if(end<=start)return scene;
+    float stride=(end-start)/10.,transmission=1.;
+    vec3 scatter=vec3(0.);
+    vec3 lighting=mix(vec3(.075,.098,.15),vec3(.77,.80,.81),clamp(daylight,0.,1.))*skyPigment*(1.-.3*overcast)+lightning*.28;
+    vec3 uvWind=vec3(.0011,0.,.00046)*windTime;
+    for(int i=0;i<10;++i){
+        vec3 p=eye+ray*(start+(float(i)+.5)*stride);
+        vec2 grid=clamp((p.xz-mistOrigin)/16.,vec2(0.),vec2(5.9999));
+        ivec2 cell=ivec2(floor(grid));
+        int n=cell.y*7+cell.x;
+        vec2 f=smoothstep(vec2(0.),vec2(1.),fract(grid));
+        vec3 local=mix(mix(mistColumn(n,p.y),mistColumn(n+1,p.y),f.x),
+                       mix(mistColumn(n+7,p.y),mistColumn(n+8,p.y),f.x),f.y);
+        float density=max(local.r,max(local.g,local.b));
+        if(density<.001)continue;
+        vec3 uv=p*vec3(.014,.047,.014)-uvWind;
+        float cloud=textureLod(cloudVolume,uv,0.).r;
+        float detail=textureLod(cloudVolume,uv*2.47+vec3(.31,.73,.19)+.35*uvWind,0.).r;
+        float plume=smoothstep(.37,.66,cloud+.20*(detail-.5));
+        float strength=mist.x*density*plume*(1.-smoothstep(30.,40.,length(p-eye)));
+        float alpha=1.-exp(-.13*stride*strength);
+        scatter+=transmission*alpha*(local/density);
+        transmission*=1.-alpha;
+    }
+    return scene*transmission+lighting*scatter;
 }
 float contactOcclusion(vec2 uv) {
     vec3 center = viewPosition(uv);
@@ -120,6 +166,12 @@ vec3 shafts(vec2 uv,out float transmission){
     float jitter=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
     float scattered=0.,throughput=1.;
     float invCount=1./float(raySamples);
+    // Sample the cloud beam at the beginning, midpoint and end of the
+    // visible segment. Interpolate between these with the local shadow samples.
+    vec3 eye=inverseView[3].xyz;
+    vec3 beamSamples=vec3(1.);
+    if(cloudMode>=2&&immersed==0)
+        for(int j=0;j<3;++j)beamSamples[j]=cloudTransmission(eye+dir*(reach*.5*float(j)),moonDirection,overcast,windTime,cloudShadowQuality);
     for(int i=0;i<raySamples;++i){
         float a=float(i)*invCount,b=a+invCount;
         float t=reach*mix(a*a,b*b,.24+.52*jitter),dt=reach*(b*b-a*a);
@@ -127,11 +179,8 @@ vec3 shafts(vec2 uv,out float transmission){
         float density=immersed!=0?.065:.022*atmosphereDensity*exp(-max(0.,world.y-inverseView[3].y+1.)*.064);
         float extinction=exp(-density*dt);
         float beam=shadowVisibility(world);
-        if(daylight>=0. && immersed==0){
-            vec2 cloud=(world.xz+moonDirection.xz*(85.-world.y)/max(.12,moonDirection.y))*.06+windTime*vec2(.012,.006);
-            float gaps=sin(cloud.x+.7*sin(cloud.y))+sin(1.32*cloud.y+.6*cos(cloud.x*.8));
-            beam*=mix(.25,1.,smoothstep(-.83,.52,gaps));
-        }
+        float tCloud=t/max(.001,reach)*2.;
+        beam*=tCloud<1.?mix(beamSamples.x,beamSamples.y,tCloud):mix(beamSamples.y,beamSamples.z,tCloud-1.);
         scattered+=throughput*(1.-extinction)*beam;throughput*=extinction;
     }
     transmission=throughput;
@@ -196,9 +245,21 @@ void main() {
         vec3 downLight=exp(-vec3(.13,.073,.055)*min(eyeDepth,45.));
         scene=mix(inscatter,scene,trans)*downLight;
     }
-    if(cloudMode>=2&&immersed==0&&depthReadable!=0){
+    if((cloudMode>=2||mist.x>.001)&&immersed==0&&depthReadable!=0){
         vec3 view=viewPosition(uv),ray=normalize(mat3(inverseView)*view);
-        scene=marchClouds(scene,inverseView[3].xyz,ray,length(view),moonDirection,max(daylight,0.),overcast,lightning,skyPigment,windTime);
+        if(cloudMode>=2)scene=marchClouds(scene,inverseView[3].xyz,ray,length(view),moonDirection,max(daylight,0.),overcast,lightning,skyPigment,windTime);
+        if(mist.x>.001)scene=driftingMist(scene,inverseView[3].xyz,ray,length(view));
+        if(hasKilnSmoke!=0){
+            vec4 puff=textureLod(kilnSmoke,uv,0.);
+            if(puff.a>.001){
+                float depth=textureLod(kilnSmokeDepth,uv,0.).r;
+                float distanceToPuff=length(view)/(-view.z)*10./(1000.-depth*999.99);
+                vec3 lit=puff.rgb/puff.a;
+                if(cloudMode>=2)lit=marchClouds(lit,inverseView[3].xyz,ray,distanceToPuff,moonDirection,max(daylight,0.),overcast,lightning,skyPigment,windTime);
+                if(mist.x>.001)lit=driftingMist(lit,inverseView[3].xyz,ray,distanceToPuff);
+                scene=mix(scene,lit,puff.a);
+            }
+        }
     }
     vec3 color=scene*exposure;
     color=color/(1.+color*.68);

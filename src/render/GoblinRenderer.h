@@ -7,7 +7,15 @@
 namespace wilds {
 BlockModel LoadItemMesh(const std::filesystem::path& path,int atlasTile);
 void PaintMobItems(Image& atlas);
+// Tile 127 keeps its last cell for riding equipment. The unused bottom rows
+// of tile 126 follow the two-column grid of ordinary creature eggs.
+constexpr int DragonEggTile(int index){return index<31?127:126;}
+constexpr int ExtraEggTop=(int(std::size(SpawnEggs))+1)/2*32;
+constexpr int DragonEggLeft(int index){return (index<31?index:index-31)%4*32;}
+constexpr int DragonEggTop(int index){return index<31?index/4*16:ExtraEggTop+(index-31)/4*16;}
+static_assert(DragonEggTop(DragonCount+HatchCount-1)+16<=128);
 Mesh LoadCreatureMesh(const std::filesystem::path& path);
+Mesh LoadCreatureMesh(std::istream& in);
 class GoblinRenderer {
 public:
     void Load();

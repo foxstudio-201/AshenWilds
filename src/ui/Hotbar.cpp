@@ -42,6 +42,39 @@ void TitleScreen::DrawClimate(Rectangle area){
     }
     row(1,11,TextFormat("%02d:%02d",minutes/60,minutes%60),10,temperature);
 }
+namespace {
+Rectangle minimapFrame(float w,float h){
+    float side=std::min(h*.224f,w*.23f),padding=std::max(3.f,side*.026f);
+    float footer=std::max(10.f,side*.078f)*5.1f;
+    return {w-side-2*padding-h*.023f,h*.030f,side+2*padding,side+2*padding+footer};
+}
+}
+Rectangle TitleScreen::HoloCard(Vector2 anchor,float width,float height,bool flip) const{
+    float w=Width(),h=Height(),gap=h*.045f,margin=std::max(4.f,h*.01f);
+    float y=std::clamp(anchor.y-h*.063f-height*.73f,h*.092f,h-height-margin);
+    auto beside=[&](bool right){
+        float x=right?anchor.x+gap:anchor.x-gap-width;
+        return Rectangle{std::clamp(x,margin,w-width-margin),y,width,height};
+    };
+    bool right=anchor.x+gap+width<=w-margin;
+    auto card=beside(right),other=beside(!right);
+    auto map=minimapFrame(w,h);
+    if(CheckCollisionRecs(card,map)&&!CheckCollisionRecs(other,map))std::swap(card,other);
+    return flip?other:card;
+}
+
+void TitleScreen::DrawHoloLeader(Vector2 anchor,Rectangle card) const{
+    constexpr Color ink{232,193,126,255};
+    float edge=anchor.x<card.x+card.width*.5f?card.x:card.x+card.width;
+    Vector2 end{edge,std::clamp(anchor.y-Height()*.063f,card.y+4.f,card.y+card.height-4.f)};
+    if(anchor.x>=card.x&&anchor.x<=card.x+card.width){
+        end.x=anchor.x;
+        end.y=anchor.y<card.y?card.y:card.y+card.height;
+    }
+    DrawLineEx(anchor,end,std::max(1.f,Height()*.002f),ink);
+    DrawCircleV(anchor,std::max(1.6f,Height()*.0028f),ink);
+}
+
 void TitleScreen::DrawHotbar(){
     const auto& p=realm_->player;
     float w=Width(),h=Height(),size=std::min(h*.075f,w*.089f),gap=size*.075f;
@@ -134,31 +167,26 @@ void TitleScreen::DrawHotbar(){
         DrawRectangleRec({top.x-halfWidth,top.y-2.f,halfWidth*2.f,font+4.f},{15,23,25,210});
         text(count,top,font,paper,true);
     }
-    auto placeCard=[&](Vector2 anchor,float width,float height){
-        float left=anchor.x+32.f;
-        if(left+width>w-8)left=anchor.x-32.f-width;
-        return Rectangle{std::clamp(left,8.f,w-width-8),std::clamp(anchor.y-height-10.f,h*.092f,h-height-8),width,height};
-    };
-    auto leader=[&](Vector2 anchor,Rectangle card){
-        float edge=anchor.x<card.x?card.x:card.x+card.width;
-        DrawLineEx(anchor,{edge,card.y+card.height*.73f},1.4f,gold);DrawCircleV(anchor,2,gold);
-    };
+    std::optional<Rectangle> inspected;
     auto mob=realmView_.AimedCreature(*realm_,10.f);
     if(mob&&(!drops.aimed||mob->distance<drops.aimed->distance)){
         auto anchor=realmView_.CreatureLabel(mob->label,int(w),int(h));
         anchor.x=std::clamp(anchor.x,8.f,w-8);anchor.y=std::clamp(anchor.y,8.f,h-8);
         float width=std::min(w*.40f,h*.46f),row=width*.065f;
-        auto card=placeCard(anchor,width,row*(mob->tamed?12.f:mob->dragon?11.1f:6.2f));
-        leader(anchor,card);PanelSurface(card);
+        auto card=HoloCard(anchor,width,row*(mob->tamed?12.f:mob->dragon?11.1f:6.2f));
+        inspected=card;
+        DrawHoloLeader(anchor,card);PanelSurface(card);
         float pad=row*.55f,left=card.x+pad,top=card.y+pad,right=card.x+width-pad;
         auto line=[&](const char* s,float x,float y,float font,Color tint){
             float span=MeasureTextEx(nameFont_,s,font,.2f).x;
             text(s,{x,y},font*std::min(1.f,(right-x)/std::max(span,1.f)),tint);
         };
         Rectangle icon{left,top,2.12f*row,2.12f*row};
-        DrawRectangleRec(icon,{23,35,36,242});DrawRectangleLinesEx(icon,1,{162,135,92,240});
-        realmView_.DrawItem(mob->icon,icon);
-        float titleX=left+icon.width+pad;
+        if(!mob->fish){
+            DrawRectangleRec(icon,{23,35,36,242});DrawRectangleLinesEx(icon,1,{162,135,92,240});
+            realmView_.DrawItem(mob->icon,icon);
+        }
+        float titleX=mob->fish?left:left+icon.width+pad;
         line(Tr(mob->name),titleX,top,row,paper);
         line(TextFormat("%s  %d / %d",Tr("Health"),mob->health,mob->maximum),titleX,top+1.03f*row,row*.71f,paper);
         Rectangle hp{titleX,top+1.94f*row,right-titleX,row*.21f};
@@ -179,6 +207,9 @@ void TitleScreen::DrawHotbar(){
             field(3,mob->tamed?Tr(mob->rideable?"Tamed - mount available":"Tamed"):TextFormat(Tr("Wild - trust %u/%u"),mob->trust,mob->meals));top+=1.12f*row;
             field(7,Tr(mob->disposition));field(8,Tr(mob->activity),.50f);
             if(mob->tamed)line(Tr("Shift + right click: commands"),left,top+1.16f*row,row*.72f,gold);
+        }else if(mob->fish){
+            line(TextFormat("%s  ·  %s",Tr(mob->female?"Female fish":"Male fish"),Tr(mob->stage)),left,top,row*.8f,paper);
+            line(Tr(mob->activity),left,top+1.15f*row,row*.80f,gold);
         }else{
             line(TextFormat("%s  ·  %s",Tr("Equipment"),Tr(mob->weapon==Block::Air?"Unarmed":BlockName(mob->weapon))),left,top,row*.8f,paper);
             top+=1.15f*row;
@@ -187,17 +218,43 @@ void TitleScreen::DrawHotbar(){
     }else if(const auto& hit=drops.aimed){
         float width=std::min(.31f*w,320.f),height=h*.146f;
         Vector2 anchor=hit->anchor;
-        auto card=placeCard(anchor,width,height);
+        auto card=HoloCard(anchor,width,height);
         auto b=hit->kind;
         if(hit->amount>1){
             float halfWidth=MeasureTextEx(nameFont_,TextFormat("×%d",hit->amount),h*.021f,.2f).x*.5f+6.f;
             anchor.x+=anchor.x<card.x?halfWidth:-halfWidth;
             anchor.y-=h*.0105f+4.f;
         }
-        leader(anchor,card);
+        inspected=card;
+        DrawHoloLeader(anchor,card);
         DrawItemCard(card,{b,hit->amount,hit->wear});
     }
-    if(miningTarget_){float length=h*.082f;Rectangle bar{(w-length)*.5f,h*.53f,length,3};DrawRectangleRec(bar,{28,25,22,205});bar.width*=std::clamp(miningProgress_,0.f,1.f);DrawRectangleRec(bar,gold);}
+    auto aim=realmView_.Target(*realm_);
+    DrawWorkbenchLabels(inspected,aim);
+    std::optional<ActionTile> action;
+    if(!realm_->mountedDragon&&!chatOpen_&&!dragonWheel_){
+        if(p.forging)action=ActionTile::Hammer;
+        else if(mob&&(!drops.aimed||mob->distance<drops.aimed->distance))action=ActionTile::Sword;
+        else if(drops.aimed)action=ActionTile::Hand;
+        else if(aim&&aim->tumbleweed<0){
+            const auto cell=aim->solid;
+            Block b=realm_->Get(cell.x,cell.y,cell.z);
+            if(StationPart(b))action=AnvilPart(b)?ActionTile::Hammer:ActionTile::Hand;
+            else switch(HarvestRule(b)){
+            case HarvestRequirement::Axe: action=ActionTile::Axe;break;
+            case HarvestRequirement::StonePickaxe: action=ActionTile::Pickaxe;break;
+            case HarvestRequirement::Gather: action=ActionTile::Hand;break;
+            default:
+                if(b==Block::Sand||b==Block::Soil||b==Block::Mud||b==Block::Grass||
+                   b==Block::Gravel||b==Block::Snow||b==RiverClay)action=ActionTile::Shovel;
+                break;
+            }
+        }
+    }
+    const float iconSize=16*std::max(1.f,std::round(h/720.f));
+    const float iconTop=std::round(h*.5f)+7;
+    if(action)DrawCursorTile(int(*action),{std::round((w-iconSize)*.5f),iconTop,iconSize,iconSize});
+    if(miningTarget_){float length=h*.082f;Rectangle bar{(w-length)*.5f,iconTop+iconSize+3,length,3};DrawRectangleRec(bar,{28,25,22,205});bar.width*=std::clamp(miningProgress_,0.f,1.f);DrawRectangleRec(bar,gold);}
     const Block selected=p.belt[p.selected].type;
     if(itemLabelTime_>0 && selected!=Block::Air)text(Tr(BlockName(selected)),{w*.5f,metersTop-size*.44f},size*.34f,Fade(paper,std::min(itemLabelTime_*2,1.f)),true);
     DrawCircleV({w*.5f,h*.5f},2.5f,{19,24,26,175});DrawCircleV({w*.5f,h*.5f},1.3f,paper);
@@ -224,9 +281,9 @@ void TitleScreen::DrawHotbar(){
     }
     DrawTriangle({mid,cy-h*.031f},{mid+h*.007f,cy-h*.041f},{mid-h*.007f,cy-h*.041f},gold);
     DrawLineEx({mid,cy+.5f},{mid,cy+h*.014f},1.7f,gold);
+    const auto frame=minimapFrame(w,h);
     const float mapSide=std::min(h*.224f,w*.23f),padding=std::max(3.f,mapSide*.026f);
-    const float label=std::max(10.f,mapSide*.078f),footer=label*5.1f;
-    Rectangle frame{w-mapSide-2*padding-h*.023f,h*.030f,mapSide+2*padding,mapSide+2*padding+footer};
+    const float label=std::max(10.f,mapSide*.078f);
     Rectangle map{frame.x+padding,frame.y+padding,mapSide,mapSide};
     DrawRectangleRec({frame.x+2,frame.y+3,frame.width,frame.height},{8,13,16,128});
     DrawRectangleRec(frame,{18,29,32,231});
@@ -259,6 +316,112 @@ void TitleScreen::DrawHotbar(){
     if(!orbital)text(msg,{mid,cy+h*.014f},h*.021f,paper,true);
 }
 
+namespace {
+float easeTravel(float x){
+    x=std::clamp(x,0.f,1.f);return x*x*(3.f-2.f*x);
+}
+void diamond(Vector2 c,float radius,Color fill){
+    DrawTriangle({c.x,c.y-radius},{c.x-radius,c.y},{c.x,c.y+radius},fill);
+    DrawTriangle({c.x,c.y-radius},{c.x,c.y+radius},{c.x+radius,c.y},fill);
+}
+const char* travelRegion(const VoxelWorld& w){
+    const auto& p=w.player;
+    if(p.y>=atmosphere::vacuum)return "Outer space";
+    if(p.y>=atmosphere::upper)return "Upper atmosphere";
+    if(p.y>=atmosphere::lower)return "Lower atmosphere";
+    return w.BiomeNameAt({int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z))});
+}
+}
+void TitleScreen::UpdateTravelNotices(float dt,const std::vector<Stack>& collected,bool visible){
+    constexpr size_t limit=5;
+    for(const auto& stack:collected){
+        auto it=std::find_if(pickupVisible_.begin(),pickupVisible_.end(),[&](const auto& n){return n.item==stack.type;});
+        if(it==pickupVisible_.end()){
+            pickupVisible_.push_back({stack.type,stack.amount});
+        }else{
+            it->count+=stack.amount;
+            it->age=0;
+            std::rotate(it,it+1,pickupVisible_.end());
+        }
+    }
+    if(pickupVisible_.size()>limit)
+        pickupVisible_.erase(pickupVisible_.begin(),pickupVisible_.end()-limit);
+    if(!visible)return;
+    pickupSpacing_=std::max(0.f,pickupSpacing_-dt);
+    for(auto& n:pickupVisible_){
+        if(n.pending){
+            if(pickupSpacing_>0)continue;
+            n.pending=false;
+            pickupSpacing_=.085f;
+            audio_.Play(GameAudio::Pickup,.42f);
+        }
+        n.age+=dt;
+        n.slide=std::clamp(n.slide+(n.age<3.35f?dt/.32f:-dt/.35f),0.f,1.f);
+    }
+    std::erase_if(pickupVisible_,[](const auto& n){return !n.pending&&n.slide<=0&&n.age>=3.35f;});
+    float row=0;
+    for(auto it=pickupVisible_.rbegin();it!=pickupVisible_.rend();++it){
+        if(it->pending)continue;
+        it->position=std::lerp(it->position,row++,1.f-std::exp(-10.f*dt));
+    }
+    const char* here=travelRegion(*realm_);
+    if(candidateRegion_!=here){candidateRegion_=here;regionDwell_=0;}
+    regionDwell_+=dt;regionTime_=std::max(0.f,regionTime_-dt);
+    if(candidateRegion_!=currentRegion_&&regionDwell_>.8f&&(currentRegion_.empty()||regionTime_==0)){
+        currentRegion_=candidateRegion_;regionTime_=4.25f;
+        audio_.Play(GameAudio::Discovery,.72f);
+    }
+}
+void TitleScreen::DrawTravelNotices(){
+    const float w=Width(),h=Height(),side=std::clamp(h*.043f,20.f,42.f);
+    constexpr Color gold{220,186,124,255},ink{17,29,32,255},paper{245,238,218,255};
+    for(auto& n:pickupVisible_){
+        if(n.pending)continue;
+        const float show=easeTravel(n.slide);
+        const std::string label=Tr(BlockName(n.item));
+        const std::string count=n.count>1?"×"+std::to_string(n.count):"";
+        float font=side*.48f,tail=MeasureTextEx(nameFont_,count.c_str(),font,.2f).x;
+        float tw=MeasureTextEx(nameFont_,label.c_str(),font,.2f).x;
+        float width=std::clamp(tw+tail+side*2.65f,side*5.1f,w*.32f);
+        float right=w+(1-show)*(width+side),left=right-width;
+        float y=h-h*.074f-n.position*side*1.5f,half=side*.40f,point=side*.50f;
+        Color fill=ColorAlpha(ink,.69f*show),edge=ColorAlpha(gold,.74f*show);
+        DrawRectangleRec({left+point,y-half,width-point,2*half},fill);
+        DrawTriangle({left,y},{left+point,y+half},{left+point,y-half},fill);
+        Vector2 corners[]={{left,y},{left+point,y-half},{right,y-half},{right,y+half},{left+point,y+half},{left,y}};
+        for(int i=0;i<5;++i)DrawLineEx(corners[i],corners[i+1],1,edge);
+        Vector2 emblem{left+side*1.01f,y};float radius=side*.64f;
+        diamond(emblem,radius,edge);diamond(emblem,radius-1.5f,ColorAlpha(ink,.94f*show));
+        realmView_.DrawItem(n.item,{emblem.x-side*.37f,y-side*.37f,side*.74f,side*.74f});
+        float x=left+side*1.86f;
+        float fit=std::min(1.f,(right-tail-side*.66f-x)/std::max(1.f,tw));
+        DrawTextEx(nameFont_,label.c_str(),{x,y-font*fit*.5f},font*fit,.2f,ColorAlpha(paper,show));
+        if(n.count>1)DrawTextEx(nameFont_,count.c_str(),{right-side*.35f-tail,y-font*.5f},font,.2f,ColorAlpha(gold,show));
+    }
+    if(regionTime_<=0)return;
+    float age=4.25f-regionTime_,opacity=easeTravel(age/.45f)*easeTravel(regionTime_/.60f);
+    const char* title=Tr(currentRegion_.c_str());
+    const auto& area=realm_->recipe.name;
+    float fs=h*.033f,small=h*.0155f;
+    float titleWidth=MeasureTextEx(font_,title,fs,.5f).x,areaWidth=MeasureTextEx(nameFont_,area.c_str(),small,1.f).x;
+    float limit=w*.64f;fs*=std::min(1.f,limit/std::max(1.f,titleWidth));small*=std::min(1.f,limit/std::max(1.f,areaWidth));
+    titleWidth=MeasureTextEx(font_,title,fs,.5f).x;areaWidth=MeasureTextEx(nameFont_,area.c_str(),small,1.f).x;
+    float span=std::min(w*.82f,std::max(titleWidth,areaWidth)+h*.20f);
+    float mid=w*.5f,top=h*.117f-5*(1-opacity),height=h*.076f,fade=span*.28f,left=mid-span*.5f;
+    Color center=ColorAlpha(ink,.68f*opacity),clear=ColorAlpha(ink,0);
+    auto band=[&](float y,float ht,Color solid,Color transparent){
+        DrawRectangleGradientEx({left,y,fade,ht},transparent,transparent,solid,solid);
+        DrawRectangleRec({left+fade,y,span-2*fade,ht},solid);
+        DrawRectangleGradientEx({left+span-fade,y,fade,ht},solid,solid,transparent,transparent);
+    };
+    band(top,height,center,clear);
+    Color line=ColorAlpha(gold,opacity*.90f),end=ColorAlpha(gold,0);
+    band(top,1,line,end);band(top+height-1,1,line,end);
+    diamond({mid,top},h*.004f,line);diamond({mid,top+height},h*.0055f,line);
+    DrawTextEx(nameFont_,area.c_str(),{mid-areaWidth*.5f,top+height*.12f},small,1.f,ColorAlpha(paper,.82f*opacity));
+    DrawTextEx(font_,title,{mid-MeasureTextEx(font_,title,fs,.5f).x*.5f,top+height*.42f},fs,.5f,ColorAlpha(gold,opacity));
+}
+
 void TitleScreen::DrawItemCard(Rectangle r,Stack stack){
     const Block b=stack.type;
     const float u=r.height;
@@ -275,21 +438,34 @@ void TitleScreen::DrawItemCard(Rectangle r,Stack stack){
     float left=icon.x+icon.width+u*.10f,right=r.x+r.width-u*.09f;
     line(Tr(BlockName(b)),left,r.y+.12f*u,right-left,u*.205f,paper);
     const bool material=b==StickItem,food=b==CactusFruit;
-    const char* info=food?Tr("Restores 24 hunger"):material?Tr("Collected from tumbleweeds"):IsGear(b)?Tr("Equipment"):TextFormat(Tr("Mining  %.2f s"),MiningSeconds(b));
+    const char* info=food?Tr("Restores 24 hunger"):material?Tr("Found in leaves and tumbleweeds"):IsGear(b)?Tr("Equipment"):TextFormat(Tr("Mining  %.2f s"),MiningSeconds(b));
     if(IsWoodBucket(b))info=TextFormat(Tr("Water  %d / %d"),int(b)-int(WoodBucket),Full);
     else if(ToolFor(b))info=TextFormat(Tr("Damage %d   ·   Crit %d (%u%%)"),MeleeDamage(b),MeleeDamage(b,true),CriticalChance);
     else if(EggFor(b)||IsDragonEgg(b))info=Tr("Creature egg");
-    else if((RawIndex(b)>=0||ChipIndex(b)>=0))info=Tr("Crafting ingredient");
+    else if((b>=StoneFragments&&b<=LastItem&&!StationPart(b))||RawIndex(b)>=0||ChipIndex(b)>=0)info=Tr("Crafting ingredient");
+    switch(HarvestRule(b)){
+    case HarvestRequirement::Gather:info=Tr("Right-click to gather");break;
+    case HarvestRequirement::Axe:info=Tr("Requires an axe");break;
+    case HarvestRequirement::StonePickaxe:info=Tr("Requires a stone pickaxe or better");break;
+    default:break;
+    }
     line(info,left,r.y+.39f*u,right-left,u*.148f,gold);
     const char* detail=food?"Food":material?"Crafting ingredient":IsGear(b)?"Wearable item":b==TorchItem?"Light source":IsStair(b)?"Building stairs":b==WoodPlanks?"Building material":(IsPlant(b)||IsCactus(b))?"Plantable vegetation":TreePart(b)||IsTrunk(b)?"Timber from a tree":
         b==Block::Sand||b==Block::Gravel||b==Block::Mud||b==Block::Soil?"Loose terrain material":IsCanopy(b)?"Tree canopy":b==Block::Ore?"Mineral deposit":"Terrain block";
     if(EggFor(b)||DragonSpawnIndex(b)>=0)detail="Use on open ground";
+    if(FishEgg(b))detail="Use in water";
     if(DragonHatchIndex(b)>=0)detail="Place on open ground to incubate";
     else if(MineralIndex(b)>=0)detail="Mineral deposit";
+    else if(KilnPart(b))detail="Right-click to fire";
+    else if(AnvilPart(b))detail="Right-click to forge";
+    else if(b==WoodBench)detail="Right-click to craft";
+    else if(b==GrassFiber)detail="Harvested from tall grass";
+    else if(b>=StoneFragments&&b<=LastItem&&!ToolFor(b)&&b!=Cobblestone)detail="Crafting materials";
     else if(b==DragonStaff)detail="Use while riding to command an attack";
     else if(b==DragonTreat)detail="Use on a wild dragon to tame it";
     else if(IsWoodBucket(b))detail="Use to scoop or pour";
-    else if(auto tool=ToolFor(b))detail=tool->kind==ToolKind::Pickaxe?"Breaks rock and ore faster":
+    else if(b==SmithingHammer)detail="Used at a smithing anvil";
+    else if(auto tool=ToolFor(b))detail=tool->kind==ToolKind::Hammer?"Shapes stone fragments into nails":tool->kind==ToolKind::Pickaxe?"Breaks rock and ore faster":
         tool->kind==ToolKind::Axe?"Cuts timber faster":tool->kind==ToolKind::Club?"Melee weapon":"Digs loose ground faster";
     else if((RawIndex(b)>=0||ChipIndex(b)>=0))detail=ChipIndex(b)>=0?"Mineral-bearing stone":"Raw mineral";
     const int limit=MaxStackFor(b);
@@ -297,7 +473,11 @@ void TitleScreen::DrawItemCard(Rectangle r,Stack stack){
     const char* quantity=life?TextFormat(Tr("Durability %d/%d"),life-stack.wear,life):TextFormat("×%d / %d",stack.amount,limit);
     float numberWidth=MeasureTextEx(nameFont_,quantity,u*.15f,.2f).x;
     DrawLineEx({icon.x,r.y+u*.65f},{right,r.y+u*.65f},1,{115,103,79,190});
-    line(Tr(detail),icon.x,r.y+.73f*u,right-icon.x-numberWidth-8,u*.15f,gold);
+    int grade=ForgeGrade(b);
+    constexpr const char* grades[]={"Poor forging","Sound forging","Masterwork"};
+    constexpr Color gradeColors[]={{218,113,93,255},{154,204,151,255},{240,193,96,255}};
+    if(grade>=0){detail=grades[grade];}
+    line(Tr(detail),icon.x,r.y+.73f*u,right-icon.x-numberWidth-8,u*.15f,grade>=0?gradeColors[grade]:gold);
     line(quantity,right-numberWidth,r.y+.73f*u,numberWidth,u*.15f,paper);
 }
 void TitleScreen::DrawItemTooltip(Stack stack,Vector2 cursor){

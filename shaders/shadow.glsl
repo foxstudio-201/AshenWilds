@@ -1,5 +1,5 @@
 uniform sampler2D pointShadowAtlas;
-uniform int pointShadowPixels;
+uniform int pointShadowPixels,localShadows;
 uniform int shadowsEnabled;
 uniform int pcfRadius;
 
@@ -32,7 +32,7 @@ float directionalShadow(sampler2D depthMap,mat4 lightVP,vec3 projected,vec3 face
 }
 
 float pointShadowRay(vec4 source,vec3 ray,vec3 N,vec3 L,int slot){
-    if(shadowsEnabled==0||pointShadowPixels==0)return 0.;
+    if(pointShadowPixels==0||(slot==11?shadowsEnabled==0:localShadows==0))return 0.;
     float pixels=float(pointShadowPixels);
     vec3 magnitude=abs(ray);
     float depth=max(magnitude.x,max(magnitude.y,magnitude.z));

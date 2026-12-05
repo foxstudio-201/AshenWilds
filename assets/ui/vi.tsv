@@ -189,7 +189,7 @@ The current model pack supplies your character.	Nhân vật đang dùng model t�
 Could not save preferences.	Chưa lưu được tùy chọn.
 Stick dead zone	Vùng chết cần gạt
 Restore defaults	Khôi phục mặc định
-Press a keyboard key	Nhấn phím muốn gán
+Press a key, click or scroll. Hold modifiers for a chord.	Nhấn phím, bấm chuột hoặc cuộn. Giữ phím bổ trợ để gán tổ hợp.
 Press a controller button	Nhấn nút tay cầm muốn gán
 Esc to cancel	Nhấn Esc để hủy
 Hair	Tóc
@@ -762,10 +762,17 @@ Melee weapon	Vũ khí cận chiến
 No safe ground for a pack.	Không đủ nền trống cho cả bầy goblin.
 Creatures	Sinh vật
 Goblin spawn egg	Trứng sinh goblin
+Carp spawn egg	Trứng sinh cá chép
+Tropical fish spawn egg	Trứng sinh cá nhiệt đới
+Goby	Cá bống
+Clownfish	Cá hề
+Goby spawn egg	Trứng sinh cá bống
+Clownfish spawn egg	Trứng sinh cá hề
 Planks, slabs and stairs	Ván, phiến và bậc thang
 Damage %d   ·   Crit %d (%u%%)	Sát thương %d   ·   Chí mạng %d (%u%%)
 Creature egg	Trứng sinh vật
 Use on open ground	Dùng trên nền có chỗ trống
+Use in water	Dùng trong nước
 
 Durability %d/%d	Độ bền %d/%d
 Deadly Nadder spawn egg	Trứng sinh Deadly Nadder
@@ -802,6 +809,13 @@ Sweet Sting egg	Trứng ấp Sweet Sting
 Place on open ground to incubate	Đặt trên nền trống để ấp
 Male dragon	Rồng đực
 Female dragon	Rồng cái
+Carp	Cá chép
+Tropical fish	Cá nhiệt đới
+Male fish	Cá đực
+Female fish	Cá cái
+Fry	Cá con
+Swimming	Đang bơi
+Stranded	Mắc cạn
 Hatchling	Mới nở
 Juvenile	Chưa trưởng thành
 Adult	Trưởng thành
@@ -924,3 +938,155 @@ Upper atmosphere	Tầng khí quyển cao
 Space map	Bản đồ không gian
 Inner moon	Mặt trăng trong
 Outer moon	Mặt trăng ngoài
+Artisan workbench	Bàn chế tạo gỗ
+Stone fragments	Đá vụn
+Long grass fiber	Sợi cỏ dài
+Grass cord	Dây cỏ
+Stripped log	Gỗ bóc vỏ
+Cord-bound stick	Que gỗ buộc dây
+Stone nail	Đinh đá
+Knapping hammer	Búa đẽo đá
+Cut wooden stick	Que gỗ đã chẻ
+Right-click to craft	Nhấp phải để mở bàn chế tạo
+Harvested from tall grass	Thu hoạch từ cỏ cao
+Craft complete	Đã chế tạo xong
+Recipe book	Sổ công thức
+Any axe	Rìu bất kỳ
+Any whole log	Gỗ nguyên khối bất kỳ
+1 durability	Mất 1 độ bền
+Requires workbench	Cần bàn chế tạo
+Use the shown arrangement	Xếp đúng vị trí trong hình
+Any arrangement	Xếp ở vị trí bất kỳ
+Shapes stone fragments into nails	Đẽo đá vụn thành đinh đá
+Vertical Sand slab	Phiến dọc cát
+Vertical Grass slab	Phiến dọc đất phủ cỏ
+Vertical Loam slab	Phiến dọc đất
+Vertical Stone slab	Phiến dọc đá
+Vertical Slate slab	Phiến dọc đá phiến
+Vertical Snow slab	Phiến dọc tuyết
+Vertical Gravel slab	Phiến dọc sỏi
+Vertical Mud slab	Phiến dọc bùn
+Vertical Bedrock slab	Phiến dọc đá nền
+Vertical Ember ore slab	Phiến dọc quặng hổ phách
+Vertical Flagstone slab	Phiến dọc đá lát
+Vertical Carved stone slab	Phiến dọc đá chạm khắc
+Vertical Floe ice slab	Phiến dọc băng trôi giòn
+Vertical Packed ice slab	Phiến dọc băng nén
+Vertical Blue ice slab	Phiến dọc băng xanh
+Vertical Crystal ice slab	Phiến dọc băng pha lê
+Vertical Sandstone slab	Phiến dọc sa thạch
+Vertical Red sandstone slab	Phiến dọc sa thạch đỏ
+Vertical Shale slab	Phiến dọc đá phiến sét
+Vertical Basalt slab	Phiến dọc đá bazan
+Vertical Marble slab	Phiến dọc đá cẩm thạch
+Vertical Quartzite slab	Phiến dọc đá quartzit
+Vertical River clay slab	Phiến dọc đất sét sông
+
+Earthenware kiln	Lò nung đất
+Copper ingot	Thỏi đồng
+Iron ingot	Thỏi sắt
+Fire kiln	Nhóm lò
+Firing	Đang nung
+Raw materials	Nguyên liệu thô
+Fuel	Nhiên liệu
+Right-click to fire	Chuột phải để mở lò nung
+Sticks: 1 | Logs or planks: 2 | Coal: 4	Số nguyên liệu mỗi lần đốt: que 1, gỗ hoặc ván 2, than 4
+Steel furnace	Lò luyện thép
+Steel plate	Tấm thép
+Iron smithing hammer	Búa rèn sắt
+Cobblestone	Đá cuội
+Iron plate	Tấm sắt
+Used at a smithing anvil	Dùng tại đe rèn
+Stone forging anvil	Đe rèn đá
+Forge blueprint	Bản thiết kế rèn
+Blueprint	Bản vẽ
+Iron plate: 1 iron ingot	Tấm sắt · 1 thỏi sắt
+Steel plate: 1 iron ingot and 1 coal	Tấm thép · 1 thỏi sắt và 1 than
+Hammer: 2 iron ingots and 1 cut stick	Búa rèn · 2 thỏi sắt và 1 que gỗ
+Forge	Rèn
+Resume forging	Rèn tiếp
+Approach the anvil	Lại gần mặt đe để đập búa
+Strike inside the gold band	Nhấn chuột trái khi vạch tới vùng vàng
+Perfect strike	Nhát rèn hoàn hảo
+Missed strike	Trượt nhịp
+A smithing hammer is required	Cần có búa rèn sắt
+Check blueprint and materials	Kiểm tra bản thiết kế và nguyên liệu
+Fit the blueprint and bring a smithing hammer	Đặt bản thiết kế, nguyên liệu và mang theo búa rèn
+Poor forging	Chất lượng · Kém
+Sound forging	Chất lượng · Đạt
+Masterwork	Chất lượng · Xuất sắc
+Forging complete	Rèn hoàn tất
+The blank cracked	Phôi đã vỡ
+Collect the forged item	Lấy thành phẩm ở bên phải mặt đe
+Right-click to forge	Nhấp phải để mở đe rèn
+General	Chung
+Movement	Di chuyển
+Actions	Thao tác
+Interface	Giao diện
+Left mouse	Chuột trái
+Right mouse	Chuột phải
+Attack / break / strike hammer	Tấn công / phá khối / đập búa
+Use / place / leave forging	Sử dụng / đặt khối / thoát rèn
+Previous hotbar slot	Ô thanh vật phẩm trước
+Next hotbar slot	Ô thanh vật phẩm kế tiếp
+Select hotbar slot	Chọn ô trên thanh vật phẩm
+Cycle hotbar slots	Chuyển ô trên thanh vật phẩm
+Mouse wheel	Con lăn chuột
+Save changes	Lưu thay đổi
+World settings	Thế giới
+Controls	Điều khiển
+Keyboard & mouse	Bàn phím và chuột
+Look	Góc nhìn
+Mouse sensitivity	Độ nhạy chuột
+Stick look sensitivity	Độ nhạy cần nhìn
+Invert vertical look	Đảo trục nhìn dọc
+Brightness	Độ sáng
+Adjust until the darkest emblem is barely visible.	Kéo thanh đến khi bạn vừa nhìn thấy biểu tượng tối nhất.
+Audio	Âm thanh
+Music volume	Âm lượng nhạc nền
+Game sound volume	Âm lượng trong game
+Leaf planes per block	Mật độ tấm lá trên mỗi block
+Leaf detail radius	Bán kính lá chi tiết
+Grass plane density	Mật độ tấm cỏ
+Branch detail radius	Bán kính cành chi tiết
+Shadows from light sources	Bóng của vật phát sáng
+Rain puddles	Vũng nước mưa
+Rain puddle radius	Bán kính vũng nước
+Puddle reflections	Phản chiếu trên vũng nước
+Reflection sharpness	Độ sắc nét phản chiếu
+blocks	block
+Volumetric cloud shadows	Bóng mây thể tích
+Cloud shadow quality	Chất lượng bóng mây
+Water surface reflections	Phản chiếu trên mặt nước
+Water reflection sharpness	Độ sắc nét phản chiếu mặt nước
+Weather effects	Hiệu ứng thời tiết
+Storm effects	Bão giông
+Storm intensity	Cường độ bão
+Tornadoes	Lốc xoáy
+Tornado intensity	Cường độ lốc
+Windborne blocks	Block bị lốc cuốn
+Airborne block density	Mật độ block hiển thị khi bị hút và văng
+Block ejection	Lực văng block
+Drifting volumetric mist	Sương thể tích trôi nổi
+Mist density	Mật độ sương
+Virtual / speaker surround	Âm thanh vòm
+Surround width	Độ rộng âm trường
+Headphone directionality	Định hướng qua tai nghe
+Ear separation	Cường độ định hướng hai tai
+Ready to use	Sẵn sàng sử dụng
+Forging	Đang rèn
+Environment volume	Âm lượng môi trường
+Found in leaves and tumbleweeds	Tìm trong tán lá và bụi cỏ lăn
+Right-click to gather	Nhấp phải để nhặt đá
+Requires an axe	Cần rìu để chặt
+Requires a stone pickaxe or better	Cần cuốc đá hoặc tốt hơn
+Share activity on Discord	Chia sẻ hoạt động lên Discord
+Riding a dragon	Đang cưỡi rồng
+Exploring space	Đang khám phá không gian
+Exploring the world	Đang khám phá thế giới
+Customizing a character	Đang tùy chỉnh nhân vật
+Choosing a world	Đang chọn thế giới
+Loading a world	Đang tải thế giới
+At a workshop	Đang sử dụng xưởng chế tác
+At the main menu	Ở menu chính
+Paused	Đang tạm dừng

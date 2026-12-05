@@ -25,6 +25,8 @@ string(REPLACE "glfwSwapInterval(" "ashenVsync(" platform "${platform}")
 string(REPLACE "glfwSwapBuffers(platform.handle);" "ashenPresent();" platform "${platform}")
 string(REPLACE "rlLoadExtensions(glfwGetProcAddress);" "" platform "${platform}")
 set(platform "extern void ashenPresent(void);\nextern void ashenVsync(int enabled);\n${platform}")
+# Direct3D creates a GLFW window without a current GL context.
+string(APPEND platform "\nGLFWwindow *ashenCursorWindow(void) { return platform.handle; }\n")
 file(CONFIGURE OUTPUT "${core_dir}/platforms/rcore_desktop_glfw.c" CONTENT "@platform@" @ONLY)
 list(APPEND sources "${core_dir}/rcore.c")
 set_property(TARGET raylib PROPERTY SOURCES "${sources}")

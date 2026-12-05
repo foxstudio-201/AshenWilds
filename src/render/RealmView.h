@@ -2,8 +2,10 @@
 #include "render/DragonSpear.h"
 #include "world/PlayerMotion.h"
 #include "render/GoblinRenderer.h"
+#include "render/FishRenderer.h"
 #include "render/DragonRenderer.h"
 #include "render/PlasmaEffects.h"
+#include "render/ForgeEffects.h"
 #include "world/VoxelLighting.h"
 #include "render/TravelerAnimator.h"
 #include "render/BlockLibrary.h"
@@ -23,6 +25,8 @@ class TitleScene;
 namespace gfx { struct Fence; }
 namespace wilds {
 struct SceneryGeometry;
+struct SurfaceArea {int ice=0,water=0;};
+using ReflectiveSurfaces=std::map<float,SurfaceArea>;
 class TerrainBaker;
 struct SceneryProp {Block type;Cell pos;};
 struct CanopyCell {Cell pos;Block type;Color tint;unsigned char exposed,turn;};
@@ -31,20 +35,23 @@ struct CreatureAim {uint32_t id;bool dragon;const char* name;int health,maximum;
     Block icon=Block::Air,weapon=Block::Air;
     const char* activity="Idle";
     double age=0;bool female=false;const char* stage=nullptr;const char* disposition="Hostile";float distance=0;bool tamed=false,rideable=false;unsigned trust=0,meals=0;bool animal=false;
-    DragonSpeeds speeds{};};
-struct Aim {Cell solid,adjacent;int64_t tumbleweed=-1;float hitY=.5f;};
+    DragonSpeeds speeds{};bool fish=false;};
+struct Aim {
+    Cell solid,adjacent;int64_t tumbleweed=-1;float hitY=.5f,hitX=.5f,hitZ=.5f;
+    Cell PlacementCell(const VoxelWorld& world) const;
+};
 class RealmView {
 public:
     void Initialize(const BlockModel& leaf,const std::array<BlockModel,PlantCount>& plants,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,2>& torches,const std::array<BlockModel,3>& cacti,const DesertModels& desert,const std::filesystem::path& catalog={});
     void Reset();
-    void UpdateWeather(const VoxelWorld& w,float dt){weather_.Step(w,Follow(w),dt);}
+    void UpdateWeather(const VoxelWorld& w,float dt,int radius,bool mist){weather_.Step(w,Follow(w),dt,radius,mist);}
     const WeatherEffects& Weather()const{return weather_;}
     void Release();
     int Build(VoxelWorld& world,int budget);
     void BeginFrame(Rectangle view,const GraphicsSettings& graphics);
     void Present(Rectangle view);
     void Cosmos(float time,uint32_t seed,bool returning);
-    void Landscape(TitleScene& renderer,const VoxelWorld& world,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage=0,float age=0,bool showSelection=true);
+    void Landscape(TitleScene& renderer,const VoxelWorld& world,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage=0,float age=0,bool showSelection=true,Block benchPreview=Block::Air,bool placeFirst=false);
     Texture2D DragonPortrait(int slot,const Dragon& dragon,bool head,double time){return dragonRenderer_.Portrait(slot,dragon,head,time);}
     std::optional<MobView> GoblinEyes(const Goblin& g) const{return goblinRenderer_.Eyes(g);}
     std::optional<MobView> DragonEyes(const Dragon& d,bool second)const{return dragonRenderer_.Eyes(d,second);}
@@ -66,6 +73,7 @@ public:
     void EnterView(float yaw);
     void SyncRider(const TitleScene& scene,VoxelWorld& world);
     void Look(Traveler& player,Vector2 delta,bool change,bool orbit,float dt);
+    void HammerImpact(bool perfect){hammerKickAge_=0;hammerKickStrength_=perfect?1.f:.72f;}
     void StepTraveler(TitleScene& renderer,VoxelWorld& world,const PlayerMotion& motion,const MoveInput& input,
                       BlockGesture gesture,Block usedItem,float dt);
     const auto& Contacts() const{return footsteps_.Contacts();}
@@ -73,11 +81,16 @@ public:
     std::optional<CreatureAim> AimedCreature(const VoxelWorld& world,float reach,bool includeAnimals=false) const;
     std::optional<Vector2> DamageLabel(const VoxelWorld& world,const DamageNumber& hit,int width,int height) const;
     Vector2 CreatureLabel(Vector3 anchor,int width,int height) const;
+    std::array<Vector2,4> WorkbenchSlot(const WorkbenchGrid& grid,int index,int width,int height) const;
+    bool WorkbenchReady(const WorkbenchGrid& grid) const{return benchAnchor_==grid.anchor&&!benchTravel_&&grid.Accessible();}
+    std::optional<Vector2> WorkbenchLabel(const VoxelWorld& w,Cell anchor,int width,int height) const;
     std::optional<Aim> Target(const VoxelWorld& world,bool liquids=false) const;
 private:
     GoblinRenderer goblinRenderer_;
+    FishRenderer fishRenderer_;
     DragonRenderer dragonRenderer_;
     PlasmaEffects plasmaEffects_;
+    ForgeEffects forgeEffects_;
     using PlantInstances=std::array<std::vector<Matrix>,PlantCount>;
     std::array<PlantInstances,Grid*Grid> vegetation_;
     struct LeafCard {
@@ -85,21 +98,32 @@ private:
         std::array<Mesh,5> species{};
     };
     std::vector<LeafCard> leafCards_;
+    struct CardContact {Vector3 center;float halfHeight;};
+    std::array<std::vector<CardContact>,PlantCount+1> contactShapes_;
+    std::array<std::vector<Mesh>,PlantCount> contactPlanes_;
     std::array<std::array<std::array<int,2>,64>,16> sparseLeafCards_{};
     std::vector<std::array<std::vector<Matrix>,5>> leafInstances_;
+    std::map<int,Mesh> branchCubes_;
+    std::array<std::map<Block,std::vector<Matrix>>,Grid*Grid> branches_;
+    std::array<std::vector<Mesh>,PlantCount> grassVariants_;
     std::array<Mesh,5> leafCubes_{};
     float leafExtent_=1;
     std::array<std::vector<CanopyCell>,Grid*Grid> canopies_;
     std::array<std::vector<TerrainRange>,Grid*Grid> landRanges_;
     Texture2D flowMap_{};
     Vector2 flowOrigin_{};
+    struct FoliageBend {Vector2 tilt{},velocity{},target{};};
+    struct BentPlant {Block type=Block::Air;std::vector<FoliageBend> cards;};
+    std::unordered_map<VoxelWorld::KeyType,BentPlant> foliageBends_;
+    void StepFoliage(const VoxelWorld& world,float dt);
+    static void ApplyFoliageBend(Matrix& pose,const FoliageBend& bend);
     struct WaterBend {Vector2 offset{},velocity{};};
     std::array<WaterBend,35*35> waterBends_{};
     float flowAge_=-1;
     struct DistantPatch {
         MineralGlowTexture oreGlow;
         Mesh mesh{},water{},glass{};BoundingBox bounds{};
-        std::map<float,int> surfaceAreas;
+        ReflectiveSurfaces surfaceAreas;
         uint64_t lightVersion=0;
         std::shared_ptr<SurfaceSheet> survey;
         PlantInstances plants;
@@ -112,7 +136,7 @@ private:
     std::vector<TerrainRequest> sceneryQueue_;
     std::set<VoxelWorld::ChunkPos> sceneryWanted_;
     std::vector<TerrainJob> sceneryJobs_;
-    std::array<std::map<float,int>,Grid*Grid> surfaceAreas_{};
+    std::array<ReflectiveSurfaces,Grid*Grid> surfaceAreas_{};
     std::array<Cell,Grid*Grid> meshOrigins_{},waterOrigins_{};
     std::array<uint64_t,Grid*Grid> meshLightVersions_{};
     uint64_t farLightRevision_=0;
@@ -137,6 +161,7 @@ private:
     float distance_=0,orbitYaw_=0,orbitPitch_=0,bodyYaw_=0,poseTime_=0;
     static constexpr float normalFov=67.f;
     float viewFov_=normalFov,releaseTime_=0,idleTime_=0;
+    float hammerKickAge_=1.f,hammerKickStrength_=0.f;
     std::optional<Vector3> eyeOffset_;
     Vector3 mountedEye_{},mountedViewEye_{};
     std::optional<DragonRenderer::RiderSockets> ride_;
@@ -149,6 +174,12 @@ private:
     Block placedItem_=Block::Air;
     struct Chip {Vector3 origin,velocity;int tile;float age,size;};
     std::vector<Chip> chips_;
+    struct Placement {Cell cell;Block type;float age;Block previous;};
+    std::vector<Placement> placements_;
+    Matrix DisplayPose(const VoxelWorld& world,Cell cell,Block type) const;
+    void BuildChunk(VoxelWorld& world,int chunk,bool water);
+    void DrawPlacementDust() const;
+    void DrawBenchGhost(const VoxelWorld& w,const Camera3D& camera,bool placeFirst) const;
     void DrawChips(const Camera3D& camera);
     int placedSlot_=-1;
     Camera3D Follow(const VoxelWorld& world) const;
@@ -158,12 +189,17 @@ private:
     std::array<BlockModel,3+TreeLinkCount> treeParts_;
     std::array<BlockModel,3> cacti_;
     DesertModels desert_;
-    Mesh tumbleweedMesh_{};
+    Mesh tumbleweedMesh_{},kilnWood_{},furnaceDoor_{},furnaceGlass_{};
     std::optional<Cell> shaking_;
     Mesh miningMesh_{};
     float strikePhase_=0;
     std::array<Vector4,25> impactClip_{};
     Camera3D drawCamera_{};
+    std::optional<Cell> benchAnchor_;
+    Camera3D benchCameraFrom_{};
+    float benchTravelStart_=0;
+    bool benchTravel_=false;
+    Camera3D WorkbenchCamera(const VoxelWorld& world,float aspect,float time);
 public:
     void MiningPose(VoxelWorld& w,std::optional<Cell> cell,float phase);
     struct DropInfo {Block kind;int amount;Vector2 anchor;int wear;float distance;};
@@ -184,16 +220,19 @@ private:
     std::map<VoxelWorld::ChunkPos,MapPage> mapPages_;
     std::vector<MapJob> mapJobs_;
     std::vector<VoxelWorld::ChunkPos> mapRequests_;
-    std::set<VoxelWorld::ChunkPos> mapQueued_;
+    size_t mapRequestHead_=0;
+    std::set<VoxelWorld::ChunkPos> queuedMapTiles_;
     std::array<int,4> mapBounds_{};
-    std::optional<VoxelWorld::ChunkPos> mapScan_;
     std::set<VoxelWorld::ChunkPos> mipPending_;
-    int mapCalendarDay_=-1;
-    uint64_t mapTick_=0,mapBuilds_=0,mapPans_=0,mapRevision_=0;
+    uint64_t mapTick_=0,mapBuilds_=0,mapPans_=0;
+    bool mapFullActive_=false,mapAllRequestsQueued_=false;
     Vector2 lastMapFocus_{};
     void ClearMapCache();
-    RenderTexture2D mapBackdrop_{},mapResolve_{};
-    std::array<Color,int(LastBlock)+1> mapColors_{};
+    void RememberSurvey(const VoxelWorld& world,VoxelWorld::ChunkPos pos,const SurfaceSheet& sheet);
+    RenderTexture2D mapBackdrop_{},mapResolve_{},mapBlurPass_{};
+    Shader backdropBlur_{};
+    int blurStep_=-1;
+    std::array<Color,int(LastItem)+1> mapColors_{};
 
     StarSystem system_;
     Material terrain_{};
@@ -202,9 +241,12 @@ private:
     Texture2D gearIcons_{};
     DragonSpear dragonSpear_;
     std::array<Mesh,int(LastItem)+1> held_{};
-    std::array<BoundingBox,int(LastBlock)+1> itemBounds_{};
-    struct OutlineEdge { Vector3 a,b,normal,other; bool boundary; int face=-1; };
-    std::array<std::vector<OutlineEdge>,int(LastBlock)+1> outlines_;
+    std::array<BoundingBox,int(LastItem)+1> itemBounds_{};
+    struct OutlinePoint { Vector3 position; int face; };
+    std::array<Mesh,FragmentForms> fragmentMeshes_{};
+    std::array<BoundingBox,FragmentForms> fragmentBounds_{};
+    std::array<std::vector<OutlinePoint>,FragmentForms> fragmentRims_;
+    std::array<std::vector<OutlinePoint>,int(LastItem)+1> outlines_;
     void BuildOutline(Block item);
     void DrawSelection(const VoxelWorld& world,const Camera3D& camera,Cell cell)const;
     Shader handShader_{};
@@ -218,6 +260,8 @@ private:
     std::array<BoundingBox,Grid*Grid> landBounds_{},waterBounds_{};
 public:
     void BreakParticles(Cell block,Block item);
+    void Placed(Cell p,Block b,Block previous=Block::Air);
+    void StepPlacement(VoxelWorld& w,float dt);
     void CaptureMapBackdrop(Rectangle viewport);
     void DrawMapBackdrop(Rectangle box) const;
     void PrepareMap(const VoxelWorld& world,Rectangle box,Vector2 focus,float span);

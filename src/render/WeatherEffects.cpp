@@ -23,11 +23,11 @@ Vector3 pigment(const VoxelWorld& w,float x,float z){
 }
 float WeatherEffects::Random(){random_=random_*1664525u+1013904223u;return (random_>>8)*(1.f/16777216.f);}
 void WeatherEffects::Reset(){
-    initialized_=false;particles_.clear();splashes_.clear();pools_.clear();look={};front_={};
+    initialized_=false;particles_.clear();splashes_.clear();pools_.clear();poolTiles_.clear();look={};front_={};
     for(auto& r:roofs_)r.x=INT32_MIN;
     for(auto& r:roofChunks_)r.x=INT32_MIN;
     drops_={};budget_=lensBudget_=poolTimer_=0;boltAge_=10;soundDelay_=-1;strikeSlot_=-1;
-    rainAudio=galeAudio=vortexAudio=thunder=0;
+    mistCached_=false;environmentExposure=1;rainAudio=galeAudio=vortexAudio=thunder=0;
 }
 CatchSurface WeatherEffects::Surface(const VoxelWorld& w,float x,float z){
     int xx=int(std::floor(x)),zz=int(std::floor(z));auto& cached=roofs_[(zz&63)*64+(xx&63)];
@@ -46,53 +46,115 @@ CatchSurface WeatherEffects::Surface(const VoxelWorld& w,float x,float z){
     return cached.hit;
 }
 void WeatherEffects::UpdatePools(const VoxelWorld& w,Vector3 eye){
-    const auto front=w.WeatherAt(eye.x,eye.z);
     pools_.clear();
-    int west=int(std::floor(eye.x/8))*8-16,north=int(std::floor(eye.z/8))*8-16;
-    auto seed=Hash(0,0,uint32_t(w.recipe.seed)^uint32_t(uint64_t(w.recipe.seed)>>32));
-    basinOffset_={float(seed&1023),float((seed>>10)&1023)};
-    float reserves[6][6];
-    for(int z=0;z<6;++z)for(int x=0;x<6;++x)
-        reserves[z][x]=w.GroundRain(west+x*8,north+z*8);
-    std::array<float,42*42> liquidFraction;liquidFraction.fill(-1);
-    for(int bz=0;bz<5;++bz)for(int bx=0;bx<5;++bx){
-        float a=reserves[bz][bx],b=reserves[bz][bx+1],c=reserves[bz+1][bx],d=reserves[bz+1][bx+1];
-        if(std::max({a,b,c,d})<.075f)continue;
-        auto water=[&](int x,int z){return std::lerp(std::lerp(a,b,x/8.f),std::lerp(c,d,x/8.f),z/8.f);};
-        for(int iz=0;iz<8;++iz)for(int ix=0;ix<8;++ix){
-            int x=west+bx*8+ix,z=north+bz*8+iz;
-            float dx=x+.5f-eye.x,dz=z+.5f-eye.z;
-            if(dx*dx+dz*dz>18*18)continue;
-            auto top=Surface(w,float(x),float(z));
-            Block base=SlabBase(top.type);
-            if(SlabFor(base)==Block::Air||base==Block::Snow||IsIce(base)||std::abs(top.y-eye.y)>12)continue;
-            auto wet=[&](int dx,int dz){
-                float sum=0;int count=0;
-                for(int j=-1;j<=0;++j)for(int i=-1;i<=0;++i){
-                    int xx=x+dx+i,zz=z+dz+j;
-                    auto other=Surface(w,float(xx),float(zz));Block material=SlabBase(other.type);
-                    if(std::abs(other.y-top.y)>.04f||SlabFor(material)==Block::Air)continue;
-                    if(IsIce(material)||material==Block::Snow)continue;
-                    auto& liquid=liquidFraction[(zz-north+1)*42+xx-west+1];
-                    if(liquid<0)liquid=1-ClimateAt(w,float(xx),other.y,float(zz),front).snow;
-                    float drain=material==Block::Sand?.32f:material==Block::Gravel?.24f:.06f;
-                    sum+=std::max(0.f,water(ix+dx,iz+dz)*liquid-drain);++count;
-                }
-                return sum/std::max(1,count);
-            };
-            Pool patch{{float(x),top.y+.008f,float(z)},{wet(0,0),wet(0,1),wet(1,1),wet(1,0)}};
-            if(*std::max_element(patch.water.begin(),patch.water.end())<=.045f)continue;
-            constexpr int nx[]={-1,1,0,0,-1,1,1,-1},nz[]={0,0,-1,1,-1,-1,1,1};
-            for(int k=0;k<8;++k){
-                auto other=Surface(w,float(x+nx[k]),float(z+nz[k]));
-                if(std::abs(other.y-top.y)>.04f||SlabFor(SlabBase(other.type))==Block::Air||other.type==Block::Snow||IsIce(BuildingMaterial(other.type)))
-                    patch.edges|=1<<k;
-            }
-            pools_.push_back(patch);
+    if(poolRadius_==0){poolTiles_.clear();return;}
+    const int reach=poolRadius_+1;
+    std::erase_if(poolTiles_,[&](const auto& entry){
+        return std::abs(entry.first.first+4-eye.x)>reach+8||std::abs(entry.first.second+4-eye.z)>reach+8;
+    });
+    struct Due {int x,z;double sampled;float distance;};
+    std::vector<Due> due;
+    for(int z=int(std::floor((eye.z-reach)/8))*8;z<=eye.z+reach;z+=8)
+        for(int x=int(std::floor((eye.x-reach)/8))*8;x<=eye.x+reach;x+=8){
+            float d=std::hypot(eye.x-x-4,eye.z-z-4);
+            if(d>reach+6)continue;
+            auto& tile=poolTiles_[{x,z}];
+            if(tile.sampled<0||surfaceTime_-tile.sampled>.45)due.push_back({x,z,tile.sampled,d});
         }
+    std::sort(due.begin(),due.end(),[](const Due& a,const Due& b){
+        if(a.sampled!=b.sampled)return a.sampled<b.sampled;
+        return a.distance<b.distance;
+    });
+    for(size_t i=0;i<std::min<size_t>(due.size(),12);++i){
+        auto& entry=due[i];auto& tile=poolTiles_[{entry.x,entry.z}];
+        SamplePools(w,entry.x,entry.z,tile);tile.sampled=surfaceTime_;
+    }
+    for(const auto& [key,tile]:poolTiles_)for(const auto& pool:tile.patches){
+        float dx=pool.corner.x+.5f-eye.x,dz=pool.corner.z+.5f-eye.z;
+        if(dx*dx+dz*dz<=reach*reach&&std::abs(pool.corner.y-eye.y)<=poolRadius_+1)
+            pools_.push_back(pool);
     }
 }
-void WeatherEffects::Step(const VoxelWorld& w,Camera3D camera,float dt){
+void WeatherEffects::SamplePools(const VoxelWorld& w,int west,int north,PoolTile& tile){
+    tile.patches.clear();
+    const float a=w.GroundRain(west,north),b=w.GroundRain(west+8,north),
+                c=w.GroundRain(west,north+8),d=w.GroundRain(west+8,north+8);
+    if(std::max({a,b,c,d})<.075f)return;
+    const auto front=w.WeatherAt(west+4,north+4);
+    std::array<float,100> liquidFraction;liquidFraction.fill(-1);
+    auto water=[&](int x,int z){return std::lerp(std::lerp(a,b,x/8.f),std::lerp(c,d,x/8.f),z/8.f);};
+    for(int iz=0;iz<8;++iz)for(int ix=0;ix<8;++ix){
+        int x=west+ix,z=north+iz;
+        auto top=Surface(w,float(x),float(z));
+        Block base=SlabBase(top.type);
+        if(SlabFor(base)==Block::Air||base==Block::Snow||IsIce(base))continue;
+        auto wet=[&](int dx,int dz){
+            float sum=0;int count=0;
+            for(int j=-1;j<=0;++j)for(int i=-1;i<=0;++i){
+                int xx=x+dx+i,zz=z+dz+j;
+                auto other=Surface(w,float(xx),float(zz));Block material=SlabBase(other.type);
+                if(std::abs(other.y-top.y)>.04f||SlabFor(material)==Block::Air)continue;
+                if(IsIce(material)||material==Block::Snow)continue;
+                auto& liquid=liquidFraction[(zz-north+1)*10+xx-west+1];
+                if(liquid<0)liquid=1-ClimateAt(w,float(xx),other.y,float(zz),front).snow;
+                float drain=material==Block::Sand?.32f:material==Block::Gravel?.24f:.06f;
+                sum+=std::max(0.f,water(ix+dx,iz+dz)*liquid-drain);++count;
+            }
+            return sum/std::max(1,count);
+        };
+        Pool patch{{float(x),top.y+.008f,float(z)},{wet(0,0),wet(0,1),wet(1,1),wet(1,0)}};
+        if(*std::max_element(patch.water.begin(),patch.water.end())<=.045f)continue;
+        constexpr int nx[]={-1,1,0,0,-1,1,1,-1},nz[]={0,0,-1,1,-1,-1,1,1};
+        for(int k=0;k<8;++k){
+            auto other=Surface(w,float(x+nx[k]),float(z+nz[k]));
+            if(std::abs(other.y-top.y)>.04f||SlabFor(SlabBase(other.type))==Block::Air||other.type==Block::Snow||IsIce(BuildingMaterial(other.type)))
+                patch.edges|=1<<k;
+        }
+        tile.patches.push_back(patch);
+    }
+}
+void WeatherEffects::UpdateMist(const VoxelWorld& w,Vector3 eye,uint32_t seed){
+    constexpr int spacing=WeatherLook::MistSpacing,side=WeatherLook::MistSide;
+    auto origin=[](float p){return (std::floor(p/spacing)-side/2)*spacing+spacing/2;};
+    const Vector2 start{origin(eye.x),origin(eye.z)};
+    if(mistCached_&&start.x==look.mistOrigin.x&&start.y==look.mistOrigin.y)return;
+    mistCached_=true;look.mistOrigin=start;
+    look.mistBounds={10000.f,-10000.f};
+    for(int j=0;j<side;++j)for(int i=0;i<side;++i){
+        int x=int(start.x)+i*spacing,z=int(start.y)+j*spacing;
+        const auto col=w.At(x,z);
+        auto& node=look.mistField[j*side+i];node={};
+        Vector3 tint;
+        float coverage;
+        switch(col.habitat){
+        case Habitat::Marsh:  tint={.68f,1,.78f};coverage=.92f;break;
+        case Habitat::River:  tint={.68f,.91f,1};coverage=.87f;break;
+        case Habitat::Jungle: tint={.70f,1,.85f};coverage=.78f;break;
+        case Habitat::Forest: tint={.79f,1,.86f};coverage=.64f;break;
+        case Habitat::Taiga:  tint={.71f,.84f,1};coverage=.65f;break;
+        case Habitat::Alpine: tint={.85f,.90f,1};coverage=.48f;break;
+        case Habitat::Beach:  tint={.83f,.94f,1};coverage=.50f;break;
+        case Habitat::Meadow:case Habitat::Plains:
+            tint={1,.93f,.81f};coverage=.43f;break;
+        default:continue;
+        }
+        float ground=col.height+1.f;
+        // Nearby samples stay inside this terrain chunk. Valleys retain mist, ridges disperse it.
+        float rim=.25f*(w.At(x-6,z).height+w.At(x+6,z).height+w.At(x,z-6).height+w.At(x,z+6).height);
+        float basin=std::clamp((rim-col.height)*.06f,-.28f,.24f);
+        float patch=TerrainNoise(x/92.f,z/92.f,seed^0x4dd760b1u);
+        float density=coverage*std::clamp((coverage+basin+patch-1.f)*3.6f,0.f,1.f);
+        if(density<=0)continue;
+        ground=std::max(ground,float(w.SeaCell()+1));
+        node={ground,tint.x*density,tint.y*density,tint.z*density};
+        look.mistBounds.x=std::min(look.mistBounds.x,ground-.4f);
+        look.mistBounds.y=std::max(look.mistBounds.y,ground+8.5f);
+    }
+}
+void WeatherEffects::Step(const VoxelWorld& w,Camera3D camera,float dt,int puddleRadius,bool mistEnabled){
+    if(poolRadius_!=puddleRadius){poolRadius_=puddleRadius;poolTimer_=0;}
+    auto seed=Hash(0,0,uint32_t(w.recipe.seed)^uint32_t(uint64_t(w.recipe.seed)>>32));
+    basinOffset_={float(seed&1023),float((seed>>10)&1023)};
     dt=std::clamp(dt,0.f,.15f);clock_=w.weatherTime;solarElevation_=eaturm::solarDirection(camera.position,w.OrbitalDay()).y;
     Vector3 eye=camera.position;
     // Precipitation is below the weather deck, even when looking at it from above.
@@ -127,6 +189,10 @@ void WeatherEffects::Step(const VoxelWorld& w,Camera3D camera,float dt){
         }
     }
     look.outdoorView=first?air:std::lerp(look.outdoorView,air,1-std::exp(-dt*5));
+    if(mistEnabled)UpdateMist(w,eye,seed);
+    look.mistExposure=mistEnabled&&look.mistBounds.y>look.mistBounds.x?look.outdoorView*weatherWeight:0;
+    float open=exposed?1.f:.28f*air;
+    environmentExposure=first?open:std::lerp(environmentExposure,open,1-std::exp(-dt*3));
     float shelter=exposed?1.f:.18f;
     rainAudio=f.precipitation*(1-snow)*shelter;galeAudio=f.storm*shelter;vortexAudio=f.vortex*shelter;
     for(auto& d:drops_)d.age+=dt;
@@ -178,7 +244,7 @@ void WeatherEffects::Step(const VoxelWorld& w,Camera3D camera,float dt){
         particles_.push_back({p,v,size,flake});
     }
     budget_=std::min(budget_,1.f);
-    if((poolTimer_-=dt)<=0){UpdatePools(w,eye);poolTimer_=.32f;}
+    if((poolTimer_-=dt)<=0){UpdatePools(w,eye);poolTimer_=poolRadius_>32?.04f:.12f;}
     if(f.vortex>.01f){
         auto foot=Surface(w,f.centerX,f.centerZ);
         waterspout_=foot.type==Block::Water;funnel_={f.centerX,foot.y,f.centerZ};
@@ -193,8 +259,9 @@ void WeatherEffects::Step(const VoxelWorld& w,Camera3D camera,float dt){
         float x=eye.x+std::cos(angle)*range,z=eye.z+std::sin(angle)*range;
         look.strike={x,Surface(w,x,z).y,z};soundDelay_=Vector3Distance(look.strike,eye)/145.f;
     }
-    if(soundDelay_>=0&&(soundDelay_-=dt)<0)thunder=(.57f+.35f*f.storm)*shelter;
-    look.flash=std::max(0.f,1-boltAge_*7)+.77f*std::max(0.f,1-std::abs(boltAge_-.21f)*13);
+    if(w.weatherStrength.storm==0){soundDelay_=-1;boltAge_=1;}
+    if(soundDelay_>=0&&(soundDelay_-=dt)<0)thunder=(.57f+.35f*f.storm)*shelter*w.weatherStrength.storm;
+    look.flash=w.weatherStrength.storm*(std::max(0.f,1-boltAge_*7)+.77f*std::max(0.f,1-std::abs(boltAge_-.21f)*13));
 }
 void WeatherEffects::AddReflectionWeights(const Camera3D& camera,float aspect,ReflectionAreas& areas) const {
     Vector3 forward=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
@@ -212,7 +279,7 @@ void WeatherEffects::AddReflectionWeights(const Camera3D& camera,float aspect,Re
         for(int i=0;i<4;++i){
             const float x=pool.corner.x+(i>=2)-camera.position.x;
             const float z=pool.corner.z+(i==1||i==2)-camera.position.z;
-            wet=std::max(wet,pool.water[i]*std::clamp((17.f-std::hypot(x,z))/3.f,0.f,1.f));
+            wet=std::max(wet,pool.water[i]*std::clamp((poolRadius_-std::hypot(x,z))/3.f,0.f,1.f));
         }
         if(wet<=.045f)continue;
         const float level=pool.corner.y-.008f;
@@ -232,6 +299,8 @@ void WeatherEffects::AddReflectionWeights(const Camera3D& camera,float aspect,Re
 }
 void WeatherEffects::DrawPuddles(Shader shader)const{
     if(pools_.empty())return;
+    float radius=float(poolRadius_);
+    SetShaderValue(shader,GetShaderLocation(shader,"puddleRadius"),&radius,SHADER_UNIFORM_FLOAT);
     int film=1;SetShaderValue(shader,GetShaderLocation(shader,"film"),&film,SHADER_UNIFORM_INT);
     SetShaderValue(shader,GetShaderLocation(shader,"basinOffset"),&basinOffset_,SHADER_UNIFORM_VEC2);
     // A thin film uses the ground's depth in all subsequent screen-space passes.

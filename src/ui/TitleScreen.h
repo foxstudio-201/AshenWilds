@@ -12,17 +12,22 @@ struct PerformanceStats;
 #include <map>
 #include "render/LookThumbnails.h"
 #include <string>
+#include <utility>
 #include <filesystem>
 #include <vector>
+#include <set>
+
+struct GLFWcursor;
 
 enum MenuIcon { AccessoriesIcon=PartCount, MaleIcon, FemaleIcon, LanguageIcon };
 
 class TitleScreen {
 public:
     TitleScreen(TitleScene& scene, GraphicsSettings& graphics) : scene_(scene), graphics_(graphics) {}
-    void Initialize(const std::filesystem::path& profile,bool readSaved);
+    void Initialize(const std::filesystem::path& profile,const std::filesystem::path& graphicsPath,bool readSaved);
     void InputCharacter(int codepoint);
     void Update(float deltaSeconds, ModRegistry& mods);
+    std::pair<std::string,std::string> DiscordStatus() const;
     void PrepareModelSlots();
     void DrawPerformance(const PerformanceStats& stats) const;
     void Draw(const ModRegistry& mods);
@@ -33,9 +38,7 @@ public:
     bool ShouldQuit() const { return shouldQuit_; }
 private:
     bool BeginRealmFrame(float time);
-    float nextMapBackdrop_=0;
     double mapPrepareMs_=0;
-    Vector2 mapBackdropSize_{};
     void DrawPage(const ModRegistry& mods);
     void UpdateMods(ModRegistry& mods,bool click,Vector2 mouse);
     void DrawMods(const ModRegistry& mods);
@@ -57,15 +60,23 @@ private:
     float passage_=0,damage_=0,heartbeat_=0;
     void BeginArrival();
     void BeginDeath();
+    struct PickupNotice { wilds::Block item; int count; float age=0,slide=0,position=-.35f; bool pending=true; };
+    std::vector<PickupNotice> pickupVisible_;
+    float pickupSpacing_=0,regionTime_=0,regionDwell_=0;
+    std::string currentRegion_,candidateRegion_;
+    void UpdateTravelNotices(float dt,const std::vector<wilds::Stack>& collected,bool visible);
+    void DrawTravelNotices();
     float itemLabelTime_=0;
     wilds::PlayerMotion motion_;
     bool captureLook_=false;
-    std::array<bool,2> guiHeldMouse_{};
     std::array<bool,2> guiHeldAction_{};
     wilds::Stack carried_{};
     int carryOrigin_=-1,packFocus_=9,dragButton_=-1,pickedFrom_=-1;
     bool dragByKeyboard_=false;
     std::vector<int> spreadSlots_;
+    bool quickSweep_=false;
+    std::set<int> sweptSlots_;
+    bool QuickTransfer(int source);
     void EndPackGesture();
     void StowCarried();
     void UpdateSlotPointer(int hover,bool outside,wilds::Block catalogueItem=wilds::Block::Air);
@@ -80,6 +91,9 @@ private:
     void PackText(const char* text,Rectangle box,float size,Color color,bool centered=false) const;
     int HoverPack(Vector2 mouse) const;
     void OpenPack();
+    bool recipeBook_=false;
+    int recipeGroup_=0,recipeScroll_=0;
+    void RecipeBook(Vector2 mouse,bool draw);
     void DrawCatalogue(Vector2 mouse);
     void UpdateCatalogue(Vector2 mouse);
     std::vector<wilds::Block> CatalogueItems()const;
@@ -106,6 +120,11 @@ private:
     void UpdateDragonWheel(Vector2 mouse);
     void DrawMountPanel();
     void DrawPack();
+    void DrawWorkbench(Vector2 mouse);
+    Rectangle HoloCard(Vector2 anchor,float width,float height,bool flip=false) const;
+    void DrawHoloLeader(Vector2 anchor,Rectangle card) const;
+    void DrawWorkbenchLabels(std::optional<Rectangle> inspected,const std::optional<wilds::Aim>& aim);
+    void DrawForgeMeter();
     void DrawClimate(Rectangle area);
     void DrawItemCard(Rectangle card,wilds::Stack stack);
     void DrawItemTooltip(wilds::Stack stack,Vector2 cursor);
@@ -162,10 +181,11 @@ private:
     void DrawOrbitalMap(Rectangle box,Vector2 focus,float span,bool compact);
     std::array<Texture2D,8> orbitalIcons_{};
     void WorldParagraph(const char* text,Rectangle rect,float size,Color tint) const;
-    enum class Action { Value, Window, WindowSize, Vsync, FrameCap, Preset, Info };
-    struct Option { const char* label; std::string value; Action action=Action::Info; int GraphicsSettings::*member=nullptr; int count=0; };
-    std::vector<Option> Options() const;
-    void Change(const Option& option);
+    enum class Action { Value, Window, WindowSize, Vsync, FrameCap, Preset, Info, Language, Binding, Deadzone, Slider, Brightness };
+    struct Option { const char* label; std::string value; Action action=Action::Info; int GraphicsSettings::*member=nullptr; int count=0; const char* section=nullptr; int binding=-1; int minimum=0; };
+    std::vector<Option> GraphicsOptions(int group,int section) const;
+    std::vector<Option> SettingsRows() const;
+    void Change(const Option& option,int dir);
     float Left() const;
     float Height() const;
     float Width() const;
@@ -175,7 +195,6 @@ private:
     void Label(const char* text, float x, float y, float size, Color color, float spacing = 1) const;
     void Row(Rectangle rect, const char* name, const char* value, bool selected) const;
     Rectangle RowBounds(int index) const;
-    Rectangle TabBounds(int index, bool sub) const;
     void OpenProfile();
     void UpdateProfile(bool click,Vector2 mouse);
     void DrawProfile();
@@ -208,18 +227,26 @@ private:
     float strokeClock_=0,brushClock_=0;
     bool wetBefore_=false;
     float miningCooldown_=0,miningProgress_=0;
+    wilds::Block miningTool_=wilds::Block::Air;
     std::optional<wilds::Cell> miningTarget_;
     Controls controls_;
-    std::filesystem::path preferencesPath_;
+    std::filesystem::path preferencesPath_,graphicsPath_;
     std::string prefError_;
     std::map<std::string,std::string,std::less<>> vietnamese_;
-    bool languageOpen_=false;
-    int languageCursor_=0, bindingCapture_=-1, inputPage_=0;
+    int bindingCapture_=-1,captureModifier_=0;
+    Texture2D inputPrompts_{};
+    Texture2D cursorTiles_{};
+    GLFWcursor* menuCursor_=nullptr;
+    enum class ActionTile { Sword=106, Pickaxe=108, Shovel=109, Hammer=110, Axe=111, Hand=134 };
+    void DrawCursorTile(int tile,Rectangle bounds) const;
+    int sliderGrab_=-1;
+    bool brightnessOpen_=false;
+    float settingsScroll_=0,settingsGrab_=-1;
     bool Pressed(int key) const;
     void LoadPreferences(bool readSaved);
     void SavePreferences();
     void DrawPreferences();
-    bool UpdatePreferences(bool click,Vector2 mouse);
+    void UpdatePreferences(bool click,Vector2 mouse);
     const char* Tr(const char* text) const;
     void PanelSurface(Rectangle box) const;
     void IconButton(Rectangle box,int icon,const char* title,bool active,Color accent=BLANK) const;
@@ -278,12 +305,13 @@ private:
     TitleScene& scene_;
     GraphicsSettings& graphics_;
     Font font_{};
-    Texture2D seal_{},uiWeave_{};
+    Texture2D seal_{},titleLogo_{},uiWeave_{};
+    void DrawGameTitle(Rectangle box) const;
     std::array<Texture2D,3> technologyLogos_{};
     bool ownsFont_ = false, shouldQuit_ = false;
     float elapsed_ = 0, fade_ = 0;
     float splashReveal_ = 0;
     Page page_ = Page::Splash;
-    int selected_ = 0, lastMain_ = 0, tab_ = 1, sub_ = 0, currentClip_ = 0;
+    int selected_ = 0, lastMain_ = 0, tab_ = 0, currentClip_ = 0;
     std::string notice_;
 };

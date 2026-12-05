@@ -21,6 +21,16 @@ struct GraphicsSettings : RenderQuality {
     static constexpr std::array<int,5> ScalePercent{60,80,100,125,150};
     static constexpr std::array<int,4> ShadowPixels{0,512,1024,2048};
 
+    int leafDensity=100, leafRadius=128, branchRadius=64, grassDensity=100, localShadows=1;
+    int cloudShadows=1, cloudShadowQuality=1, waterReflection=1, waterSharpness=100;
+    int puddleRadius=17, puddleReflection=1, puddleSharpness=100;
+    int stormEffects=1, stormIntensity=100, tornadoEffects=1, tornadoIntensity=100;
+    int debrisEffects=1, debrisDensity=65, debrisThrow=60, floatingMist=1, mistDensity=45;
+    int discordPresence=1;
+    int brightness=50, musicVolume=100, soundVolume=100, environmentVolume=100;
+    int surround=1, surroundWidth=85, headphoneAudio=1, earStrength=75;
+    int mouseSpeed=100, padSpeed=100, invertMouse=0, invertPad=0;
+    float BrightnessGain() const;
     int Preset() const;
     void SetPreset(int index);
     Rectangle Viewport() const;

@@ -44,9 +44,17 @@ void FootEffects::Step(const VoxelWorld& w,const std::array<SoleContact,2>& sole
     for(int side=0;side<2;++side){
         Vector3 at=soles[side].point;int x=int(std::floor(at.x)),z=int(std::floor(at.z));
         int y=int(std::floor(at.y+.11f));
-        auto ground=w.Get(x,y,z);
-        if((!IsSlab(ground)&&!IsStair(ground))||at.y+.11f<y+BlockSurface(ground,at.x-x,at.z-z))ground=w.Get(x,--y,z);
-        const float surface=y+BlockSurface(ground,at.x-x,at.z-z);
+        auto ground=w.BodyMaterial(x,y,z);
+        auto heightAtSole=[&]{
+            const int form=ground==StoneFragments?FragmentForm(w.recipe.seed,{x,y,z}):-1;
+            return BlockSurface(ground,at.x-x,at.z-z,form);
+        };
+        float localHeight=heightAtSole();
+        if(localHeight<=0||at.y+.11f<y+localHeight){
+            ground=w.BodyMaterial(x,--y,z);
+            localHeight=heightAtSole();
+        }
+        const float surface=y+localHeight;
         bool down=grounded && !w.player.flying && IsSolid(ground) && !w.Water(x,y+1,z)
             && at.y-surface<(touching_[side]?.103f:.067f);
         if(down&&!touching_[side]){

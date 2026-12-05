@@ -74,10 +74,12 @@ def vector(v, t):
 
 
 def keys(channel):
+    if isinstance(channel,list):
+        return [(0,channel,"")]
     if "vector" in channel:
         return [(0, channel["vector"], "")]
-    return sorted((float(k), v["vector"] if isinstance(v, dict) else v,
-                   v.get("easing", "") if isinstance(v, dict) else "") for k, v in channel.items())
+    return sorted((float(k), v.get("vector",v.get("post")) if isinstance(v, dict) else v,
+                   v.get("easing",v.get("lerp_mode","")) if isinstance(v, dict) else "") for k, v in channel.items())
 
 
 def sample(k, t, default):
@@ -88,6 +90,9 @@ def sample(k, t, default):
         return vector(k[0 if not right else -1][1], t)
     a, b = k[right - 1:right + 1]
     u = (t - a[0]) / (b[0] - a[0])
+    if b[2] == "catmullrom":
+        p0,p1,p2,p3=(vector(k[i][1],t) for i in (max(0,right-2),right-1,right,min(len(k)-1,right+1)))
+        return .5*(2*p1+(p2-p0)*u+(2*p0-5*p1+4*p2-p3)*u*u+(3*(p1-p2)+p3-p0)*u**3)
     if b[2] == "easeInSine":
         u = 1 - math.cos(u * math.pi / 2)
     elif b[2] == "easeOutSine":
@@ -217,7 +222,7 @@ def wing_ribs(bones, rest):
 
 
 def dragon_cubes(bones,rest,size,rig,mat):
-    ribs = wing_ribs(bones,rest)
+    ribs = wing_ribs(bones,rest) if rig.name in membranes.wings else {}
     rib_controls(rig,bones,ribs)
     triangles, bindings = [[] for _ in bones], []
     patches = {True:[],False:[]}
@@ -764,6 +769,10 @@ def media():
 
 
 def main():
+    if "--berk-port" in sys.argv:
+        from import_berk_port import import_breeds
+        import_breeds(source.parents[1], blends, game, convert)
+        return
     dragons_only = "--dragons-only" in sys.argv
     if not dragons_only: media()
     if "--media-only" in sys.argv:
@@ -802,6 +811,12 @@ def main():
         convert(name,read(f)["minecraft:geometry"][0],tex,read(animfile)["animations"],blends/(name+".blend"),True)
         for t in sorted((source/"textures/egg"/egg_folder.get(family,family)).glob("*.png")):
             eggs[t.stem] = t
+    from paint_dragon_skins import bake, pack_model
+    bake(source,game)
+    for path in sorted((source/"geo/dragons").glob("*.geo.json")):
+        name=path.name.split(".")[0]
+        model=blends/(name+".blend")
+        pack_model(name,model,model,game)
     if dragons_only: return
     for slug,t in eggs.items():
         size = struct.unpack(">II",t.read_bytes()[16:24])

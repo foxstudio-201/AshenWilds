@@ -161,6 +161,7 @@ void TitleScreen::UpdateRealm(float delta,bool click,Vector2 mouse){
         chatVisible_=std::max(0.f,chatVisible_-delta);
         if(UpdateChat()){if(chatOpen_)WalkRealm(delta);return;}
         if(controls_.GameInput(Controls::Pause)){EnableCursor();worldFocus_=0;Enter(Page::Pause);}
+        else if(realm_->player.forging){WalkRealm(delta);}
         else if(controls_.GameInput(Controls::WorldMap)){EnableCursor();mapFocus_=InOrbitalChart()?Vector2{}:MapPlayerFocus();mapZoom_=1;
             auto chart=ChartBounds();
             const float overview=InOrbitalChart()?2.15f*eaturm::planets.back().radius*eaturm::orbitUnit*std::max(1.f,chart.width/chart.height*.78f):
@@ -363,7 +364,7 @@ void TitleScreen::DrawRealmUI(){
             if(strength>.001f)realmView_.DrawWounds(w,h,strength);
             if(dragonWheel_)DrawDragonWheel();
             else{
-                DrawHotbar();DrawMountPanel();DrawChat();
+                DrawHotbar();DrawForgeMeter();DrawMountPanel();DrawTravelNotices();DrawChat();
                 if(dragonTargeting_)PackText("Aim at a creature and click to attack",PackRect(360,401,560,38),22,ivory,true);
             }
         }

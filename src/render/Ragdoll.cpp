@@ -47,7 +47,7 @@ void TitleScene::StepRagdoll(const wilds::VoxelWorld& world,float dt,float time)
         for(int y=int(std::floor(p.y-r));y<=int(std::floor(p.y+r));++y)
         for(int x=int(std::floor(p.x-r));x<=int(std::floor(p.x+r));++x)
         for(int z=int(std::floor(p.z-r));z<=int(std::floor(p.z+r));++z){
-            if(!wilds::IsSolid(world.Get(x,y,z)))continue;
+            if(!wilds::IsSolid(world.BodyMaterial(x,y,z)))continue;
             Vector3 closest{std::clamp(p.x,float(x),x+1.f),std::clamp(p.y,float(y),y+1.f),std::clamp(p.z,float(z),z+1.f)};
             auto d=Vector3Subtract(p,closest);float l=Vector3Length(d);
             if(l>1e-5f&&l<r){p=Vector3Add(closest,Vector3Scale(d,r/l));

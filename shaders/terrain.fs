@@ -49,6 +49,8 @@ uniform sampler2D shadowMap1;
 out vec4 finalColor;
 
 #include "shadow.glsl"
+#include "cloud_density.glsl"
+uniform int cloudShadows;
 #include "cutout.glsl"
 
 vec4 glowRecord(sampler2D field,int index){
@@ -177,7 +179,7 @@ void main() {
     }
     if(fragPosition.y<clipBelow)discard;
     vec4 leaf=vec4(1.);
-    if(plant!=0){leaf=cutoutSample(fragTexCoord);if(leaf.a<.40)discard;}
+    if(plant!=0){leaf=cutoutSample(fragTexCoord);if(leaf.a<.40){if(plant!=7)discard;leaf.rgb=mineralTile(fragTexCoord)==62?vec3(.47,.31,.37):vec3(.19,.30,.14);}}
     float distanceToCamera=length(viewPos-fragPosition);
     if(distanceToCamera>=fogFar&&(bakedCave==0||outdoorView>=1.)&&
        (tileAtlas==0||!crystalGlass(mineralTile(fragTexCoord)))){
@@ -221,14 +223,15 @@ void main() {
     hemi+=vec3(.19,.22,.26)*(.35+.65*max(0.,dot(N,normalize(vec3(-.25,.42,1.)))));
     vec3 key=vec3(1.02,1.07,1.15);
     if(daylight>=0.){
-        hemi*=mix(vec3(.12,.18,.34)*mix(.42,1.,lunarFill),vec3(1.08,1.12,1.16),daylight);
+        hemi*=mix(vec3(.049,.077,.145)*mix(.34,1.,lunarFill),vec3(1.08,1.12,1.16),daylight);
         vec3 solar=mix(vec3(1.42,.56,.22),vec3(1.24,1.18,1.05),smoothstep(.04,.56,solarElevation));
-        key=mix(vec3(.22,.32,.58),solar,daylight)*(.36+.64*smoothstep(.015,.20,abs(solarElevation)));
+        key=mix(vec3(.12,.19,.35),solar,daylight)*(.36+.64*smoothstep(.015,.20,abs(solarElevation)));
     }
     float caveTransmission = caveFace ? clamp(tint.a,.02,1.) : 1.;
     hemi*=mix(vec3(1.),vec3(.67,.73,.8),trackDepth);
     hemi*=mix(vec3(1.),skyPigment,overcast)*(1.-stormDark);
-    key*=(1.-.84*overcast)*(1.-.75*stormDark)*lightVisibility;
+    float cloudLight=cloudShadows!=0?cloudTransmission(fragPosition,L,overcast,windTime,cloudShadowQuality):1.;
+    key*=cloudLight*(1.-.84*overcast)*(1.-.75*stormDark)*lightVisibility;
     vec3 light = (hemi*(1.-shadow*.32*lightVisibility) + key*diffuse*directVisibility(shadow))*caveTransmission;
     if(lightning>0.){
         vec3 toward;
@@ -247,7 +250,7 @@ void main() {
     float finish=tileAtlas!=0?0.:1.-(worldSurface!=0?surfaceRoughness:actorRoughness);
     vec3 lit=pow(albedo,vec3(1.85))*light;
     if(finish>0.){
-        float gloss=pow(max(dot(N,H),0.),28.)*diffuse*(1.-shadow)*lightVisibility;
+        float gloss=pow(max(dot(N,H),0.),28.)*diffuse*(1.-shadow)*lightVisibility*cloudLight;
         float rim=pow(1.-max(0.,dot(V,N)),3.);
         lit+=finish*(vec3(.026,.030,.035)*rim+vec3(.05,.045,.037)*gloss)*(1.-stormDark)*caveTransmission;
     }
@@ -275,7 +278,7 @@ void main() {
             float rim=pow(1.-max(0.,dot(V,N)),3.);
             lit+=albedo*(.08+.30*rim)*caveTransmission;
         }
-        lit+=mineralFinish(tile,albedo,max(dot(N,H),0.),caveTransmission*(1.-shadow)*lightVisibility);
+        lit+=mineralFinish(tile,albedo,max(dot(N,H),0.),caveTransmission*(1.-shadow)*lightVisibility*cloudLight);
     }
     lit += emission;
     if(dorsalCharge!=0. && tint.a<.90){

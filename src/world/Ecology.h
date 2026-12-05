@@ -1,6 +1,7 @@
 #pragma once
 #include "world/VoxelWorld.h"
 #include <string_view>
+#include <cmath>
 
 namespace wilds {
 inline Habitat HabitatFor(std::string_view id){
@@ -34,6 +35,18 @@ inline std::array<unsigned char,3> VegetationTint(Habitat h,bool leaf){
     case H::Meadow:return {243,254,191};
     default:return {238,245,204};
     }
+}
+// Sample one shared world-space lattice so both sides of a chunk boundary agree.
+template<class HabitatAt>
+std::array<unsigned char,3> BlendedVegetation(float x,float z,bool leaves,const HabitatAt& at){
+    constexpr int step=4;
+    const int gx=int(std::floor(x/step))*step,gz=int(std::floor(z/step))*step;
+    const float u=(x-gx)/step,v=(z-gz)/step;
+    const auto a=VegetationTint(at(gx,gz),leaves),b=VegetationTint(at(gx+step,gz),leaves);
+    const auto c=VegetationTint(at(gx,gz+step),leaves),d=VegetationTint(at(gx+step,gz+step),leaves);
+    std::array<unsigned char,3> color{};
+    for(int i=0;i<3;++i)color[i]=static_cast<unsigned char>(std::lround((1-v)*(a[i]+u*(b[i]-a[i]))+v*(c[i]+u*(d[i]-c[i]))));
+    return color;
 }
 inline bool PlantSubstrate(Block plant,Block base,bool wet){
     const bool soil=base==Block::Grass||base==Block::Soil;

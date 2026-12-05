@@ -290,7 +290,7 @@ void DragonRenderer::Rig::BindSkeleton(){
         auto& b=bones[i];
         const auto& n=b.name;
         b.flightWing=(b.parent>=0&&bones[b.parent].flightWing)||(!b.tailBranch&&
-            (n.starts_with("leftwing")||n.starts_with("rightwing")||n=="leftarmbase"||n=="rightarmbase"||
+            (n.starts_with("leftwing")||n.starts_with("rightwing")||n.starts_with("lefthindwing")||n.starts_with("righthindwing")||n=="leftarmbase"||n=="rightarmbase"||
              n=="wingal"||n=="wingar"));
         b.sole=(b.parent>=0&&bones[b.parent].sole)||n.find("feet")!=std::string::npos||n.find("paw")!=std::string::npos||n.find("foot")!=std::string::npos;
         b.hindLeg=(b.parent>=0&&bones[b.parent].hindLeg)||n.find("thigh")!=n.npos||n.find("backpaw")!=n.npos;
@@ -587,7 +587,7 @@ float DragonRenderer::Rig::GroundContact(const Dragon& d,const VoxelWorld& world
     auto surface=[&](Vector3 point){
         int x=int(std::floor(point.x)),z=int(std::floor(point.z)),top=int(std::floor(plane+.55f));
         for(int y=top;y>=top-2;--y){
-            auto block=world.Get(x,y,z);
+            auto block=world.BodyMaterial(x,y,z);
             if(IsSolid(block)){
                 float topY=y+BlockSurface(block,point.x-x,point.z-z);
                 if(topY<=plane+.60f)return topY;
@@ -1128,6 +1128,21 @@ DragonRenderer::RiderSockets DragonRenderer::RidingSockets(const VoxelWorld& wor
     return result;
 }
 
+std::optional<Vector3> DragonRenderer::HeadLabel(const Dragon& d) const{
+    auto instance=instances_.find(d.id);
+    auto model=rigs_.find(d.breed);
+    if(instance==instances_.end()||instance->second.breed!=d.breed||model==rigs_.end())return {};
+    const auto& rig=model->second;
+    const auto& pose=instance->second.lastPose;
+    if(rig.head<0||pose.size()!=rig.bones.size())return {};
+    const auto& vertices=rig.bones[rig.head].vertices;
+    if(vertices.size()<36)return {};
+    // The first cube is the skull. Use its crown in bone space so the dot follows head motion.
+    Vector3 lo=vertices.front().p,hi=lo;
+    for(int i=1;i<36;++i){lo=Vector3Min(lo,vertices[i].p);hi=Vector3Max(hi,vertices[i].p);}
+    Vector3 crown{(lo.x+hi.x)*.5f,hi.y,(lo.z+hi.z)*.5f};
+    return Vector3Transform(crown,MatrixMultiply(pose[rig.head],DragonTransform(d)));
+}
 std::optional<MobView> DragonRenderer::Eyes(const Dragon& d,bool second) const{
     auto it=instances_.find(d.id);auto model=rigs_.find(d.breed);
     if(it==instances_.end()||model==rigs_.end()||it->second.breed!=d.breed||d.age-it->second.poseAge>.2)return {};
@@ -1369,7 +1384,7 @@ DragonRenderer::Instance& DragonRenderer::PrepareBody(const Dragon& d,const Gobl
                 if(planted>0&&b.drive==JointDrive::Fin){
                     auto p=Vector3Transform(at,body);
                     int x=int(std::floor(p.x)),y=int(std::floor(p.y-.014f)),z=int(std::floor(p.z));
-                    auto block=world->Get(x,y,z);
+                    auto block=world->BodyMaterial(x,y,z);
                     if(IsSolid(block)){
                         float depth=y+BlockSurface(block,p.x-x,p.z-z)+.014f-p.y;
                         if(depth>0)at=Vector3Add(at,Vector3Scale(localUp,depth));

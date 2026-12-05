@@ -20,6 +20,8 @@ constexpr Tab tabs[]={
 constexpr int columns=8,rows=4,tabTop=177,tabStep=34,tabHeight=30;
 constexpr int visibleTabs=10,maxTabOffset=std::max(0,int(std::size(tabs))-visibleTabs);
 Category category(Block b){
+    if(StationPart(b)||b==Cobblestone)return Category::Masonry;
+    if(b>=StoneFragments&&b<=LastItem&&!ToolFor(b))return Category::Materials;
     if(IsStair(b)||IsSlab(b)||b==WoodPlanks)return Category::BuildingShapes;
     if(EggFor(b)||IsDragonEgg(b)||b==DragonTreat)return Category::Creatures;
     if(ToolFor(b)||IsWoodBucket(b))return Category::Tools;
@@ -56,10 +58,13 @@ std::vector<Block> TitleScreen::CatalogueItems()const{
         items.push_back(b);
     };
     for(int i=1;i<int(Block::BranchE);++i)if(Block(i)!=Block::Shrine)add(Block(i));
+    for(auto a:WorkshopAssets)if(!ToolFor(a.item))add(a.item);
+    add(ForgePlan);
     for(int id=int(Sandstone);id<=int(RiverClay);++id){add(Block(id));add(SlabFor(Block(id)));}
     add(TerrainLava);add(TorchItem);add(CactusStem);add(CactusCrown);add(CactusArm);add(CactusFlower);add(CactusFruit);add(StickItem);add(SandSlab);add(FloweringCrown);add(FruitingCrown);
     for(int i=OriginalPlants;i<PlantCount;++i)add(PlantBlock(i));
     for(int id=int(FirstTerrainSlab);id<=int(LastTerrainSlab);++id)add(Block(id));
+    for(int i=0;i<SlabKinds;++i)add(SlabState(BottomSlab(i),SlabForm::West));
     for(int i=0;i<int(Gear::Count);++i)add(GearItem(Gear(i)));
     for(auto species:{TreeSpecies::Fir,TreeSpecies::Elder,TreeSpecies::Cherry})for(int part:{0,1,2,14})add(ForestPiece(species,part));
     for(auto ice:{FragileIce,PackedIce,BlueIce,CrystalIce}){add(ice);add(SlabFor(ice));}

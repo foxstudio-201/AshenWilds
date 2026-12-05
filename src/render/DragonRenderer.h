@@ -18,6 +18,7 @@ public:
     RiderSockets RidingSockets(const VoxelWorld& world,const Dragon& dragon);
     bool BodyFitsAt(const VoxelWorld& world,const Dragon& d,float x,float y,float z);
     std::optional<MobView> Eyes(const Dragon& dragon,bool second) const;
+    std::optional<Vector3> HeadLabel(const Dragon& dragon) const;
     Vector3 BreathSocket(const Dragon& dragon);
     struct CrestTip {Vector3 position,up;};
     std::vector<CrestTip> Crest(const Dragon& dragon) const;

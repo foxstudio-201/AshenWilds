@@ -179,7 +179,7 @@ void GoblinRagdoll::Update(const VoxelWorld& world,float age,float restTime,floa
         for(int z=int(std::floor(old.z-r));z<=int(std::floor(old.z+r));++z)
         for(int y=int(std::floor(old.y-r));y<=int(std::floor(old.y+r));++y){
             auto [it,fresh]=terrain.try_emplace({x,y,z});
-            if(fresh)it->second=world.Get(x,y,z);
+            if(fresh)it->second=world.BodyMaterial(x,y,z);
             auto block=it->second;
             if(!IsSolid(block))continue;
             int divisions=IsStair(block)?2:1;float size=1.f/divisions;

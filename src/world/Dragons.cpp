@@ -251,7 +251,8 @@ DragonSpeeds Dragon::Speeds(int64_t worldSeed) const{
         {1.8f,4.3f,8.2f},{1.25f,2.9f,5.6f},{1.8f,4.2f,9.5f},{1.85f,4.4f,9.8f},
         {1.65f,3.9f,8.5f},{1.6f,3.8f,8.1f},{1.7f,4.15f,9.1f},{2.1f,6.4f,0},
         {2.2f,6.9f,0},{1.75f,4.9f,0},{1.4f,3.2f,6.7f},{1.55f,3.6f,7.1f},
-        {1.85f,4.7f,8.3f},{1.35f,3.3f,6.8f}
+        {1.85f,4.7f,8.3f},{1.35f,3.3f,6.8f},
+        {1.05f,2.65f,5.25f},{1.65f,4.95f,7.2f},{1.9f,4.55f,8.45f},{1.35f,3.25f,7.7f}
     };
     static_assert(std::size(breedSpeed)==DragonCount);
     const auto base=breedSpeed[breed];
@@ -261,18 +262,18 @@ DragonSpeeds Dragon::Speeds(int64_t worldSeed) const{
     return {base.walk*trait(0)*growth,base.run*trait(1)*growth,base.flight*trait(2)*std::sqrt(growth)};
 }
 float Dragon::BodyRadius() const{
-    static constexpr float radius[DragonCount]={1.05f,1.12f,.92f,.98f,.78f,1.20f,1.12f,.42f,.53f,.91f,.29f,.44f,1.08f,1.35f};
+    static constexpr float radius[DragonCount]={1.05f,1.12f,.92f,.98f,.78f,1.20f,1.12f,.42f,.53f,.91f,.29f,.44f,1.08f,1.35f,1.14f,1.20f,.85f,1.26f};
     return radius[breed]*Size();
 }
 float Dragon::BodyHeight() const{
-    static constexpr float height[DragonCount]={2.5f,1.75f,1.85f,1.95f,1.52f,2.85f,2.48f,1.15f,1.52f,1.95f,.67f,1.08f,2.40f,2.75f};
+    static constexpr float height[DragonCount]={2.5f,1.75f,1.85f,1.95f,1.52f,2.85f,2.48f,1.15f,1.52f,1.95f,.67f,1.08f,2.40f,2.75f,1.75f,2.15f,1.65f,1.65f};
     return height[breed]*Size();
 }
 unsigned Dragon::TreatsNeeded(int64_t seed) const{
     // Ranges follow the species order of DragonBreeds.
     static constexpr std::array<std::pair<unsigned,unsigned>,DragonCount> meals{{
         {4,7},{2,4},{9,14},{10,16},{5,9},{12,18},{13,20},
-        {3,5},{6,9},{4,7},{1,3},{4,7},{9,14},{8,13}
+        {3,5},{6,9},{4,7},{1,3},{4,7},{9,14},{8,13},{3,6},{8,14},{7,12},{9,14}
     }};
     auto [low,high]=meals[breed];
     return low+Hash(int(id),breed,uint32_t(seed))%(high-low+1);
@@ -460,7 +461,7 @@ void VoxelWorld::PairBreedingDragons(){
         for(auto [dx,dz]:std::array<std::pair<int,int>,4>{{{1,0},{0,1},{-1,0},{0,-1}}}){
             int bx=x+dx,bz=z+dz;
             if(!Explored(bx,bz)||!IsSolid(Get(bx,y-1,bz))||Get(bx,y,bz)!=Block::Air||Water(bx,y,bz)||Lava({bx,y,bz}))continue;
-            nests.push_back({d.breed,bx,y,bz,60});
+            nests.push_back({BreedHatchKind(d.breed),bx,y,bz,60});
             d.breedCooldown=(*it)->breedCooldown=float(DaySeconds*DaysPerSeason);
             break;
         }
@@ -664,7 +665,7 @@ bool VoxelWorld::RecallDragon(uint32_t id){
             int bx=int(std::floor(x)),bz=int(std::floor(z));
             if(!Explored(bx,bz))continue;
             for(int by=int(std::floor(player.y))+3;by>=std::max(FloorY(),int(player.y)-6);--by){
-                Block ground=Get(bx,by,bz);
+                Block ground=BodyMaterial(bx,by,bz);
                 if(!IsSolid(ground))continue;
                 float y=by+BlockSurface(ground,x-bx,z-bz);
                 if(!PlayerMotion::ClearBody(*this,x,y,z,d.BodyRadius(),d.BodyHeight())||Lava({bx,int(std::floor(y)),bz}))continue;
@@ -728,7 +729,7 @@ bool VoxelWorld::DismountDragon(){
             const int bx=int(std::floor(x)),bz=int(std::floor(z));
             bool supported=false;
             for(int by=int(std::floor(y+1.2f));by>=int(std::floor(y-1.5f))-1;--by){
-                Block block=Get(bx,by,bz);
+                Block block=BodyMaterial(bx,by,bz);
                 if(!IsSolid(block))continue;
                 float surface=by+BlockSurface(block,x-bx,z-bz);
                 if(surface>d->y+1.2f||surface<d->y-1.5f)continue;
@@ -800,7 +801,7 @@ void VoxelWorld::StepDragons(float seconds,std::optional<std::array<float,3>> ri
             Drop({n.x,n.y,n.z},DragonHatchItem(n.kind));
         }else if((n.remaining-=dt)>0||!PlayerMotion::ClearBody(*this,n.x+.5f,n.y,n.z+.5f,.38f,1.f)){
             n.remaining=std::max(0.f,n.remaining);++i;continue;
-        }else AddDragon(HatchBreed(n.kind),n.x+.5f,float(n.y),n.z+.5f,n.kind<DragonCount?-1:n.kind-DragonCount+1,true);
+        }else AddDragon(HatchBreed(n.kind),n.x+.5f,float(n.y),n.z+.5f,StingerVariantEgg(n.kind)?n.kind-FirstStingerHatch+1:-1,true);
         nests.erase(nests.begin()+i);
     }
     dragonSearch_-=dt;
@@ -881,7 +882,7 @@ void VoxelWorld::StepDragons(float seconds,std::optional<std::array<float,3>> ri
         bool launch=ridden?(riderInput.launch||runLaunch):controlled?(chaseInAir||(follow&&(ownerDistance>16||ownerHigh))):d.travelTime==0;
         if(d.travel==DragonTravel::Ground&&DragonBreeds[d.breed].flies&&d.age>=12&&launch){
             int bx=int(std::floor(d.x)),by=int(std::floor(d.y-.01f)),bz=int(std::floor(d.z));
-            auto support=Get(bx,by,bz);
+            auto support=BodyMaterial(bx,by,bz);
             bool standing=IsSolid(support)&&std::abs(by+BlockSurface(support,d.x-bx,d.z-bz)-d.y)<.06f;
             if(standing&&PlayerMotion::ClearBody(*this,d.x,d.y+1,d.z,d.BodyRadius(),d.BodyHeight())){
                 d.travel=DragonTravel::Climbing;d.travelTime=Dragon::ClimbTime+.80f*d.BeatPeriod();
@@ -1132,10 +1133,10 @@ void VoxelWorld::StepDragons(float seconds,std::optional<std::array<float,3>> ri
             if(controlled||Explored(x,z)){
                 d.groundY=RainSurface(x,z,floor);
                 const bool indoors=d.groundY>d.y+d.BodyHeight();
-                if(indoors){
-                    int y=int(std::floor(d.y));
-                    while(y>FloorY()&&!IsSolid(Get(x,y,z)))--y;
-                    d.groundY=y+BlockSurface(Get(x,y,z),.5f,.5f);
+                if(indoors||IsCanopy(floor)){
+                    int y=indoors?int(std::floor(d.y)):int(std::ceil(d.groundY))-1;
+                    while(y>FloorY()&&!IsSolid(BodyMaterial(x,y,z))&&!Water(x,y,z)&&!Lava({x,y,z}))--y;
+                    d.groundY=y+std::max({BlockSurface(BodyMaterial(x,y,z),.5f,.5f),WaterHeight(x,y,z),LavaHeight({x,y,z})});
                 }
             }
         }
@@ -1304,7 +1305,7 @@ void VoxelWorld::StepDragons(float seconds,std::optional<std::array<float,3>> ri
             int bx=int(std::floor(nx)),bz=int(std::floor(nz)),by=int(std::floor(d.y+.6f));
             float support=float(FloorY());
             for(int y=by;y>=std::max(FloorY(),int(std::floor(ny))-2);--y){
-                auto b=Get(bx,y,bz);
+                auto b=BodyMaterial(bx,y,bz);
                 if(IsSolid(b)){support=y+BlockSurface(b,nx-bx,nz-bz);break;}
             }
             if(support<=d.y+.61f&&ny<=support){ny=support;d.vy=0;}
@@ -1371,7 +1372,7 @@ void VoxelWorld::StepDragons(float seconds,std::optional<std::array<float,3>> ri
             auto footbed=[&](float dx,float dz){
                 float x=d.x+dx,z=d.z+dz;int bx=int(std::floor(x)),bz=int(std::floor(z));
                 for(int y=int(std::floor(d.y+.48f));y>=int(std::floor(d.y))-2;--y){
-                    auto b=Get(bx,y,bz);if(IsSolid(b))return std::clamp(y+BlockSurface(b,x-bx,z-bz),d.y-1.f,d.y+.6f);
+                    auto b=BodyMaterial(bx,y,bz);if(IsSolid(b))return std::clamp(y+BlockSurface(b,x-bx,z-bz),d.y-1.f,d.y+.6f);
                 }
                 return d.y-1.f;
             };

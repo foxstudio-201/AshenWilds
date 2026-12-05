@@ -39,8 +39,8 @@ DragonTerrainPatch::DragonTerrainPatch(const VoxelWorld& world,BoundingBox bound
         column.clear();
         bool shaped=false,solid=false;
         for(int y=low;y<=high;++y){
-            Block block=world.Get(x,y,z);
-            column.push_back(block);shaped|=IsStair(block);solid|=IsSolid(block);
+            Block block=world.BodyMaterial(x,y,z);
+            column.push_back(block);shaped|=IsStair(block)||VerticalSlab(block);solid|=IsSolid(block);
         }
         if(!solid)continue;
         const int divisions=shaped?2:1;
@@ -52,7 +52,7 @@ DragonTerrainPatch::DragonTerrainPatch(const VoxelWorld& world,BoundingBox bound
                 auto block=column[y-low];if(!IsSolid(block))continue;
                 float bottom=y+BlockBottom(block,u+.5f*step,v+.5f*step);
                 float top=y+BlockSurface(block,u+.5f*step,v+.5f*step);
-                if(top<=bounds.min.y+.0001f)continue;
+                if(top<=bottom||top<=bounds.min.y+.0001f)continue;
                 if(solids_.size()>first&&solids_.back().max.y==bottom)solids_.back().max.y=top;
                 else solids_.push_back({{x+u,bottom,z+v},{x+u+step,top,z+v+step}});
                 highest_=std::max(highest_,top);

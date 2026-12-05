@@ -25,7 +25,7 @@ public:
     static constexpr size_t PlasmaLightSlot=12;
     using LocalLights=std::array<Vector4,PlasmaLightSlot+2>;
     static Shader LoadWorldShader(const char* vertexPath,const char* fragmentPath);
-    void BindPointShadows(Shader shader,int quality,int filter) const;
+    void BindPointShadows(Shader shader,const GraphicsSettings& settings) const;
     Vector3 FogColor()const{return atmosphere_;}
     Vector2 FogRange()const{return fogRange_;}
     Vector4 ShadowSource() const {return shadowSource_;}
@@ -35,10 +35,10 @@ public:
     using GeometryPass = std::function<void(Shader shader,Pass pass)>;
     using WaterGeometry = std::function<void(Shader)>;
     void RenderView(float time,const GraphicsSettings& settings,const Camera3D& viewCamera,
-                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false,const std::function<void()>& bloomOnly={});
+                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false,const std::function<void()>& bloomOnly={},const std::function<void(bool)>& kilnSmoke={});
     HardwareFX& Hardware(){return hardware_;}
     void ResetTravelerPose() { travelerAnimator_.Reset(); }
-    void PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float bodyYaw,float headYaw,float pitch,bool rightHeld=false,bool leftHeld=false);
+    void PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float bodyYaw,float headYaw,float pitch,bool rightHeld=false,bool leftHeld=false,const wilds::VoxelWorld* ground=nullptr,const Vector3* forgeHand=nullptr);
     void BeginRagdoll(Vector3 feet,float yaw);
     void StepRagdoll(const wilds::VoxelWorld& world,float dt,float time);
     std::array<SoleContact,2> FeetOnGround(Vector3 feet,float yaw) const;
@@ -134,7 +134,8 @@ private:
     Camera3D camera_{};
     Camera3D shadowNearCamera_{};
     Camera3D shadowFarCamera_{};
-    RenderTexture2D sceneTarget_{},opaqueCopy_{};
+    RenderTexture2D sceneTarget_{},opaqueCopy_{},smokeTarget_{};
+    bool smokeHasDepth_=false;
     std::array<RenderTexture2D,2> waterMirrors_{};
     std::array<float,2> mirrorHeights_{-10000.f,-10000.f};
     bool copyHasDepth_=false;

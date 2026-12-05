@@ -40,8 +40,8 @@ void separate(const VoxelWorld& w,BodyContact a,BodyContact b,float share){
         body.x+=dx*distance;body.z+=dz*distance;return std::abs(distance);
     };
     float first=push(a,-depth*share);
-    float second=push(b,depth-first);
-    if(depth-first-second>.0002f)push(a,-(depth-first-second));
+    float second=share<1.f?push(b,depth-first):0.f;
+    if(share>0.f&&share<1.f&&depth-first-second>.0002f)push(a,-(depth-first-second));
 }
 BodyContact body(Goblin& g){return {g.x,g.y,g.z,Goblin::Radius,Goblin::Height};}
 uint32_t roll(Goblin& g){g.random=1664525u*g.random+1013904223u;return g.random>>8;}
@@ -62,8 +62,8 @@ bool ground(const VoxelWorld& w,float x,float z,float from,float& height,bool al
     int ix=cell(x),iz=cell(z);
     if(!w.Explored(ix,iz))return false;
     for(int y=cell(from+1.02f);y>=std::max(w.FloorY(),cell(from)-3);--y){
-        Block b=w.Get(ix,y,iz);
-        if(b==TerrainLava||IsCanopy(b))return false;
+        Block b=w.BodyMaterial(ix,y,iz);
+        if(b==TerrainLava)return false;
         bool wet=w.Water(ix,y,iz)>0;
         if(wet&&!allowWater)return false;
         if(!IsSolid(b)&&!wet)continue;
@@ -71,7 +71,7 @@ bool ground(const VoxelWorld& w,float x,float z,float from,float& height,bool al
         if(height>from+1.02f||height<from-2.1f)return false;
         for(float dy:{.09f,.84f,1.51f}){
             float v=height+dy;
-            auto solid=w.Get(ix,cell(v),iz);
+            auto solid=w.BodyMaterial(ix,cell(v),iz);
             if(solid==TerrainLava||(IsSolid(solid)&&v-cell(v)>=BlockBottom(solid,x-ix,z-iz)&&v-cell(v)<BlockSurface(solid,x-ix,z-iz)))return false;
         }
         return true;
@@ -179,6 +179,11 @@ bool VoxelWorld::UseSpawnEgg(Block item,Cell space){
     if(!egg||!Inside(space.x,space.y,space.z)||!Explored(space.x,space.z))return false;
     auto& held=player.belt[player.selected];
     if(held.type!=item||(recipe.mode!=Mode::Creative&&held.amount<=0))return false;
+    if(egg->species!=MobSpecies::Goblin){
+        if(!HatchFishItem(egg->species,space))return false;
+        if(recipe.mode!=Mode::Creative&&--held.amount==0)held={};
+        return true;
+    }
     float x=space.x+.5f,z=space.z+.5f,y;
     if(!ground(*this,x,z,float(space.y),y,false)||y>space.y+.01f||y<space.y-1.01f)return false;
     if(!PlayerMotion::ClearBody(*this,x,y,z,Goblin::Radius,Goblin::Height)||
@@ -281,7 +286,7 @@ bool VoxelWorld::TouchesGoblin(float x,float y,float z,float radius,float height
 void VoxelWorld::ResolvePlayerContacts(){
     if(player.health<=0)return;
     BodyContact traveler{player.x,player.y,player.z,PlayerMotion::BodyRadius,player.Height()};
-    for(auto& g:goblins)separate(*this,traveler,body(g),.44f);
+    for(auto& g:goblins)separate(*this,traveler,body(g),player.forging?0.f:.44f);
 }
 
 void VoxelWorld::ChoosePackAttackers(float dt){
@@ -330,7 +335,7 @@ void VoxelWorld::StepGoblins(float delta,const GoblinEyes& eyes){
             g.fallSpeed=std::max(g.fallSpeed-14.f*dt,-12.f);
             float next=std::max(float(FloorY()+1),g.y+g.fallSpeed*dt);
             int x=cell(g.x),z=cell(g.z),y=cell(next);
-            auto support=Get(x,y,z);
+            auto support=BodyMaterial(x,y,z);
             if(IsSolid(support))next=std::max(next,y+BlockSurface(support,g.x-x,g.z-z));
             g.y=std::min(g.y,next);
         }else g.fallSpeed=0;
@@ -480,7 +485,7 @@ void VoxelWorld::ResolveDragonContacts(){
     std::sort(near.begin(),near.end(),[](auto a,auto b){return a->x<b->x;});
     for(size_t i=0;i<near.size();++i){
         auto& d=*near[i];BodyContact hull{d.x,d.y,d.z,d.BodyRadius(),d.BodyHeight()};
-        if(d.id!=mountedDragon&&!mountedDragon)separate(*this,hull,{player.x,player.y,player.z,PlayerMotion::BodyRadius,player.Height()},.10f);
+        if(d.id!=mountedDragon&&!mountedDragon)separate(*this,hull,{player.x,player.y,player.z,PlayerMotion::BodyRadius,player.Height()},player.forging?1.f:.10f);
         for(auto& g:goblins)if(g.health>0)separate(*this,hull,body(g),.15f);
         for(auto& [id,a]:animals)if(a.health>0)separate(*this,hull,{a.x,a.y,a.z,.4f,1.1f},.18f);
         for(size_t j=i+1;j<near.size();++j){

@@ -18,6 +18,8 @@ public:
     void Face(std::vector<Transform>& pose, float time, float dt, Vector2 gaze);
     int MouthFrame() const {return features_[4]>.023f?2:features_[4]>.003f?1:0;}
     void Body(std::vector<Transform>& pose,bool female,const std::array<float,2>& sizes,float dt,float yaw);
+    void PlaceRightHand(std::vector<Transform>& pose,Vector3 wrist) const;
+    void GroundLegs(std::vector<Transform>& pose,float floor,float dt,const std::function<float(Vector3)>& surface);
     void Contacts(std::vector<Transform>& pose, const std::string& clip,
                   const std::function<float(Vector3)>& surface);
     std::array<SoleContact,2> Soles(const std::vector<Transform>& pose) const;
@@ -28,6 +30,7 @@ private:
     struct Probe { int bone; Vector3 local; };
     struct Limb { int upper=-1, middle=-1, end=-1; std::vector<Probe> sole;Vector2 size{.18f,.26f}; };
     std::array<Limb,4> limbs_;
+    std::array<float,2> supportOffset_{};
     std::vector<std::vector<int>> branches_;
     std::vector<Matrix> inverseBind_, skinMatrices_, normalMatrices_;
     std::vector<Probe> headHull_;
@@ -45,6 +48,6 @@ private:
     float manualBlink_=1;
     std::array<float,5> features_{};
     void Rotate(Pose& pose, int root, Quaternion change) const;
-    void Reach(Pose& pose, const Limb& limb, Vector3 target, Vector3 pole) const;
+    void Reach(Pose& pose, const Limb& limb, Vector3 target, Vector3 pole,bool knee=false) const;
     static Vector3 Point(const Pose& pose, const Probe& point);
 };

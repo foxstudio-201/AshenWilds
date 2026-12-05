@@ -1,0 +1,345 @@
+Asset	Dynamic Surroundings source (relative to sounds/)
+blocks/stone/walk1.ogg	footsteps/stone/stone_walk1.ogg
+blocks/stone/run1.ogg	footsteps/stone/stone_run1.ogg
+blocks/stone/hit1.ogg	footsteps/concrete/concrete_walk1.ogg
+blocks/stone/break1.ogg	ambient/underground/smallslide1.ogg, footsteps/concrete/concrete_walk1.ogg
+blocks/stone/place1.ogg	footsteps/concrete/concrete_walk1.ogg, footsteps/stone/stone_walk1.ogg
+blocks/stone/walk2.ogg	footsteps/stone/stone_walk10.ogg
+blocks/stone/run2.ogg	footsteps/stone/stone_run10.ogg
+blocks/stone/hit2.ogg	footsteps/concrete/concrete_walk10.ogg
+blocks/stone/break2.ogg	ambient/underground/smallslide2.ogg, footsteps/concrete/concrete_walk10.ogg
+blocks/stone/place2.ogg	footsteps/concrete/concrete_walk10.ogg, footsteps/stone/stone_walk10.ogg
+blocks/stone/walk3.ogg	footsteps/stone/stone_walk11.ogg
+blocks/stone/run3.ogg	footsteps/stone/stone_run11.ogg
+blocks/stone/hit3.ogg	footsteps/concrete/concrete_walk11.ogg
+blocks/stone/break3.ogg	ambient/underground/smallslide3.ogg, footsteps/concrete/concrete_walk11.ogg
+blocks/stone/place3.ogg	footsteps/concrete/concrete_walk11.ogg, footsteps/stone/stone_walk11.ogg
+blocks/masonry/walk1.ogg	footsteps/marble/marble_walk1.ogg
+blocks/masonry/run1.ogg	footsteps/marble/marble_run1.ogg
+blocks/masonry/hit1.ogg	footsteps/marble/marble_wander1.ogg
+blocks/masonry/break1.ogg	footsteps/gravel/gravel_land1.ogg, footsteps/marble/marble_wander1.ogg
+blocks/masonry/place1.ogg	footsteps/marble/marble_walk1.ogg, footsteps/marble/marble_wander1.ogg
+blocks/masonry/walk2.ogg	footsteps/marble/marble_walk10.ogg
+blocks/masonry/run2.ogg	footsteps/marble/marble_run10.ogg
+blocks/masonry/hit2.ogg	footsteps/marble/marble_wander2.ogg
+blocks/masonry/break2.ogg	footsteps/gravel/gravel_land2.ogg, footsteps/marble/marble_wander2.ogg
+blocks/masonry/place2.ogg	footsteps/marble/marble_walk10.ogg, footsteps/marble/marble_wander2.ogg
+blocks/masonry/walk3.ogg	footsteps/marble/marble_walk11.ogg
+blocks/masonry/run3.ogg	footsteps/marble/marble_run11.ogg
+blocks/masonry/hit3.ogg	footsteps/marble/marble_wander3.ogg
+blocks/masonry/break3.ogg	footsteps/gravel/gravel_land1.ogg, footsteps/marble/marble_wander3.ogg
+blocks/masonry/place3.ogg	footsteps/marble/marble_walk11.ogg, footsteps/marble/marble_wander3.ogg
+blocks/gravel/walk1.ogg	footsteps/gravel/gravel_walk1.ogg
+blocks/gravel/run1.ogg	footsteps/gravel/gravel_run1.ogg
+blocks/gravel/hit1.ogg	footsteps/gravel/gravel_land1.ogg
+blocks/gravel/break1.ogg	footsteps/gravel/gravel_land1.ogg, footsteps/gravel/gravel_wander1.ogg
+blocks/gravel/place1.ogg	footsteps/gravel/gravel_land1.ogg, footsteps/gravel/gravel_walk1.ogg
+blocks/gravel/walk2.ogg	footsteps/gravel/gravel_walk10.ogg
+blocks/gravel/run2.ogg	footsteps/gravel/gravel_run10.ogg
+blocks/gravel/hit2.ogg	footsteps/gravel/gravel_land2.ogg
+blocks/gravel/break2.ogg	footsteps/gravel/gravel_land2.ogg, footsteps/gravel/gravel_wander2.ogg
+blocks/gravel/place2.ogg	footsteps/gravel/gravel_land2.ogg, footsteps/gravel/gravel_walk10.ogg
+blocks/gravel/walk3.ogg	footsteps/gravel/gravel_walk11.ogg
+blocks/gravel/run3.ogg	footsteps/gravel/gravel_run11.ogg
+blocks/gravel/hit3.ogg	footsteps/gravel/gravel_land1.ogg
+blocks/gravel/break3.ogg	footsteps/gravel/gravel_land1.ogg, footsteps/gravel/gravel_wander3.ogg
+blocks/gravel/place3.ogg	footsteps/gravel/gravel_land1.ogg, footsteps/gravel/gravel_walk11.ogg
+blocks/earth/walk1.ogg	footsteps/dirt/dirt_walk1.ogg
+blocks/earth/run1.ogg	footsteps/dirt/dirt_run1.ogg
+blocks/earth/hit1.ogg	footsteps/dirt/dirt_land1.ogg
+blocks/earth/break1.ogg	footsteps/dirt/dirt_land1.ogg, footsteps/dirt/dirt_wander1.ogg
+blocks/earth/place1.ogg	footsteps/dirt/dirt_land1.ogg, footsteps/dirt/dirt_walk1.ogg
+blocks/earth/walk2.ogg	footsteps/dirt/dirt_walk10.ogg
+blocks/earth/run2.ogg	footsteps/dirt/dirt_run10.ogg
+blocks/earth/hit2.ogg	footsteps/dirt/dirt_land2.ogg
+blocks/earth/break2.ogg	footsteps/dirt/dirt_land2.ogg, footsteps/dirt/dirt_wander2.ogg
+blocks/earth/place2.ogg	footsteps/dirt/dirt_land2.ogg, footsteps/dirt/dirt_walk10.ogg
+blocks/earth/walk3.ogg	footsteps/dirt/dirt_walk11.ogg
+blocks/earth/run3.ogg	footsteps/dirt/dirt_run11.ogg
+blocks/earth/hit3.ogg	footsteps/dirt/dirt_land3.ogg
+blocks/earth/break3.ogg	footsteps/dirt/dirt_land3.ogg, footsteps/dirt/dirt_wander3.ogg
+blocks/earth/place3.ogg	footsteps/dirt/dirt_land3.ogg, footsteps/dirt/dirt_walk11.ogg
+blocks/grass/walk1.ogg	footsteps/grass/grass_walk1.ogg
+blocks/grass/run1.ogg	footsteps/grass/grass_run1.ogg
+blocks/grass/hit1.ogg	footsteps/dirt/dirt_land1.ogg
+blocks/grass/break1.ogg	footsteps/dirt/dirt_land1.ogg, footsteps/grass/grass_wander1.ogg
+blocks/grass/place1.ogg	footsteps/dirt/dirt_land1.ogg, footsteps/grass/grass_walk1.ogg
+blocks/grass/walk2.ogg	footsteps/grass/grass_walk10.ogg
+blocks/grass/run2.ogg	footsteps/grass/grass_run2.ogg
+blocks/grass/hit2.ogg	footsteps/dirt/dirt_land2.ogg
+blocks/grass/break2.ogg	footsteps/dirt/dirt_land2.ogg, footsteps/grass/grass_wander2.ogg
+blocks/grass/place2.ogg	footsteps/dirt/dirt_land2.ogg, footsteps/grass/grass_walk10.ogg
+blocks/grass/walk3.ogg	footsteps/grass/grass_walk2.ogg
+blocks/grass/run3.ogg	footsteps/grass/grass_run3.ogg
+blocks/grass/hit3.ogg	footsteps/dirt/dirt_land3.ogg
+blocks/grass/break3.ogg	footsteps/dirt/dirt_land3.ogg, footsteps/grass/grass_wander3.ogg
+blocks/grass/place3.ogg	footsteps/dirt/dirt_land3.ogg, footsteps/grass/grass_walk2.ogg
+blocks/wood/walk1.ogg	footsteps/wood/wood_walk1.ogg
+blocks/wood/run1.ogg	footsteps/deckwood/deckwood_run1.ogg
+blocks/wood/hit1.ogg	footsteps/bluntwood/bluntwood_walk1.ogg
+blocks/wood/break1.ogg	footsteps/bluntwood/bluntwood_walk1.ogg, footsteps/squeakywood/squeakywood_wander1.ogg
+blocks/wood/place1.ogg	footsteps/bluntwood/bluntwood_walk1.ogg, footsteps/wood/wood_walk1.ogg
+blocks/wood/walk2.ogg	footsteps/wood/wood_walk10.ogg
+blocks/wood/run2.ogg	footsteps/deckwood/deckwood_run10.ogg
+blocks/wood/hit2.ogg	footsteps/bluntwood/bluntwood_walk10.ogg
+blocks/wood/break2.ogg	footsteps/bluntwood/bluntwood_walk10.ogg, footsteps/squeakywood/squeakywood_wander2.ogg
+blocks/wood/place2.ogg	footsteps/bluntwood/bluntwood_walk10.ogg, footsteps/wood/wood_walk10.ogg
+blocks/wood/walk3.ogg	footsteps/wood/wood_walk11.ogg
+blocks/wood/run3.ogg	footsteps/deckwood/deckwood_run11.ogg
+blocks/wood/hit3.ogg	footsteps/bluntwood/bluntwood_walk11.ogg
+blocks/wood/break3.ogg	footsteps/bluntwood/bluntwood_walk11.ogg, footsteps/squeakywood/squeakywood_wander3.ogg
+blocks/wood/place3.ogg	footsteps/bluntwood/bluntwood_walk11.ogg, footsteps/wood/wood_walk11.ogg
+blocks/metal/walk1.ogg	footsteps/metalbar/metalbar_walk1.ogg
+blocks/metal/run1.ogg	footsteps/metalbar/metalbar_run1.ogg
+blocks/metal/hit1.ogg	footsteps/metalbar/metalbar_land1.ogg
+blocks/metal/break1.ogg	footsteps/metalbar/metalbar_land1.ogg, footsteps/metalbox/metalbox_wander1.ogg
+blocks/metal/place1.ogg	footsteps/metalbar/metalbar_land1.ogg, footsteps/metalbar/metalbar_walk1.ogg
+blocks/metal/walk2.ogg	footsteps/metalbar/metalbar_walk10.ogg
+blocks/metal/run2.ogg	footsteps/metalbar/metalbar_run10.ogg
+blocks/metal/hit2.ogg	footsteps/metalbar/metalbar_land1.ogg
+blocks/metal/break2.ogg	footsteps/metalbar/metalbar_land1.ogg, footsteps/metalbox/metalbox_wander2.ogg
+blocks/metal/place2.ogg	footsteps/metalbar/metalbar_land1.ogg, footsteps/metalbar/metalbar_walk10.ogg
+blocks/metal/walk3.ogg	footsteps/metalbar/metalbar_walk11.ogg
+blocks/metal/run3.ogg	footsteps/metalbar/metalbar_run11.ogg
+blocks/metal/hit3.ogg	footsteps/metalbar/metalbar_land1.ogg
+blocks/metal/break3.ogg	footsteps/metalbar/metalbar_land1.ogg, footsteps/metalbox/metalbox_wander3.ogg
+blocks/metal/place3.ogg	footsteps/metalbar/metalbar_land1.ogg, footsteps/metalbar/metalbar_walk11.ogg
+blocks/ice/walk1.ogg	footsteps/muffledice/muffledice_walk1.ogg
+blocks/ice/run1.ogg	footsteps/weakice/weakice_walk1.ogg
+blocks/ice/hit1.ogg	footsteps/weakice/weakice_walk1.ogg
+blocks/ice/break1.ogg	ambient/ice/crack1.ogg, footsteps/weakice/weakice_walk1.ogg
+blocks/ice/place1.ogg	footsteps/muffledice/muffledice_walk1.ogg, footsteps/weakice/weakice_walk1.ogg
+blocks/ice/walk2.ogg	footsteps/muffledice/muffledice_walk10.ogg
+blocks/ice/run2.ogg	footsteps/weakice/weakice_walk10.ogg
+blocks/ice/hit2.ogg	footsteps/weakice/weakice_walk10.ogg
+blocks/ice/break2.ogg	ambient/ice/crack2.ogg, footsteps/weakice/weakice_walk10.ogg
+blocks/ice/place2.ogg	footsteps/muffledice/muffledice_walk10.ogg, footsteps/weakice/weakice_walk10.ogg
+blocks/ice/walk3.ogg	footsteps/muffledice/muffledice_walk2.ogg
+blocks/ice/run3.ogg	footsteps/weakice/weakice_walk2.ogg
+blocks/ice/hit3.ogg	footsteps/weakice/weakice_walk2.ogg
+blocks/ice/break3.ogg	ambient/ice/crack3.ogg, footsteps/weakice/weakice_walk2.ogg
+blocks/ice/place3.ogg	footsteps/muffledice/muffledice_walk2.ogg, footsteps/weakice/weakice_walk2.ogg
+blocks/glass/walk1.ogg	footsteps/glass/glass_hard1.ogg
+blocks/glass/run1.ogg	footsteps/armor/crystal_run1.ogg
+blocks/glass/hit1.ogg	footsteps/glass/glass_hit1.ogg
+blocks/glass/break1.ogg	ambient/ice/crack1.ogg, footsteps/glass/glass_hit1.ogg
+blocks/glass/place1.ogg	footsteps/glass/glass_hard1.ogg, footsteps/glass/glass_hit1.ogg
+blocks/glass/walk2.ogg	footsteps/glass/glass_hard1.ogg
+blocks/glass/run2.ogg	footsteps/armor/crystal_run2.ogg
+blocks/glass/hit2.ogg	footsteps/glass/glass_hit2.ogg
+blocks/glass/break2.ogg	ambient/ice/crack2.ogg, footsteps/glass/glass_hit2.ogg
+blocks/glass/place2.ogg	footsteps/glass/glass_hard1.ogg, footsteps/glass/glass_hit2.ogg
+blocks/glass/walk3.ogg	footsteps/glass/glass_hard1.ogg
+blocks/glass/run3.ogg	footsteps/armor/crystal_run3.ogg
+blocks/glass/hit3.ogg	footsteps/glass/glass_hit1.ogg
+blocks/glass/break3.ogg	ambient/ice/crack3.ogg, footsteps/glass/glass_hit1.ogg
+blocks/glass/place3.ogg	footsteps/glass/glass_hard1.ogg, footsteps/glass/glass_hit1.ogg
+blocks/leaves/walk1.ogg	footsteps/leaves/leaves_through1.ogg
+blocks/leaves/run1.ogg	footsteps/brush/brush_through1.ogg
+blocks/leaves/hit1.ogg	footsteps/leaves/leaves_through1.ogg
+blocks/leaves/break1.ogg	footsteps/brush/brush_through1.ogg, footsteps/leaves/leaves_through1.ogg
+blocks/leaves/place1.ogg	footsteps/leaves/leaves_through1.ogg
+blocks/leaves/walk2.ogg	footsteps/leaves/leaves_through2.ogg
+blocks/leaves/run2.ogg	footsteps/brush/brush_through10.ogg
+blocks/leaves/hit2.ogg	footsteps/leaves/leaves_through2.ogg
+blocks/leaves/break2.ogg	footsteps/brush/brush_through10.ogg, footsteps/leaves/leaves_through2.ogg
+blocks/leaves/place2.ogg	footsteps/leaves/leaves_through2.ogg
+blocks/leaves/walk3.ogg	footsteps/leaves/leaves_through3.ogg
+blocks/leaves/run3.ogg	footsteps/brush/brush_through11.ogg
+blocks/leaves/hit3.ogg	footsteps/leaves/leaves_through3.ogg
+blocks/leaves/break3.ogg	footsteps/brush/brush_through11.ogg, footsteps/leaves/leaves_through3.ogg
+blocks/leaves/place3.ogg	footsteps/leaves/leaves_through3.ogg
+blocks/mud/walk1.ogg	footsteps/mud/mud_walk1.ogg
+blocks/mud/run1.ogg	footsteps/quicksand/quicksand_walk1.ogg
+blocks/mud/hit1.ogg	footsteps/wet_slap/slap1.ogg
+blocks/mud/break1.ogg	footsteps/mud/mud_wander1.ogg, footsteps/wet_slap/slap1.ogg
+blocks/mud/place1.ogg	footsteps/mud/mud_walk1.ogg, footsteps/wet_slap/slap1.ogg
+blocks/mud/walk2.ogg	footsteps/mud/mud_walk2.ogg
+blocks/mud/run2.ogg	footsteps/quicksand/quicksand_walk10.ogg
+blocks/mud/hit2.ogg	footsteps/wet_slap/slap2.ogg
+blocks/mud/break2.ogg	footsteps/mud/mud_wander2.ogg, footsteps/wet_slap/slap2.ogg
+blocks/mud/place2.ogg	footsteps/mud/mud_walk2.ogg, footsteps/wet_slap/slap2.ogg
+blocks/mud/walk3.ogg	footsteps/mud/mud_walk3.ogg
+blocks/mud/run3.ogg	footsteps/quicksand/quicksand_walk11.ogg
+blocks/mud/hit3.ogg	footsteps/wet_slap/slap3.ogg
+blocks/mud/break3.ogg	footsteps/mud/mud_wander3.ogg, footsteps/wet_slap/slap3.ogg
+blocks/mud/place3.ogg	footsteps/mud/mud_walk3.ogg, footsteps/wet_slap/slap3.ogg
+blocks/sand/walk1.ogg	footsteps/sand/sand_walk1.ogg
+blocks/sand/run1.ogg	footsteps/sand/sand_run1.ogg
+blocks/sand/hit1.ogg	footsteps/sand/sand_walk1.ogg
+blocks/sand/break1.ogg	ambient/steve/craftsand1.ogg, footsteps/sand/sand_walk1.ogg
+blocks/sand/place1.ogg	footsteps/sand/sand_walk1.ogg
+blocks/sand/walk2.ogg	footsteps/sand/sand_walk10.ogg
+blocks/sand/run2.ogg	footsteps/sand/sand_run10.ogg
+blocks/sand/hit2.ogg	footsteps/sand/sand_walk10.ogg
+blocks/sand/break2.ogg	ambient/steve/craftsand2.ogg, footsteps/sand/sand_walk10.ogg
+blocks/sand/place2.ogg	footsteps/sand/sand_walk10.ogg
+blocks/sand/walk3.ogg	footsteps/sand/sand_walk11.ogg
+blocks/sand/run3.ogg	footsteps/sand/sand_run11.ogg
+blocks/sand/hit3.ogg	footsteps/sand/sand_walk11.ogg
+blocks/sand/break3.ogg	ambient/steve/craftsand1.ogg, footsteps/sand/sand_walk11.ogg
+blocks/sand/place3.ogg	footsteps/sand/sand_walk11.ogg
+blocks/snow/walk1.ogg	footsteps/snow/snow_walk1.ogg
+blocks/snow/run1.ogg	footsteps/snow/snow_run1.ogg
+blocks/snow/hit1.ogg	footsteps/snow/snow_wander1.ogg
+blocks/snow/break1.ogg	footsteps/snow/snow_run1.ogg, footsteps/snow/snow_wander1.ogg
+blocks/snow/place1.ogg	footsteps/snow/snow_walk1.ogg, footsteps/snow/snow_wander1.ogg
+blocks/snow/walk2.ogg	footsteps/snow/snow_walk10.ogg
+blocks/snow/run2.ogg	footsteps/snow/snow_run10.ogg
+blocks/snow/hit2.ogg	footsteps/snow/snow_wander2.ogg
+blocks/snow/break2.ogg	footsteps/snow/snow_run10.ogg, footsteps/snow/snow_wander2.ogg
+blocks/snow/place2.ogg	footsteps/snow/snow_walk10.ogg, footsteps/snow/snow_wander2.ogg
+blocks/snow/walk3.ogg	footsteps/snow/snow_walk11.ogg
+blocks/snow/run3.ogg	footsteps/snow/snow_run11.ogg
+blocks/snow/hit3.ogg	footsteps/snow/snow_wander3.ogg
+blocks/snow/break3.ogg	footsteps/snow/snow_run11.ogg, footsteps/snow/snow_wander3.ogg
+blocks/snow/place3.ogg	footsteps/snow/snow_walk11.ogg, footsteps/snow/snow_wander3.ogg
+blocks/water/walk1.ogg	footsteps/water/water_wander1.ogg
+blocks/water/run1.ogg	footsteps/water/water_through1.ogg
+blocks/water/hit1.ogg	footsteps/wet_slap/slap1.ogg
+blocks/water/break1.ogg	footsteps/water/water_through1.ogg, footsteps/wet_slap/slap1.ogg
+blocks/water/place1.ogg	footsteps/water/water_wander1.ogg, footsteps/wet_slap/slap1.ogg
+blocks/water/walk2.ogg	footsteps/water/water_wander2.ogg
+blocks/water/run2.ogg	footsteps/water/water_through10.ogg
+blocks/water/hit2.ogg	footsteps/wet_slap/slap2.ogg
+blocks/water/break2.ogg	footsteps/water/water_through10.ogg, footsteps/wet_slap/slap2.ogg
+blocks/water/place2.ogg	footsteps/water/water_wander2.ogg, footsteps/wet_slap/slap2.ogg
+blocks/water/walk3.ogg	footsteps/water/water_wander3.ogg
+blocks/water/run3.ogg	footsteps/water/water_through11.ogg
+blocks/water/hit3.ogg	footsteps/wet_slap/slap3.ogg
+blocks/water/break3.ogg	footsteps/water/water_through11.ogg, footsteps/wet_slap/slap3.ogg
+blocks/water/place3.ogg	footsteps/water/water_wander3.ogg, footsteps/wet_slap/slap3.ogg
+blocks/lava/walk1.ogg	footsteps/wet_slap/slap1.ogg
+blocks/lava/run1.ogg	footsteps/water/water_through1.ogg
+blocks/lava/hit1.ogg	ambient/miscblocks/hiss1.ogg
+blocks/lava/break1.ogg	ambient/miscblocks/hiss1.ogg
+blocks/lava/place1.ogg	ambient/miscblocks/hiss1.ogg, footsteps/wet_slap/slap1.ogg
+blocks/lava/walk2.ogg	footsteps/wet_slap/slap2.ogg
+blocks/lava/run2.ogg	footsteps/water/water_through10.ogg
+blocks/lava/hit2.ogg	ambient/miscblocks/hiss2.ogg
+blocks/lava/break2.ogg	ambient/miscblocks/hiss2.ogg
+blocks/lava/place2.ogg	ambient/miscblocks/hiss2.ogg, footsteps/wet_slap/slap2.ogg
+blocks/lava/walk3.ogg	footsteps/wet_slap/slap3.ogg
+blocks/lava/run3.ogg	footsteps/water/water_through11.ogg
+blocks/lava/hit3.ogg	ambient/miscblocks/hiss3.ogg
+blocks/lava/break3.ogg	ambient/miscblocks/hiss3.ogg
+blocks/lava/place3.ogg	ambient/miscblocks/hiss3.ogg, footsteps/wet_slap/slap3.ogg
+cues/ui1.ogg	ambient/book/pageflip1.ogg
+cues/ui2.ogg	ambient/book/pageflip2.ogg
+cues/ui3.ogg	ambient/book/pageflip3.ogg
+cues/jump1.ogg	ambient/steve/jump1.ogg
+cues/swing1.ogg	ambient/items/blunt_swing1.ogg
+cues/swing2.ogg	ambient/items/blunt_swing2.ogg
+cues/swing3.ogg	ambient/items/blunt_swing3.ogg
+cues/hurt1.ogg	ambient/miscblocks/breathing1.ogg
+cues/hurt2.ogg	ambient/miscblocks/breathing2.ogg
+cues/brush1.ogg	footsteps/brush/brush_through1.ogg
+cues/brush2.ogg	footsteps/brush/brush_through10.ogg
+cues/brush3.ogg	footsteps/brush/brush_through11.ogg
+cues/petals1.ogg	footsteps/leaves/leaves_through1.ogg
+cues/petals2.ogg	footsteps/leaves/leaves_through2.ogg
+cues/petals3.ogg	footsteps/leaves/leaves_through3.ogg
+cues/splash1.ogg	footsteps/water/water_through1.ogg
+cues/splash2.ogg	footsteps/water/water_through10.ogg
+cues/splash3.ogg	footsteps/water/water_through11.ogg
+cues/stroke1.ogg	items/potion_slosh1.ogg
+cues/stroke2.ogg	items/potion_slosh2.ogg
+cues/stroke3.ogg	items/potion_slosh3.ogg
+cues/hammer1.ogg	ambient/village/anvil1.ogg
+cues/hammer2.ogg	ambient/village/anvil2.ogg
+cues/ignite1.ogg	items/utility_zippo.ogg
+cues/flap1.ogg	items/swoosh1.ogg
+cues/flap2.ogg	items/swoosh2.ogg
+cues/flap3.ogg	items/swoosh3.ogg
+cues/growl1.ogg	ambient/crock/crocodile1.ogg
+cues/growl2.ogg	ambient/crock/crocodile2.ogg
+cues/growl3.ogg	ambient/crock/crocodile3.ogg
+cues/dragonHurt1.ogg	ambient/crock/crocodile1.ogg
+cues/dragonHurt2.ogg	ambient/crock/crocodile2.ogg
+cues/dragonHurt3.ogg	ambient/crock/crocodile3.ogg
+cues/dragonDeath1.ogg	ambient/underground/monster_growl1.ogg
+cues/origin01.ogg	ambient/underground/bigslide1.ogg
+cues/origin02.ogg	ambient/underground/bigslide2.ogg
+cues/origin11.ogg	ambient/underground/smallslide1.ogg
+cues/origin12.ogg	ambient/underground/smallslide2.ogg
+cues/origin13.ogg	ambient/underground/smallslide3.ogg
+cues/origin21.ogg	ambient/ice/crack1.ogg
+cues/origin22.ogg	ambient/ice/crack2.ogg
+cues/origin23.ogg	ambient/ice/crack3.ogg
+cues/origin31.ogg	ambient/weather/thunder1.ogg
+cues/origin32.ogg	ambient/weather/thunder2.ogg
+cues/origin33.ogg	ambient/weather/thunder3.ogg
+cues/thunder1.ogg	ambient/weather/thunder1.ogg
+cues/thunder2.ogg	ambient/weather/thunder2.ogg
+cues/thunder3.ogg	ambient/weather/thunder3.ogg
+cues/thunder4.ogg	ambient/weather/thunder4.ogg
+cues/thunder5.ogg	ambient/weather/thunder5.ogg
+cues/thunder6.ogg	ambient/weather/thunder6.ogg
+cues/pickup.ogg	footsteps/glass/glass_hit1.ogg
+cues/discovery.ogg	footsteps/glass/glass_hit1.ogg
+loops/wind.ogg	ambient/outside/wind.ogg
+loops/gale.ogg	ambient/outside/arctic_wind.ogg
+loops/vortex.ogg	ambient/outside/desert_wind.ogg
+loops/underwater.ogg	ambient/underwater/water.ogg
+loops/plains.ogg	ambient/outside/plains.ogg
+loops/forest.ogg	ambient/outside/forest.ogg
+loops/jungle.ogg	ambient/outside/sparse_jungle.ogg
+loops/marsh.ogg	ambient/outside/bog.ogg
+loops/night.ogg	ambient/outside/crickets.ogg
+loops/shore.ogg	ambient/outside/beach.ogg
+loops/cave.ogg	ambient/underground/ambient.ogg
+loops/river.ogg	ambient/outside/river.ogg
+loops/rain.ogg	ambient/weather/rain_medium1.ogg, ambient/weather/rain_medium2.ogg, ambient/weather/rain_medium3.ogg, ambient/weather/rain_medium4.ogg
+loops/fire.ogg	ambient/miscblocks/hiss1.ogg, ambient/miscblocks/hiss2.ogg, ambient/miscblocks/hiss3.ogg, ambient/miscblocks/hiss4.ogg, footsteps/bluntwood/bluntwood_walk1.ogg, footsteps/bluntwood/bluntwood_walk10.ogg, footsteps/bluntwood/bluntwood_walk11.ogg, footsteps/bluntwood/bluntwood_walk2.ogg, footsteps/bluntwood/bluntwood_walk3.ogg, footsteps/bluntwood/bluntwood_walk4.ogg, footsteps/bluntwood/bluntwood_walk5.ogg, footsteps/bluntwood/bluntwood_walk6.ogg, footsteps/bluntwood/bluntwood_walk7.ogg, footsteps/bluntwood/bluntwood_walk8.ogg, footsteps/bluntwood/bluntwood_walk9.ogg
+environment/birds/bird1.ogg	ambient/birds/bird1.ogg
+environment/birds/bird10.ogg	ambient/birds/bird10.ogg
+environment/birds/bird2.ogg	ambient/birds/bird2.ogg
+environment/birds/bird3.ogg	ambient/birds/bird3.ogg
+environment/birds/woodpecker1.ogg	ambient/birds/woodpecker1.ogg
+environment/birds/woodpecker2.ogg	ambient/birds/woodpecker2.ogg
+environment/birds/woodpecker3.ogg	ambient/birds/woodpecker3.ogg
+environment/birds/woodpecker4.ogg	ambient/birds/woodpecker4.ogg
+environment/owl/owl1.ogg	ambient/owl/owl1.ogg
+environment/owl/owl10.ogg	ambient/owl/owl10.ogg
+environment/owl/owl11.ogg	ambient/owl/owl11.ogg
+environment/owl/owl2.ogg	ambient/owl/owl2.ogg
+environment/birds/red_shouldered_hawk.ogg	ambient/birds/red_shouldered_hawk.ogg
+environment/birds/red_shouldered_hawk2.ogg	ambient/birds/red_shouldered_hawk2.ogg
+environment/birds/red_shouldered_hawk3.ogg	ambient/birds/red_shouldered_hawk3.ogg
+environment/seagulls/seagulls1.ogg	ambient/seagulls/seagulls1.ogg
+environment/seagulls/seagulls2.ogg	ambient/seagulls/seagulls2.ogg
+environment/seagulls/seagulls3.ogg	ambient/seagulls/seagulls3.ogg
+environment/seagulls/seagulls4.ogg	ambient/seagulls/seagulls4.ogg
+environment/birds/loon1.ogg	ambient/birds/loon1.ogg
+environment/birds/loon2.ogg	ambient/birds/loon2.ogg
+environment/birds/loon3.ogg	ambient/birds/loon3.ogg
+environment/birds/loon4.ogg	ambient/birds/loon4.ogg
+environment/frog/croak1.ogg	ambient/frog/croak1.ogg
+environment/frog/croak2.ogg	ambient/frog/croak2.ogg
+environment/frog/croak3.ogg	ambient/frog/croak3.ogg
+environment/frog/bullfrog1.ogg	ambient/frog/bullfrog1.ogg
+environment/frog/bullfrog2.ogg	ambient/frog/bullfrog2.ogg
+environment/frog/bullfrog3.ogg	ambient/frog/bullfrog3.ogg
+environment/frog/bullfrog4.ogg	ambient/frog/bullfrog4.ogg
+environment/insects/grasshopper1.ogg	ambient/insects/grasshopper1.ogg
+environment/insects/bee1.ogg	ambient/insects/bee1.ogg
+environment/primate/primate1.ogg	ambient/primate/primate1.ogg
+environment/primate/primate2.ogg	ambient/primate/primate2.ogg
+environment/primate/primate3.ogg	ambient/primate/primate3.ogg
+environment/primate/primate4.ogg	ambient/primate/primate4.ogg
+environment/coyote/coyote1.ogg	ambient/coyote/coyote1.ogg
+environment/coyote/coyote2.ogg	ambient/coyote/coyote2.ogg
+environment/coyote/coyote3.ogg	ambient/coyote/coyote3.ogg
+environment/coyote/coyote4.ogg	ambient/coyote/coyote4.ogg
+environment/droplets/drop1.ogg	ambient/droplets/drop1.ogg
+environment/droplets/drop2.ogg	ambient/droplets/drop2.ogg
+environment/droplets/drop3.ogg	ambient/droplets/drop3.ogg
+environment/droplets/drop4.ogg	ambient/droplets/drop4.ogg
+environment/birds/turtledove1.ogg	ambient/birds/turtledove1.ogg
+environment/birds/turtledove2.ogg	ambient/birds/turtledove2.ogg
+environment/birds/turtledove3.ogg	ambient/birds/turtledove3.ogg
+loops/pine_forest.ogg	ambient/outside/pine_forest.ogg
+loops/savanna_day.ogg	ambient/outside/savanna_day.ogg
+loops/savanna_night.ogg	ambient/outside/savanna_night.ogg
+loops/ocean.ogg	ambient/outside/ocean.ogg
+loops/deep_crickets.ogg	ambient/outside/deep_crickets.ogg

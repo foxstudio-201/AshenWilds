@@ -9,7 +9,8 @@ uniform mat4 mirrorVP,viewVP,inverseVP,lightNear,lightFar;
 uniform vec3 eye,toLight;
 uniform vec2 resolution;
 uniform float time,daylight;
-uniform int film;
+uniform int film,puddleReflection,waterReflection,cloudShadows;
+uniform float puddleRadius,puddleSharpness,waterSharpness,cloudClock;
 uniform vec2 basinOffset;
 flat in int surfaceTile;
 uniform sampler2D secondMirror;
@@ -44,7 +45,7 @@ float waterCoverage(){
     }
     float ground=.73*basin+.19*basinNoise(twist*p*.94)+.08*basinNoise(p*2.3)+.07;
 
-    float water=wetness*clamp((17.-length(eyeOffset.xz))/3.,0.,1.);
+    float water=wetness*clamp((puddleRadius-length(eyeOffset.xz))/3.,0.,1.);
     float level=mix(.09,.52,water);
     float barrier=2.;
     if((poolEdges&1)!=0)barrier=min(barrier,poolUV.x);
@@ -65,6 +66,7 @@ uniform int submerged,hasDepth;
 uniform vec4 flames[11];
 #include "shadow.glsl"
 #include "caustics.glsl"
+#include "cloud_density.glsl"
 float viewDepth(float depth){return 10./(1000.-depth*999.99);}
 vec2 ripple(vec2 uv){return texture(waves,uv).rg*2.-1.;}
 float sunlight(vec3 offset,vec3 faceNormal){
@@ -75,6 +77,15 @@ float sunlight(vec3 offset,vec3 faceNormal){
     if(any(lessThan(q,vec3(0.)))||any(greaterThan(q,vec3(1.))))return 1.;
     return directVisibility(directionalShadow(shadowFar,lightFar,q,faceNormal));
 }
+vec3 reflectionSample(sampler2D source,vec2 uv){
+    float clarity=film!=0?puddleSharpness:(surfaceTile>=64&&surfaceTile<=66?1.:waterSharpness);
+    if(clarity>=.995)return texture(source,uv).rgb;
+    vec2 px=(1.-clarity)*8./vec2(textureSize(source,0));
+    vec3 accum=texture(source,uv).rgb*4.;
+    accum+=texture(source,clamp(uv+vec2(px.x,0),.002,.998)).rgb+texture(source,clamp(uv-vec2(px.x,0),.002,.998)).rgb;
+    accum+=texture(source,clamp(uv+vec2(0,px.y),.002,.998)).rgb+texture(source,clamp(uv-vec2(0,px.y),.002,.998)).rgb;
+    return accum*.125;
+}
 float reflectionEdge(vec2 uv){
     vec2 edge=min(uv,1.-uv);
     return smoothstep(.002,.018,min(edge.x,edge.y));
@@ -83,7 +94,7 @@ vec3 planarReflection(sampler2D mirror,mat4 projection,float level,vec2 slope,ve
     vec4 h=projection*vec4(pos.x,level,pos.z,1.);
     if(h.w<=0.)return sky;
     vec2 uv=h.xy/h.w*.5+.5+slope*.071;
-    return mix(sky,texture(mirror,clamp(uv,.002,.998)).rgb,reflectionEdge(uv));
+    return mix(sky,reflectionSample(mirror,clamp(uv,.002,.998)),reflectionEdge(uv));
 }
 vec3 reflectedScene(vec3 R,vec2 slope,vec3 sky){
     if(normal.y>.5){
@@ -112,7 +123,7 @@ vec3 reflectedScene(vec3 R,vec2 slope,vec3 sky){
             q=origin+ray*farT;
             uv=q.xy/q.w*.5+.5;
             float hit=q.w-viewDepth(texture(opaqueDepth,uv).r);
-            if(hit<min(.45,.12+farT*.013))return mix(sky,texture(opaqueScene,uv).rgb,reflectionEdge(uv));
+            if(hit<min(.45,.12+farT*.013))return mix(sky,reflectionSample(opaqueScene,uv),reflectionEdge(uv));
             break;
         }
         nearT=t;
@@ -152,7 +163,8 @@ void main(){
         float fresnel=f0+(1.-f0)*pow(1.-clamp(dot(V,N),0.,1.),3.5);
         ice=mix(ice,reflectedScene(R,slope,mix(sky,fogColor,overcast)),fresnel);
         float rim=pow(1.-abs(dot(V,N)),3.);
-        ice+=sunlight(eyeOffset,geometric)*lightVisibility*daylight*pow(max(dot(reflect(-toLight,N),V),0.),145.)*vec3(1.6,1.77,1.85)*(1.-overcast);
+        float cloudLight=cloudShadows!=0?cloudTransmission(pos,toLight,overcast,cloudClock,cloudShadowQuality):1.;
+        ice+=cloudLight*sunlight(eyeOffset,geometric)*lightVisibility*daylight*pow(max(dot(reflect(-toLight,N),V),0.),145.)*vec3(1.6,1.77,1.85)*(1.-overcast);
         ice+=vec3(.68,.87,1.)*(.014+.12*rim)*(.18+daylight+lightning);
         ice+=.24*plasmaRadiance(pos,N,V,3.);
         finalColor=vec4(mix(ice,fogColor,smoothstep(fogNear,fogFar,distance(eye,pos))),1.);
@@ -185,26 +197,30 @@ void main(){
     vec2 behind=clamp(uv+bend*min(thickness,2.)*.52,.001,.999);
     if(hasDepth!=0 && viewDepth(texture(opaqueDepth,behind).r)<z+.008)behind=uv;
     if(hasDepth!=0)thickness=max(0.,viewDepth(texture(opaqueDepth,behind).r)-z)*rayScale;
-    float visibility=sunlight(eyeOffset,geometric);
-    vec3 deep=mix(vec3(.007,.027,.048),vec3(.019,.164,.147),daylight)*mix(1.,mix(.61,1.,visibility),lightVisibility);
+    float cloudLight=cloudShadows!=0?cloudTransmission(pos,toLight,overcast,cloudClock,cloudShadowQuality):1.;
+    float visibility=sunlight(eyeOffset,geometric)*cloudLight;
+    vec3 deep=mix(vec3(.004,.015,.029),vec3(.019,.164,.147),daylight)*mix(1.,mix(.61,1.,visibility),lightVisibility);
     vec3 trans=exp(-vec3(.52,.157,.109)*min(thickness,32.));
     vec3 bed=texture(opaqueScene,behind).rgb;
     if(film==0&&hasDepth!=0&&submerged==0&&top){
         float bedDepth=texture(opaqueDepth,behind).r;
         vec4 hit=inverseVP*vec4(behind*2.-1.,bedDepth*2.-1.,1.);
         vec3 floorPos=hit.xyz/hit.w;
-        float sun=bedDepth<1.?sunlight(floorPos-eye,vec3(0.,1.,0.))*lightVisibility*daylight*(1.-stormDark):0.;
+        float sun=bedDepth<1.?sunlight(floorPos-eye,vec3(0.,1.,0.))*cloudLight*lightVisibility*daylight*(1.-stormDark):0.;
         bed+=bed*waterCaustics(floorPos,eye,pos.y,toLight,time,waves,sun);
     }
     vec3 transmission=film!=0?bed*.78:mix(deep,bed,submerged!=0?vec3(1.):trans);
     vec3 R=reflect(-V,N);
-    vec3 sky=mix(vec3(.017,.035,.082),mix(vec3(.51,.70,.86),vec3(.08,.29,.60),max(R.y,0.)),daylight);
+    vec3 sky=mix(vec3(.009,.021,.046),mix(vec3(.51,.70,.86),vec3(.08,.29,.60),max(R.y,0.)),daylight);
     sky=mix(sky*skyPigment*(1.-stormDark),fogColor,overcast*.85)+lightning*vec3(.52);
-    vec3 reflected=submerged!=0?deep:reflectedScene(R,slope,sky);
+    bool reflectFilm=film==0?waterReflection!=0:puddleReflection!=0;
+    vec3 reflected=transmission;
+    if(reflectFilm)reflected=submerged!=0?deep:reflectedScene(R,slope,sky);
     float facing=clamp(dot(N,V),0.,1.);
     float fres=.034+.966*pow(1.-facing,4.6);
     if(submerged!=0)fres=mix(1.,fres,smoothstep(.61,.72,facing));
     float glint=pow(max(dot(reflect(-toLight,N),V),0.),148.)*visibility*lightVisibility*(1.-stormDark);
+    if(film!=0){fres*=mix(.20,1.,puddleSharpness);glint*=reflectFilm?puddleSharpness:0.;}
     vec3 lit=mix(transmission,reflected,fres)+glint*mix(vec3(.34,.45,.69),vec3(3.3,2.7,1.69),daylight);
     if(lightning>0.){
         vec3 toward;
@@ -222,7 +238,7 @@ void main(){
         if(dot(surface,L)<=0.)continue;
         float direct=directVisibility(pointShadowRay(source,-delta,surface,L,slot));
         float reflection=pow(max(dot(reflect(-L,N),V),0.),42.);
-        lit+=flameLight*flameFalloff(d,source.w)*direct*(.025*max(dot(N,L),0.)+.62*reflection);
+        lit+=flameLight*flameFalloff(d,source.w)*direct*(.025*max(dot(N,L),0.)+(reflectFilm?.62:0.)*reflection);
     }
     lit=mix(lit,vec3(.59,.78,.80)*(.18+.82*daylight)*(1.-.62*stormDark),spray*.66);
     lit+=.16*plasmaRadiance(pos,N,V,5.);

@@ -6,6 +6,12 @@
 #include <fstream>
 #include <iterator>
 #include <filesystem>
+#define GLFW_INCLUDE_NONE
+#include <glfw/include/GLFW/glfw3.h>
+
+#ifdef ASHEN_DIRECT_RENDERER
+extern "C" GLFWwindow* ashenCursorWindow();
+#endif
 
 namespace {
 constexpr Color ivory{239,228,203,255}, bronze{214,173,115,255}, muted{181,183,176,255};
@@ -17,12 +23,6 @@ float smoothFade(float value){
     return t*t*(3.f-2.f*t);
 }
 constexpr const char* expressions[]={"Neutral","Smile","Focused","Surprised","Sleepy","Blink"};
-constexpr const char* tabs[] = {"Display", "Graphics", "Advanced", "Preferences"};
-constexpr const char* preferences[]={"Language","Keyboard","Controller"};
-constexpr const char* display[] = {"Window", "Camera"};
-constexpr const char* graphics[] = {"Quality", "Lighting", "Effects"};
-constexpr const char* advanced[] = {"Image", "Sampling", "Hardware"};
-int SubCount(int tab) { return tab==0 ? 2 : 3; }
 const char* Toggle(bool value) { return value ? "On" : "Off"; }
 const char* ClipLabel(const std::string& name) {
     if (name == "WalkForward") return "Walk forward";
@@ -52,7 +52,30 @@ float TitleScreen::Width() const { return graphics_.Viewport().width; }
 float TitleScreen::Height() const { return graphics_.Viewport().height; }
 float TitleScreen::Left() const { return Width()*.06f; }
 
-void TitleScreen::Initialize(const std::filesystem::path& profile,bool readSaved) {
+void TitleScreen::Initialize(const std::filesystem::path& profile,const std::filesystem::path& graphicsPath,bool readSaved) {
+    Image sheet=LoadImage("assets/ui/cursors/tiles.png");
+    if(IsImageValid(sheet)){
+        cursorTiles_=LoadTextureFromImage(sheet);
+        SetTextureFilter(cursorTiles_,TEXTURE_FILTER_POINT);
+        constexpr int arrow=26;
+        Image pointer=ImageFromImage(sheet,{float(arrow%20*16),float(arrow/20*16),16,16});
+        ImageResizeNN(&pointer,32,32);
+        ImageFormat(&pointer,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        GLFWimage image{pointer.width,pointer.height,static_cast<unsigned char*>(pointer.data)};
+#ifdef ASHEN_DIRECT_RENDERER
+        GLFWwindow* window=ashenCursorWindow();
+#else
+        GLFWwindow* window=glfwGetCurrentContext();
+#endif
+        if(window&&image.pixels){
+            menuCursor_=glfwCreateCursor(&image,2,1);
+            if(menuCursor_)glfwSetCursor(window,menuCursor_);
+        }
+        UnloadImage(pointer);
+        UnloadImage(sheet);
+    }
+    graphicsPath_=graphicsPath;
+    audio_.SetLevels(graphics_.musicVolume,graphics_.soundVolume,graphics_.environmentVolume);
     audio_.Initialize();
     profilePath_=profile;LoadPreferences(readSaved);
     std::ifstream saved(profile,std::ios::binary);
@@ -115,7 +138,10 @@ void TitleScreen::Initialize(const std::filesystem::path& profile,bool readSaved
     creativeLandscape_=LoadTexture("assets/ui/creative_landscape.png");
     if(creativeLandscape_.id)SetTextureFilter(creativeLandscape_,TEXTURE_FILTER_POINT);
     seal_ = LoadTexture("assets/branding/AshenWilds.png");
-    SetTextureFilter(seal_, TEXTURE_FILTER_BILINEAR);
+    if(seal_.id){GenTextureMipmaps(&seal_);SetTextureFilter(seal_,TEXTURE_FILTER_TRILINEAR);}
+    titleLogo_=LoadTexture("assets/branding/AshenWild_Title.png");
+    if(titleLogo_.id){GenTextureMipmaps(&titleLogo_);SetTextureFilter(titleLogo_,TEXTURE_FILTER_TRILINEAR);}
+
     constexpr std::array paths{"assets/branding/ue5.png","assets/branding/Blender.png","assets/branding/NVIDIA.png"};
     for(size_t i=0;i<paths.size();++i){
         auto& logo=technologyLogos_[i];
@@ -132,15 +158,11 @@ void TitleScreen::Label(const char* text, float x, float y, float size, Color ti
 }
 Rectangle TitleScreen::RowBounds(int index) const {
     const float h = Height();
-    const float top = page_ == Page::Settings ? .445f : page_ == Page::Main ? .384f : .32f;
+    const float top = page_ == Page::Main ? .384f : .32f;
     const float step = page_==Page::Character ? std::min(h*.053f,48.f) :
-                       page_==Page::Settings ? std::min(h*.056f,49.f) : std::min(h*.065f,57.f);
-    const float panel = page_ == Page::Settings ? .56f : .36f;
+                       std::min(h*.065f,57.f);
+    const float panel = .36f;
     return {Left(), h*top + index*step, std::min(Width()*panel,h*1.01f), step-2};
-}
-Rectangle TitleScreen::TabBounds(int i, bool sub) const {
-    const float w = std::min(Width()*.56f,Height()*1.01f)/(sub ? SubCount(tab_) : 4);
-    return {Left()+i*w, Height()*(sub ? .331f : .239f), w-3, Height()*.061f};
 }
 void TitleScreen::Row(Rectangle r, const char* name, const char* value, bool selected) const {
     value=Tr(value);name=Tr(name);
@@ -156,7 +178,7 @@ void TitleScreen::Row(Rectangle r, const char* name, const char* value, bool sel
         Label(value,r.x+r.width-size.x-12,r.y+(r.height-fontSize*.78f)*.5f,fontSize*.78f,bronze);
     }
 }
-std::vector<TitleScreen::Option> TitleScreen::Options() const {
+std::vector<TitleScreen::Option> TitleScreen::GraphicsOptions(int group,int section) const {
     using G=GraphicsSettings;
     const auto value=[this](const char* label,int G::*field, std::initializer_list<const char*> choices) -> Option {
         if(!scene_.CanSampleDepth() && (field==&GraphicsSettings::bounce || field==&GraphicsSettings::contactShading ||
@@ -164,7 +186,7 @@ std::vector<TitleScreen::Option> TitleScreen::Options() const {
         return {label,choices.begin()[graphics_.*field],Action::Value,field,static_cast<int>(choices.size())};
     };
     const auto switcher=[&](const char* label,int G::*field){ return value(label,field,{"Off","On"}); };
-    if(tab_==0 && sub_==0) {
+    if(group==0 && section==0) {
         const int fps=G::FrameCaps[graphics_.frameCap];
         return {{"Window mode",graphics_.borderless ? "Borderless" : "Windowed",Action::Window},
                 {"Window size",TextFormat("%d x %d",GetScreenWidth(),GetScreenHeight()),graphics_.borderless ? Action::Info : Action::WindowSize},
@@ -173,33 +195,39 @@ std::vector<TitleScreen::Option> TitleScreen::Options() const {
                 {"Vertical sync",Toggle(graphics_.vsync),Action::Vsync},
                 switcher("Performance overlay (F3)",&G::showFps)};
     }
-    if(tab_==0) return {switcher("Camera drift",&G::cameraMotion),switcher("Follow cursor",&G::cursorLook),value("First-person view",&G::bodyView,{"Hand and item","Full body"})};
-    if(tab_==1 && sub_==0) {
+    if(group==0) return {switcher("Camera drift",&G::cameraMotion),switcher("Follow cursor",&G::cursorLook),value("First-person view",&G::bodyView,{"Hand and item","Full body"})};
+    if(group==1 && section==0) {
         static constexpr const char* names[]={"Low","Medium","High","Ultra","Custom"};
         return {{"Graphics preset",names[graphics_.Preset()],Action::Preset},
                 value("Texture quality",&G::textures,{"Low (original)","Medium","High","Ultra"}),
                 graphics_.dlss&&scene_.Hardware().Dlss()?Option{"Render scale","Controlled by DLSS"}:value("Render scale",&G::renderScale,{"60%","80%","100%","125%","150%"}),
                 Option{"View distance",TextFormat("%d %s",G::ViewChunks[graphics_.viewDistance],Tr("chunks")),Action::Value,&G::viewDistance,int(G::ViewChunks.size())}};
     }
-    if(tab_==1 && sub_==1) return {
+    if(group==1 && section==1) return {
         value("Shadow maps",&G::shadows,{"Off","512 px","1024 px","2048 px"}),
         value("Indirect light (SSGI)",&G::bounce,{"Off","Low","High","Ultra"}),
         switcher("Contact shadows (SSAO)",&G::contactShading),switcher("Atmospheric fog",&G::fog),
-        value("Clouds",&G::clouds,{"Off","Classic clouds","Volumetric clouds"})};
-    if(tab_==1) return {value("Bloom",&G::bloom,{"Off","Subtle","Standard","Strong"}),
+        value("Clouds",&G::clouds,{"Off","Classic clouds","Volumetric clouds"}),
+        switcher("Volumetric cloud shadows",&G::cloudShadows),
+        value("Cloud shadow quality",&G::cloudShadowQuality,{"Low","Medium","High"})};
+    if(group==1) return {value("Bloom",&G::bloom,{"Off","Subtle","Standard","Strong"}),
                         value("Light shafts (god rays)",&G::rays,{"Off","Low","High","Ultra"}),
                         value("Exposure",&G::exposure,{"Low","Standard","High"})};
-    if(sub_==0) return {switcher("Edge smoothing",&G::antialias),
+    if(section==0) return {switcher("Edge smoothing",&G::antialias),
                         value("Image sharpness",&G::sharpness,{"Off","25%","50%","75%","100%"})};
-    if(sub_==1) return {value("Texture filtering",&G::textureFilter,{"Pixel art","Nearest","Bilinear","Trilinear"}),
+    if(section==1) return {value("Texture filtering",&G::textureFilter,{"Pixel art","Nearest","Bilinear","Trilinear"}),
                         value("Shadow filtering",&G::shadowFilter,{"Hard","PCF 3 x 3","PCF 5 x 5"}),
                         value("Occlusion radius",&G::aoRadius,{"Near","Standard","Wide"})};
-    return {{"Renderer",scene_.Hardware().Dlss()||scene_.Hardware().Rays()?"OpenGL + Direct3D 12":"OpenGL"},
+#ifdef ASHEN_DIRECT_RENDERER
+    constexpr const char* renderer="Direct3D";
+#else
+    constexpr const char* renderer="OpenGL";
+#endif
+    return {{"Renderer",renderer},
             scene_.Hardware().Dlss()?value("NVIDIA DLSS",&G::dlss,{"Off","Quality","Balanced","Performance"}):Option{"NVIDIA DLSS","Unavailable"},
             scene_.Hardware().Rays()?switcher("Ray-traced contact shadows",&G::rayShadows):Option{"Ray-traced contact shadows","Unavailable"}};
 }
-void TitleScreen::Change(const Option& option) {
-    const int dir=IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT) ? -1 : 1;
+void TitleScreen::Change(const Option& option,int dir) {
     const auto cycle=[dir](int current,int count){return (current+dir+count)%count;};
     switch(option.action) {
         case Action::Value: graphics_.*option.member=cycle(graphics_.*option.member,option.count); break;
@@ -224,9 +252,9 @@ void TitleScreen::Change(const Option& option) {
             SetTargetFPS(GraphicsSettings::FrameCaps[graphics_.frameCap]); break;
         case Action::Vsync: graphics_.vsync=!graphics_.vsync;
             if(graphics_.vsync) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT); break;
-        case Action::Info: break;
+        default: break;
     }
-    if(option.action!=Action::Info) TraceLog(LOG_INFO,"SETTINGS: %s -> %s",option.label,Options()[selected_].value.c_str());
+    if(option.action!=Action::Info) TraceLog(LOG_INFO,"SETTINGS: changed %s",option.label);
 }
 int TitleScreen::CharacterCount() const {
     return characterTab_ ? static_cast<int>(std::size(expressions))+1 : static_cast<int>(scene_.Clips().size())+1;
@@ -240,9 +268,30 @@ void TitleScreen::CharacterTab(int index) {
     selected_=index ? expression_ : currentClip_;
     firstRow_=std::max(0,selected_-visibleMotions+1);
 }
+std::pair<std::string,std::string> TitleScreen::DiscordStatus() const {
+    const char* activity="At the main menu";
+    const char* mode="";
+    if(realm_ && (page_==Page::Playing||page_==Page::Map||page_==Page::Inventory||page_==Page::Pause||
+                  page_==Page::Arrival||page_==Page::Dying||page_==Page::Settings)){
+        mode=realm_->recipe.mode==wilds::Mode::Survival?"Survival":realm_->recipe.mode==wilds::Mode::Creative?"Creative":"Adventure";
+        activity=realm_->mountedDragon?"Riding a dragon":InOrbitalChart()?"Exploring space":"Exploring the world";
+    }
+    switch(page_){
+    case Page::Name:case Page::Dressing:case Page::Profile:case Page::Character:activity="Customizing a character";break;
+    case Page::Modes:case Page::Setup:case Page::Load:activity="Choosing a world";break;
+    case Page::WorldLoading:activity="Loading a world";break;
+    case Page::Map:activity="World map";break;
+    case Page::Inventory:activity=realm_&&realm_->player.station?"At a workshop":"Inventory";break;
+    case Page::Pause:activity="Paused";break;
+    case Page::Settings:activity="Settings";break;
+    case Page::Mods:activity="Mods";break;
+    default:break;
+    }
+    return {Tr(activity),Tr(mode)};
+}
 void TitleScreen::Enter(Page page) {
     if(page==Page::Map){mapDragging_=false;mapRoster_=true;}
-    languageOpen_=false;bindingCapture_=-1;
+    brightnessOpen_=false;sliderGrab_=-1;bindingCapture_=-1;settingsScroll_=0;settingsGrab_=-1;
     if (page_ == Page::Main) lastMain_ = selected_;
     scene_.ShowPlayer(page!=Page::Name && page!=Page::Splash);
     scene_.SetFitting(page==Page::Dressing || page==Page::Profile);
@@ -278,10 +327,6 @@ void TitleScreen::Activate() {
             case 4: Enter(Page::Settings); break;
             case 5: shouldQuit_=true; break;
         }
-    } else if (page_ == Page::Settings) {
-        const auto opts=Options();
-        if (selected_ == static_cast<int>(opts.size())) Back();
-        else Change(opts[selected_]);
     } else if (page_ == Page::Character && selected_ < CharacterCount()-1) {
         if(characterTab_==0) { currentClip_=selected_; scene_.SelectClip(currentClip_); }
         else if(selected_==5) scene_.Blink();
@@ -294,7 +339,6 @@ void TitleScreen::Update(float delta, ModRegistry& mods) {
     bool playing=page_==Page::Playing;
     const bool guiOwnsInput=!playing||chatOpen_||dragonWheel_;
     for(int i=0;i<2;++i){
-        guiHeldMouse_[i]=IsMouseButtonDown(i)&&(guiOwnsInput||guiHeldMouse_[i]);
         auto action=i==0?Controls::Break:Controls::Place;
         guiHeldAction_[i]=controls_.GameInput(action,true)&&(guiOwnsInput||guiHeldAction_[i]);
     }
@@ -306,7 +350,17 @@ void TitleScreen::Update(float delta, ModRegistry& mods) {
         submerged=wilds::PlayerMotion::Underwater(*realm_,eye.x,eye.y,eye.z);
     }
     const auto& weather=realmView_.Weather();
-    audio_.Update(delta,playing||overlay,submerged,weather.rainAudio,weather.galeAudio,weather.vortexAudio);
+    float kilnVolume=0;Vector3 kilnPoint{};
+    if(playing||overlay){
+        const auto& p=realm_->player;
+        for(auto& [k,g]:realm_->Workbenches())if(g->kiln&&g->remaining>0){
+            auto a=g->anchor;float dx=a.x+.5f-p.x,dy=a.y+.5f-(p.y+p.Eye()),dz=a.z+.5f-p.z;
+            float gain=1.f-std::sqrt(dx*dx+dy*dy+dz*dz)/10.f;
+            if(gain>kilnVolume){kilnVolume=gain;kilnPoint={a.x+.5f,a.y+.55f,a.z+.5f};}
+        }
+    }
+    audio_.SetLevels(graphics_.musicVolume,graphics_.soundVolume,graphics_.environmentVolume);
+    audio_.Update(delta,(playing||overlay)?realm_.get():nullptr,submerged,weather.environmentExposure,weather.rainAudio,weather.galeAudio,weather.vortexAudio,kilnVolume,kilnPoint);
     if(!playing&&(Pressed(KEY_ENTER)||Pressed(KEY_ESCAPE)||Pressed(KEY_TAB)||Pressed(KEY_DOWN)||Pressed(KEY_UP)))audio_.Play(GameAudio::UI,.52f);
     elapsed_+=page_==Page::Splash?std::min(delta,.1f):delta;
     fade_=std::min(1.f,fade_+delta*3.5f);
@@ -364,10 +418,6 @@ void TitleScreen::Update(float delta, ModRegistry& mods) {
                     if(library_.skins.size()>6) control=control||hit(ProfileBox(.89f,.326f,.105f,.045f))||hit(ProfileBox(.68f,.326f,.105f,.045f));
                 }
             }
-        } else if(page_==Page::Settings) {
-            for(int i=0;i<4;++i)control=control||hit(TabBounds(i,false));
-            for(int i=0;i<SubCount(tab_);++i)control=control||hit(TabBounds(i,true));
-            for(int i=0;i<int(Options().size())+1;++i)control=control||hit(RowBounds(i));
         } else if(page_==Page::Character) {
             for(int i=0;i<2;++i)control=control||hit(CharacterTabBounds(i));
             for(int i=0;i<std::min(visibleMotions,std::max(0,CharacterCount()-1-firstRow_));++i)control=control||hit(RowBounds(i));
@@ -396,7 +446,7 @@ void TitleScreen::Update(float delta, ModRegistry& mods) {
     }
     if(page_==Page::Name) {UpdateName(click,mouse); return;}
     if(page_==Page::Mods){UpdateMods(mods,click,mouse);return;}
-    if(page_==Page::Settings && tab_==3 && UpdatePreferences(click,mouse)) return;
+    if(page_==Page::Settings){UpdatePreferences(click,mouse);return;}
     if(page_==Page::Main) {
         if(Pressed(KEY_P) || (click && CheckCollisionPointRec(mouse,AvatarBounds()))) {OpenProfile();return;}
         if(Pressed(KEY_F2)) {OpenName();return;}
@@ -408,24 +458,8 @@ void TitleScreen::Update(float delta, ModRegistry& mods) {
         float wheel=GetMouseWheelMove();
         if(wheel!=0) selected_=std::clamp(selected_+(wheel>0?-1:1),0,CharacterCount()-1);
     }
-    if (page_==Page::Settings) {
-        if (Pressed(KEY_TAB)) {tab_=(tab_+1)%4; sub_=0; selected_=0;inputPage_=0;return;}
-        const int count=SubCount(tab_);
-        const int step=static_cast<int>(Pressed(KEY_RIGHT))-static_cast<int>(Pressed(KEY_LEFT));
-        if (step) {sub_=(sub_+step+count)%count; selected_=0;inputPage_=0;return;}
-        if (click) {
-            for(int i=0;i<4;++i) if(CheckCollisionPointRec(mouse,TabBounds(i,false))) {
-                tab_=i; sub_=0; selected_=0;inputPage_=0; return;
-            }
-            for(int i=0;i<count;++i) if(CheckCollisionPointRec(mouse,TabBounds(i,true))) {
-                sub_=i; selected_=0;inputPage_=0; return;
-            }
-        }
-    }
-    if(page_==Page::Settings && tab_==3) return;
     int count=1;
     if (page_==Page::Main) count=static_cast<int>(std::size(mainItems));
-    if (page_==Page::Settings) count=static_cast<int>(Options().size())+1;
     if (page_==Page::Character) count=CharacterCount();
     if (Pressed(KEY_UP)) selected_=(selected_+count-1)%count;
     if (Pressed(KEY_DOWN)) selected_=(selected_+1)%count;
@@ -448,6 +482,13 @@ void TitleScreen::BeginFrame(float time){
 void TitleScreen::Draw(const ModRegistry& mods) {
     DrawPage(mods);
     if(splashReveal_>0)DrawRectangle(0,0,int(Width()),int(Height()),Fade(BLACK,smoothFade(splashReveal_/splashFade)));
+}
+void TitleScreen::DrawGameTitle(Rectangle box) const {
+    if(!titleLogo_.id)return;
+    const float scale=std::min(box.width/titleLogo_.width,box.height/titleLogo_.height);
+    const float height=titleLogo_.height*scale;
+    DrawTexturePro(titleLogo_,{0,0,float(titleLogo_.width),float(titleLogo_.height)},
+                   {box.x,box.y+(box.height-height)*.5f,titleLogo_.width*scale,height},{},0,WHITE);
 }
 void TitleScreen::DrawPage(const ModRegistry& mods) {
     if(OnRealmPage()){DrawRealmUI();return;}
@@ -474,7 +515,7 @@ void TitleScreen::DrawPage(const ModRegistry& mods) {
         const float opacity=smoothFade(std::min(elapsed_,gameLogoEnd-elapsed_)/splashFade);
         DrawRectangle(0,0,w,h,Fade({18,22,24,255},opacity));
         const float size=h*.19f;
-        DrawTexturePro(seal_,{0,0,256,256},{(w-size)*.5f,h*.32f,size,size},{},0,Fade(WHITE,opacity));
+        DrawTexturePro(seal_,{0,0,float(seal_.width),float(seal_.height)},{(w-size)*.5f,h*.32f,size,size},{},0,Fade(WHITE,opacity));
         const char* studio="E M B E R F A L L";
         const float fontSize=h*.043f;
         const auto dim=MeasureTextEx(font_,studio,fontSize,2);
@@ -484,41 +525,18 @@ void TitleScreen::DrawPage(const ModRegistry& mods) {
     if(page_==Page::Name) {DrawName(); return;}
     if(page_==Page::Dressing) {DrawDressing();return;}
     if(page_==Page::Profile) {DrawProfile();return;}
+    if(page_==Page::Settings){DrawPreferences();return;}
     const bool main=page_==Page::Main;
     DrawRectangleGradientH(0,0,static_cast<int>(w*(main?.69f:.79f)),h,{11,18,22,250},{11,18,22,0});
     if (!main) DrawRectangleGradientH(0,0,static_cast<int>(w*.70f),h,{10,16,19,165},{10,16,19,0});
     if (main) {
-        Label("T H E",left+3,h*.139f,h*.028f,bronze,3);
-        Label("Ashen Wilds",left-3,h*.174f,h*.091f,ivory,.3f);
-        DrawRectangleRec({left,h*.302f,w*.13f,1},Fade(bronze,.82f));
-        DrawPoly({left+w*.13f+8,h*.302f},4,3.1f,0,bronze);
+        DrawGameTitle({left,h*.061f,w*.40f,h*.275f});
         for(int i=0;i<static_cast<int>(std::size(mainItems));++i) Row(RowBounds(i),mainItems[i],"",selected_==i);
     } else {
-        const char* title=page_==Page::Settings ? "Settings" : page_==Page::Character ? "Character" :
+        const char* title=page_==Page::Character ? "Character" :
                           page_==Page::Mods ? "Mods" : "Worlds";
         Label(title,left,h*.116f,h*.074f,ivory,.3f);
-        if (page_==Page::Settings) {
-            for(int group=0;group<2;++group) {
-                const bool sub=group==1;
-                const int count=sub ? SubCount(tab_) : 4;
-                for(int i=0;i<count;++i) {
-                    const auto rect=TabBounds(i,sub);
-                    const auto name=sub ? (tab_==0 ? display[i] : tab_==1 ? graphics[i] : tab_==2 ? advanced[i] : preferences[i]) : tabs[i];
-                    const bool active=(sub ? sub_:tab_)==i;
-                    Label(name,rect.x+7,rect.y+5,h*(sub?.025f:.036f),active ? ivory : muted);
-                    DrawRectangleRec({rect.x,rect.y+rect.height-2,rect.width,active ? 2.f : 1.f},
-                                     active ? bronze : Fade(muted,.30f));
-                }
-            }
-            if(tab_==3) DrawPreferences();
-            else {
-            const auto options=Options();
-            for(int i=0;i<static_cast<int>(options.size());++i)
-                Row(RowBounds(i),options[i].label,options[i].value.c_str(),selected_==i);
-            DrawBackButton(selected_==static_cast<int>(options.size()));
-            }
-
-        } else if(page_==Page::Character) {
+        if(page_==Page::Character) {
             const auto& clips=scene_.Clips();
             for(int i=0;i<2;++i) {
                 const auto r=CharacterTabBounds(i);
@@ -549,8 +567,6 @@ void TitleScreen::DrawPage(const ModRegistry& mods) {
     auto key=[&](int index){auto keyName=controls_.Binding(index,false);return std::string(Tr(keyName.c_str()));};
     const char* hint=page_==Page::Character?
         TextFormat(Tr("%s   Motion / Expression     %s   Preview     %s   Back"),key(6).c_str(),key(4).c_str(),key(5).c_str()):
-        page_==Page::Settings?TextFormat(Tr("%s   Category     %s / %s   Section     %s   Select     %s   Back"),
-            key(6).c_str(),key(2).c_str(),key(3).c_str(),key(4).c_str(),key(5).c_str()):
         main?TextFormat(Tr("%s / %s   Navigate     %s   Select"),key(0).c_str(),key(1).c_str(),key(4).c_str()):
             TextFormat(Tr("%s   Select     %s   Back"),key(4).c_str(),key(5).c_str());
     Label(hint,left,h*.92f,h*.020f,muted,.35f);
@@ -586,7 +602,13 @@ void TitleScreen::DrawPerformance(const PerformanceStats& stats) const{
     DrawRectangleRec({x,y,width+size*1.6f,line*rows.size()+size*.45f},{13,23,28,225});
     for(size_t i=0;i<rows.size();++i)DrawTextEx(font_,rows[i].c_str(),{x+size*.8f,y+size*.25f+i*line},size,.4f,i==0?Color{243,210,145,255}:Color{225,233,228,255});
 }
+void TitleScreen::DrawCursorTile(int tile,Rectangle bounds) const{
+    if(!cursorTiles_.id)return;
+    DrawTexturePro(cursorTiles_,{float(tile%20*16),float(tile/20*16),16,16},bounds,{},0,WHITE);
+}
 void TitleScreen::Shutdown() {
+    if(menuCursor_){glfwDestroyCursor(menuCursor_);menuCursor_=nullptr;}
+    if(cursorTiles_.id)UnloadTexture(cursorTiles_);
     if(realm_&&page_==Page::Inventory)StowCarried();
     ClearGallery();audio_.Close();
     if(realm_ && (page_==Page::Playing || page_==Page::Arrival || page_==Page::Dying || page_==Page::Pause || page_==Page::Map || page_==Page::Inventory || page_==Page::Settings))realm_->Save(realmFile_);
@@ -598,7 +620,9 @@ void TitleScreen::Shutdown() {
     thumbnails_.Release();
     for(auto icon:dragonStatIcons_)if(icon.id)UnloadTexture(icon);
     for(auto icon:dragonOrderIcons_)if(icon.id)UnloadTexture(icon);
+    if(inputPrompts_.id)UnloadTexture(inputPrompts_);
     UnloadTexture(seal_);
+    if(titleLogo_.id)UnloadTexture(titleLogo_);
     for(auto logo:technologyLogos_)if(IsTextureValid(logo))UnloadTexture(logo);
     UnloadTexture(uiWeave_);
     if(ownsNameFont_) UnloadFont(nameFont_);

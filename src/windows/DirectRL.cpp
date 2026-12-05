@@ -37,7 +37,7 @@ void Runtime::ApplyState() {
             case RL_BLEND_MULTIPLIED: b.SrcBlend = D3D11_BLEND_DEST_COLOR; break;
             case RL_BLEND_ADD_COLORS: b.SrcBlend = b.DestBlend = D3D11_BLEND_ONE; break;
             case RL_BLEND_SUBTRACT_COLORS: b.SrcBlend = b.DestBlend = D3D11_BLEND_ONE; b.BlendOp = D3D11_BLEND_OP_SUBTRACT; break;
-            case RL_BLEND_ALPHA_PREMULTIPLY: b.SrcBlend = D3D11_BLEND_ONE; break;
+            case RL_BLEND_ALPHA_PREMULTIPLY: b.SrcBlend = b.SrcBlendAlpha = D3D11_BLEND_ONE; break;
         }
         Check(device.raster->CreateBlendState(&bd,&native.blend),"Create blend state");
         D3D11_DEPTH_STENCIL_DESC dd{};

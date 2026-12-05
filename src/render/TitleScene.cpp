@@ -27,11 +27,16 @@ Shader TitleScene::LoadWorldShader(const char* vertexPath,const char* fragmentPa
         return std::string(std::istreambuf_iterator<char>(file),{});
     };
     auto fragment=read(fragmentPath);
-    for(std::string name:{"shadow.glsl","cutout.glsl","cloud.glsl","minerals.glsl","caustics.glsl","orbit.glsl"}){
+    for(std::string name:{"shadow.glsl","cutout.glsl","cloud.glsl","cloud_density.glsl","minerals.glsl","caustics.glsl","orbit.glsl"}){
         auto token="#include \""+name+"\"";auto at=fragment.find(token);
         if(at!=std::string::npos)fragment.replace(at,token.size(),read(("shaders/"+name).c_str()));
     }
-    return LoadShaderFromMemory(vertexPath?read(vertexPath).c_str():nullptr,fragment.c_str());
+    auto vertex=vertexPath?read(vertexPath):std::string{};
+    for(std::string name:{"plant_wind.glsl","perspective_depth.glsl"}){
+        auto token="#include \""+name+"\"";auto at=vertex.find(token);
+        if(at!=std::string::npos)vertex.replace(at,token.size(),read(("shaders/"+name).c_str()));
+    }
+    return LoadShaderFromMemory(vertexPath?vertex.c_str():nullptr,fragment.c_str());
 #endif
 }
 
@@ -554,7 +559,7 @@ void TitleScene::ResizeTargets(int width, int height) {
     sceneTarget_ = CreateHdrTarget(width, height, &hasSceneDepth_);
     SetTextureWrap(sceneTarget_.texture,TEXTURE_WRAP_CLAMP);
     if(hasSceneDepth_)SetTextureWrap(sceneTarget_.depth,TEXTURE_WRAP_CLAMP);
-    for(auto* target:{&opaqueCopy_,&waterMirrors_[0],&waterMirrors_[1]}){if(target->id)UnloadRenderTexture(*target);*target={};}
+    for(auto* target:{&opaqueCopy_,&waterMirrors_[0],&waterMirrors_[1],&smokeTarget_}){if(target->id)UnloadRenderTexture(*target);*target={};}
     const float bloomScale=std::min(.5f,360.f/height);
     int bw=std::max(1,static_cast<int>(std::round(width*bloomScale)));
     int bh=std::max(1,static_cast<int>(std::round(height*bloomScale)));
@@ -656,10 +661,27 @@ void TitleScene::UpdatePose(float timeSeconds, Rectangle view, bool cursorLook) 
     wardrobe_.Update(rig_.SkinMatrices(),dt,timeSeconds,clipNames_[clip_],-footOffset_/playerScale_,kPlayerYaw+previewTurn_);
 }
 
-void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float yaw,float headYaw,float pitch,bool rightHeld,bool leftHeld){
+void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float yaw,float headYaw,float pitch,bool rightHeld,bool leftHeld,const wilds::VoxelWorld* ground,const Vector3* forgeHand){
     if(clipIndices_.empty())return;
     travelerAnimator_.Update(motion,gesture,dt,pose_,rightHeld,leftHeld);
+    float floor=-footOffset_/playerScale_;
+    if(ground){
+        auto& p=ground->player;
+        auto turn=MatrixRotateY(PI-yaw);
+        rig_.GroundLegs(pose_,floor,dt,[&](Vector3 local){
+            auto offset=Vector3Transform(Vector3Scale(local,playerScale_),turn);
+            float x=p.x+offset.x,z=p.z+offset.z;
+            if(auto support=ground->FootSupport(x,p.y,z))return floor+(*support-p.y)/playerScale_;
+            return -std::numeric_limits<float>::infinity();
+        });
+    }else rig_.GroundLegs(pose_,floor,dt,{});
     rig_.Body(pose_,appearance_.female,appearance_.chestSize,dt,PI-yaw);
+    if(forgeHand&&rightHandBone_>=0&&rightHandBone_<int(pose_.size())){
+        auto local=Vector3Transform(Vector3Subtract(*forgeHand,{0,footOffset_,0}),MatrixRotateY(yaw-PI));
+        auto rotation=QuaternionMultiply(pose_[rightHandBone_].rotation,QuaternionInvert(importedPlayer_.bindPose[rightHandBone_].rotation));
+        auto palm=Vector3RotateByQuaternion({0,-.075f,.09f},rotation);
+        rig_.PlaceRightHand(pose_,Vector3Scale(Vector3Subtract(local,palm),1/playerScale_));
+    }
     if(headBone_<0){
         rig_.Skin(importedPlayer_,pose_);
         return;
@@ -751,7 +773,7 @@ void TitleScene::SetSceneUniforms(float timeSeconds, const GraphicsSettings& set
     SetShaderValue(sceneShader_, uniformLocations_[0], &direction, SHADER_UNIFORM_VEC3);
     SetShaderValue(sceneShader_, uniformLocations_[1], &eye, SHADER_UNIFORM_VEC3);
     Vector3 fogColor{.28f,.33f,.36f};
-    if(cycle)fogColor=Vector3Lerp({.036f,.054f,.093f},{.54f,.68f,.83f},daylight);
+    if(cycle)fogColor=Vector3Lerp({.014f,.023f,.043f},{.54f,.68f,.83f},daylight);
     
     SetShaderValue(sceneShader_, uniformLocations_[2], &fogColor, SHADER_UNIFORM_VEC3);
     const float fogNear = submerged?1400.f:settings.fog ? 6.0f : 1400.0f;
@@ -939,12 +961,13 @@ void TitleScene::JitterProjection() const {
     if(!jitter_.x&&!jitter_.y)return;
     Matrix p=rlGetMatrixProjection();p.m8-=2*jitter_.x/targetWidth_;p.m9-=2*jitter_.y/targetHeight_;rlSetMatrixProjection(p);
 }
-void TitleScene::BindPointShadows(Shader shader,int quality,int filter) const{
-    const int slot=14,pixels=pointAtlas_.texture.width/6,enabled=quality!=0&&pixels!=0;
+void TitleScene::BindPointShadows(Shader shader,const GraphicsSettings& settings) const{
+    const int slot=14,pixels=pointAtlas_.texture.width/6;
+    SetShaderValue(shader,GetShaderLocation(shader,"localShadows"),&settings.localShadows,SHADER_UNIFORM_INT);
     SetShaderValue(shader,GetShaderLocation(shader,"pointShadowAtlas"),&slot,SHADER_UNIFORM_INT);
     SetShaderValue(shader,GetShaderLocation(shader,"pointShadowPixels"),&pixels,SHADER_UNIFORM_INT);
-    SetShaderValue(shader,GetShaderLocation(shader,"shadowsEnabled"),&enabled,SHADER_UNIFORM_INT);
-    SetShaderValue(shader,GetShaderLocation(shader,"pcfRadius"),&filter,SHADER_UNIFORM_INT);
+    SetShaderValue(shader,GetShaderLocation(shader,"shadowsEnabled"),&settings.shadows,SHADER_UNIFORM_INT);
+    SetShaderValue(shader,GetShaderLocation(shader,"pcfRadius"),&settings.shadowFilter,SHADER_UNIFORM_INT);
     rlActiveTextureSlot(slot);rlEnableTexture(pointAtlas_.depth.id);rlActiveTextureSlot(0);
 }
 void TitleScene::DrawPointShadows(const LocalLights& lights,Vector3 eye,int quality,float time,uint64_t revision,const GeometryPass& draw){
@@ -989,7 +1012,7 @@ void TitleScene::DrawPointShadows(const LocalLights& lights,Vector3 eye,int qual
     EndTextureMode();
 }
 void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,const Camera3D& viewCamera,
-                           Vector3 focusNear,Vector3 focusFar,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase,float immersion,const WaterGeometry& water,const wilds::ReflectionAreas& reflectionWeights,LocalLights lights,uint64_t casterRevision,const wilds::WeatherLook& weather,const std::function<void(Texture2D)>& particles,const wilds::WeatherEffects* pools,bool inLava,const std::function<void()>& bloomOnly) {
+                           Vector3 focusNear,Vector3 focusFar,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase,float immersion,const WaterGeometry& water,const wilds::ReflectionAreas& reflectionWeights,LocalLights lights,uint64_t casterRevision,const wilds::WeatherLook& weather,const std::function<void(Texture2D)>& particles,const wilds::WeatherEffects* pools,bool inLava,const std::function<void()>& bloomOnly,const std::function<void(bool)>& kilnSmoke) {
     const bool submerged=immersion>0||inLava;
     const bool cycle=phase>=0;
     Vector3 sun{1,0,0},moonlight=Vector3Negate(Vector3Normalize(kLightDirection));
@@ -1040,7 +1063,9 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     for(auto shader:{sceneShader_,depthShader_})
         SetShaderValue(shader,GetShaderLocation(shader,"stormWind"),&weather.wind,SHADER_UNIFORM_FLOAT);
     const float stormDark=weather.SolarDimming();
-    if(settings.clouds==2&&!cloudVolume_)cloudVolume_=MakeCloudVolume();
+    const float mistStrength=cycle&&settings.floatingMist?settings.mistDensity*.01f*weather.mistExposure:0.f;
+    const bool needsVolume=settings.clouds==2||mistStrength>.001f;
+    if(needsVolume&&!cloudVolume_)cloudVolume_=MakeCloudVolume();
     const int cloudMode=settings.clouds==2&&weather.islandClouds?3:settings.clouds;
     const float altitude=viewCamera.position.y;
     const float air=cycle?1.f-wilds::atmosphere::spaceFraction(altitude):1.f;
@@ -1050,11 +1075,13 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     const int skyOnlyClouds=!hasSceneDepth_;
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"mirrorClouds"),&skyOnlyClouds,SHADER_UNIFORM_INT);
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"mirrorEye"),&viewCamera.position,SHADER_UNIFORM_VEC3);
-    for(auto shader:{skyShader_,compositeShader_}){
+    for(auto shader:{skyShader_,compositeShader_,sceneShader_,waterShader_}){
+        SetShaderValue(shader,GetShaderLocation(shader,"cloudShadowQuality"),&settings.cloudShadowQuality,SHADER_UNIFORM_INT);
+        SetShaderValue(shader,GetShaderLocation(shader,"cloudShadows"),&settings.cloudShadows,SHADER_UNIFORM_INT);
         SetShaderValue(shader,GetShaderLocation(shader,"cloudMode"),&cloudMode,SHADER_UNIFORM_INT);
         SetShaderValue(shader,GetShaderLocation(shader,"cloudVolume"),&volumeSlot,SHADER_UNIFORM_INT);
     }
-    if(settings.clouds==2){rlActiveTextureSlot(volumeSlot);gfx::UseVolume(cloudVolume_);rlActiveTextureSlot(0);}
+    if(needsVolume){rlActiveTextureSlot(volumeSlot);gfx::UseVolume(cloudVolume_);rlActiveTextureSlot(0);}
     for(auto shader:{sceneShader_,skyShader_,waterShader_,compositeShader_}){
         SetShaderValue(shader,GetShaderLocation(shader,"lightVisibility"),&lightVisibility,SHADER_UNIFORM_FLOAT);
         SetShaderValue(shader,GetShaderLocation(shader,"stormDark"),&stormDark,SHADER_UNIFORM_FLOAT);
@@ -1113,18 +1140,25 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     auto bolt=weather.BoltSource();
     lights[11]=bolt;
     for(auto shader:{sceneShader_,waterShader_}){
+        SetShaderValue(shader,GetShaderLocation(shader,"localShadows"),&settings.localShadows,SHADER_UNIFORM_INT);
         SetShaderValue(shader,GetShaderLocation(shader,"boltSource"),&bolt,SHADER_UNIFORM_VEC4);
         SetShaderValueV(shader,GetShaderLocation(shader,"plasmaLights"),lights.data()+PlasmaLightSlot,SHADER_UNIFORM_VEC4,2);
     }
-    DrawPointShadows(lights,viewCamera.position,settings.shadows,timeSeconds,casterRevision,draw);
+    auto shadowLights=lights;
+    for(size_t i=0;i<shadowLights.size();++i){
+        if(i==11?!settings.shadows:!settings.localShadows)shadowLights[i].w=0;
+    }
+    const int pointQuality=settings.localShadows?std::max(1,settings.shadows):
+        (shadowLights[11].w>0?settings.shadows:0);
+    DrawPointShadows(shadowLights,viewCamera.position,pointQuality,timeSeconds,casterRevision,draw);
     rlSetClipPlanes(.01,1000.);
     const float noClip=-10000.f;
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"clipBelow"),&noClip,SHADER_UNIFORM_FLOAT);
     SetSceneUniforms(timeSeconds,settings,viewCamera.position,fireLeft,fireRight,direction,sun,daylight,cycle,submerged);
     float postFogFar=1800.f;
     if(cycle&&!submerged){
-        Vector3 clear=Vector3Multiply(Vector3Lerp({.036f,.054f,.093f},{.54f,.68f,.83f},daylight),weather.pigment);
-        Vector3 storm=Vector3Multiply(Vector3Lerp({.016f,.026f,.047f},{.095f,.117f,.145f},daylight),weather.pigment);
+        Vector3 clear=Vector3Multiply(Vector3Lerp({.014f,.023f,.043f},{.54f,.68f,.83f},daylight),weather.pigment);
+        Vector3 storm=Vector3Multiply(Vector3Lerp({.008f,.013f,.025f},{.095f,.117f,.145f},daylight),weather.pigment);
         storm=Vector3Scale(storm,1.f-.54f*weather.storm);
         Vector3 fog=Vector3Lerp(clear,storm,weather.cloud);
         fog=Vector3Add(fog,Vector3Scale({.44f,.44f,.44f},weather.flash));
@@ -1156,6 +1190,28 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
 
     const float waterTime=timeSeconds*kWaterPlayback;
     if(water)RenderWater(waterTime,daylight,submerged,reflectionWeights,toLight,viewCamera,draw,water,settings,lights,pools);
+    int smokeLayer=0;
+    if(kilnSmoke){
+        if(needsVolume&&hasSceneDepth_&&!submerged){
+            if(!smokeTarget_.id){
+                smokeTarget_=CreateHdrTarget(targetWidth_,targetHeight_,&smokeHasDepth_);
+                SetTextureFilter(smokeTarget_.texture,TEXTURE_FILTER_BILINEAR);
+                SetTextureWrap(smokeTarget_.texture,TEXTURE_WRAP_CLAMP);
+                if(smokeHasDepth_)SetTextureWrap(smokeTarget_.depth,TEXTURE_WRAP_CLAMP);
+            }
+            smokeLayer=smokeHasDepth_;
+        }
+        if(smokeLayer){
+            BeginTextureMode(smokeTarget_);ClearBackground(BLANK);EndTextureMode();
+            // Borrow the visibility of solid surfaces and water, then write puff depth only to this layer.
+            rlBindFramebuffer(RL_READ_FRAMEBUFFER,sceneTarget_.id);
+            rlBindFramebuffer(RL_DRAW_FRAMEBUFFER,smokeTarget_.id);
+            rlBlitFramebuffer(0,0,targetWidth_,targetHeight_,0,0,targetWidth_,targetHeight_,0x0100);
+            rlDisableFramebuffer();
+        }
+        BeginTextureMode(smokeLayer?smokeTarget_:sceneTarget_);BeginMode3D(viewCamera);JitterProjection();
+        kilnSmoke(smokeLayer!=0);EndMode3D();EndTextureMode();
+    }
     if(particles&&!submerged&&(!pools||pools->HasParticles())){
         BeginTextureMode(sceneTarget_);BeginMode3D(viewCamera);JitterProjection();particles(copyHasDepth_&&hasSceneDepth_?opaqueCopy_.depth:Texture2D{});EndMode3D();EndTextureMode();
     }
@@ -1208,12 +1264,20 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     ClearBackground(BLACK);
     const int sceneTextureLocation = GetShaderLocation(compositeShader_, "sceneTexture");
     const int bloomStrengthLocation = GetShaderLocation(compositeShader_, "bloomStrength");
-    const float exposure = .84f + .22f * settings.exposure;
+    const float exposure = (.84f + .22f * settings.exposure)*settings.BrightnessGain();
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_, "exposure"), &exposure, SHADER_UNIFORM_FLOAT);
     static constexpr float bloomGains[]{0.f,.15f,.36f,.66f};
     const float bloomStrength=bloomGains[settings.bloom];
     SetShaderValue(compositeShader_, bloomStrengthLocation, &bloomStrength, SHADER_UNIFORM_FLOAT);
     BeginShaderMode(compositeShader_);
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"hasKilnSmoke"),&smokeLayer,SHADER_UNIFORM_INT);
+    if(smokeLayer){
+        const int colorSlot=6,depthSlot=7;
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"kilnSmoke"),&colorSlot,SHADER_UNIFORM_INT);
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"kilnSmokeDepth"),&depthSlot,SHADER_UNIFORM_INT);
+        rlActiveTextureSlot(colorSlot);rlEnableTexture(smokeTarget_.texture.id);
+        rlActiveTextureSlot(depthSlot);rlEnableTexture(smokeTarget_.depth.id);rlActiveTextureSlot(0);
+    }
     std::array<int,64> lensTiles{};
     const float lensAspect=float(targetWidth_)/targetHeight_;
     for(int i=0;i<int(weather.lens.size());++i){
@@ -1239,6 +1303,12 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     const int raySamples=hasSceneDepth_ && settings.fog && orbitalView.y<1.f ? raySteps[settings.rays] : 0;
     const float atmosphereDensity=1.f-orbitalView.y;
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"atmosphereDensity"),&atmosphereDensity,SHADER_UNIFORM_FLOAT);
+    Vector3 mist{mistStrength,weather.mistBounds.x,weather.mistBounds.y};
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"mist"),&mist,SHADER_UNIFORM_VEC3);
+    if(mistStrength>.001f){
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"mistOrigin"),&weather.mistOrigin,SHADER_UNIFORM_VEC2);
+        SetShaderValueV(compositeShader_,GetShaderLocation(compositeShader_,"mistField"),weather.mistField.data(),SHADER_UNIFORM_VEC4,int(weather.mistField.size()));
+    }
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"windTime"),&timeSeconds,SHADER_UNIFORM_FLOAT);
     const int immersed=inLava?2:int(submerged),depthReadable=hasSceneDepth_;
     if(immersed==1&&depthReadable){
@@ -1282,7 +1352,7 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"raySamples"), &raySamples, SHADER_UNIFORM_INT);
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"sharpness"), &sharpness, SHADER_UNIFORM_FLOAT);
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"edgeFilter"), &settings.antialias, SHADER_UNIFORM_INT);
-    if (hasSceneDepth_ && (aoEnabled || raySamples || giSamples || submerged || settings.clouds==2)) SetShaderValueTexture(compositeShader_, GetShaderLocation(compositeShader_, "sceneDepth"), sceneTarget_.depth);
+    if (hasSceneDepth_ && (aoEnabled || raySamples || giSamples || submerged || needsVolume)) SetShaderValueTexture(compositeShader_, GetShaderLocation(compositeShader_, "sceneDepth"), sceneTarget_.depth);
     const Texture2D glow=bloomLevels_.front().texture;
     DrawTexturePro(glow, {0,0,static_cast<float>(glow.width),-static_cast<float>(glow.height)},
                    view,
@@ -1369,7 +1439,7 @@ void TitleScene::RenderWater(float time,float daylight,bool submerged,const wild
     bind("secondMirror",11,scores[1]>0?waterMirrors_[1].texture:opaqueCopy_.texture);
     bind("waves",10,waveNormals_);
     bind("shadowNear",12,shadows?shadowNear_.depth:opaqueCopy_.texture);bind("shadowFar",13,shadows?shadowFar_.depth:opaqueCopy_.texture);
-    bind("pointShadowAtlas",14,shadows?pointAtlas_.depth:opaqueCopy_.texture);
+    bind("pointShadowAtlas",14,pointAtlas_.depth.id?pointAtlas_.depth:opaqueCopy_.texture);
     const int pixels=pointAtlas_.texture.width/6;
     uniform("pointShadowPixels",&pixels,SHADER_UNIFORM_INT);
     uniform("pcfRadius",&settings.shadowFilter,SHADER_UNIFORM_INT);
@@ -1383,8 +1453,16 @@ void TitleScene::RenderWater(float time,float daylight,bool submerged,const wild
     uniform("hasDepth",&depth,SHADER_UNIFORM_INT);
     for(auto [name,matrix]:{std::pair{"mirrorVP",projections[0]},{"secondMirrorVP",projections[1]},{"viewVP",MatrixMultiply(rlGetMatrixModelview(),rlGetMatrixProjection())},{"inverseVP",MatrixInvert(MatrixMultiply(rlGetMatrixModelview(),rlGetMatrixProjection()))},{"lightNear",lightMatrices_[0]},{"lightFar",lightMatrices_[1]}})
         SetShaderValueMatrix(shader,GetShaderLocation(shader,name),matrix);
+    float clock=time/kWaterPlayback;
+    uniform("cloudClock",&clock,SHADER_UNIFORM_FLOAT);
+    float waterClarity=settings.waterSharpness*.01f;
+    uniform("waterSharpness",&waterClarity,SHADER_UNIFORM_FLOAT);
+    uniform("waterReflection",&settings.waterReflection,SHADER_UNIFORM_INT);
+    float clarity=settings.puddleSharpness*.01f;
+    uniform("puddleSharpness",&clarity,SHADER_UNIFORM_FLOAT);
+    uniform("puddleReflection",&settings.puddleReflection,SHADER_UNIFORM_INT);
     water(shader);
-    if(pools&&!submerged)pools->DrawPuddles(shader);
+    if(settings.puddleRadius&&pools&&!submerged)pools->DrawPuddles(shader);
     EndMode3D();EndTextureMode();
     // The composite also samples the two cascades when surface shadows are disabled.
     rlActiveTextureSlot(12);rlEnableTexture(shadowNear_.depth.id);rlActiveTextureSlot(13);rlEnableTexture(shadowFar_.depth.id);rlActiveTextureSlot(0);
@@ -1435,6 +1513,7 @@ void TitleScene::Shutdown() {
     actorMotion_.Release();hardware_.Shutdown();UnloadShader(temporal_);
     for(auto& batch:world_) ReleaseGeneratedModel(batch.model);
     if(opaqueCopy_.id)UnloadRenderTexture(opaqueCopy_);for(auto& target:waterMirrors_)if(target.id)UnloadRenderTexture(target);
+    if(smokeTarget_.id)UnloadRenderTexture(smokeTarget_);
     UnloadShader(waterShader_);UnloadTexture(waveNormals_);
     ReleasePlayer();
     ReleaseGeneratedModel(cube_);

@@ -158,7 +158,7 @@ void DragonTail::Step(std::vector<Matrix>& pose,const std::vector<TailSocket>& s
             auto at=Vector3Add(origin,tip);
             float clearance=sockets[link.bone].clearance*size;
             int x=int(std::floor(at.x)),z=int(std::floor(at.z)),y=int(std::floor(at.y-clearance));
-            auto b=world.Get(x,y,z);
+            auto b=world.BodyMaterial(x,y,z);
             bool contact=false;
             if(IsSolid(b)&&length>.0001f){
                 float floor=y+BlockSurface(b,at.x-x,at.z-z)+clearance;

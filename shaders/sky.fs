@@ -69,7 +69,7 @@ void main() {
     if(daylight>=0.){
         vec3 horizonDay=vec3(.56,.74,.94),zenithDay=vec3(.073,.27,.61);
         float high=1.-exp(-max(d.y,0.)*3.6);
-        sky=mix(mix(vec3(.046,.067,.113),vec3(.007,.014,.041),high),mix(horizonDay,zenithDay,high),daylight);
+        sky=mix(mix(vec3(.019,.031,.056),vec3(.004,.009,.025),high),mix(horizonDay,zenithDay,high),daylight);
         float twilight=1.-smoothstep(.01,.35,abs(sunDir.y));
         float toward=max(dot(d,sunDir),0.);
         sky+=vec3(.58,.155,.043)*twilight*pow(1.-high,1.4)*(.22+.78*toward*toward);
@@ -100,7 +100,7 @@ void main() {
             float ahead=cloudField(aheadCoord+cloudField(aheadCoord*.56)*1.7);
             float relief=clamp(.57+3.1*(density-ahead),.14,1.);
             float silver=pow(max(dot(d,skyLamp),0.),12.)*(1.-smoothstep(.44,.75,density));
-            vec3 cloudsNight=mix(vec3(.058,.079,.124),vec3(.022,.033,.066),density);
+            vec3 cloudsNight=mix(vec3(.031,.046,.076),vec3(.012,.019,.038),density);
             vec3 cloudsDay=mix(vec3(.96,.96,.97),vec3(.40,.51,.68),smoothstep(.40,.75,density));
             vec3 cloudPigment=mix(cloudsNight*(1.2+relief*1.5*lightVisibility),cloudsDay*(.56+.64*relief),daylight);
             cloudPigment+=lightVisibility*silver*mix(vec3(.15,.21,.35),vec3(.81,.70,.52),daylight)+vec3(.32,.13,.044)*twilight*toward;

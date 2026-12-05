@@ -15,6 +15,11 @@ struct WeatherLook {
     Vector3 pigment{1,1,1},strike{};
     Vector4 banks{};
     float cloud=0,storm=0,wind=0,flash=0,outdoorView=1;
+    static constexpr int MistSide=7, MistSpacing=16;
+    // Ground elevation plus tint multiplied by density (the brightest channel is one).
+    std::array<Vector4,MistSide*MistSide> mistField{};
+    Vector2 mistOrigin{},mistBounds{};
+    float mistExposure=0;
     bool islandClouds=false;
     float SolarDimming()const{return .68f*cloud+.24f*storm;}
     Vector4 BoltSource()const{return {strike.x+2.56f,strike.y+17.6f,strike.z,flash>0?224.f:0.f};}
@@ -23,14 +28,15 @@ struct WeatherLook {
 class WeatherEffects {
 public:
     void Reset();
-    void Step(const VoxelWorld& w,Camera3D camera,float dt);
+    void Step(const VoxelWorld& w,Camera3D camera,float dt,int puddleRadius,bool mistEnabled=true);
     void Draw(const Camera3D& camera,Shader shader,Texture2D opaqueDepth,Vector3 fog,Vector2 fogRange)const;
     void AddReflectionWeights(const Camera3D& camera,float aspect,ReflectionAreas& areas) const;
     void DrawPuddles(Shader water)const;
+    bool HasPuddles()const{return !pools_.empty();}
     bool HasParticles()const{return !particles_.empty()||!splashes_.empty()||look.flash>0||front_.vortex>.01f;}
     bool NeedsDepthCopy()const{return front_.vortex>.01f;}
     WeatherLook look;
-    float rainAudio=0,galeAudio=0,vortexAudio=0,thunder=0;
+    float environmentExposure=1, rainAudio=0,galeAudio=0,vortexAudio=0,thunder=0;
 private:
     struct Particle {Vector3 p,v;float size;bool snow;};
     struct Splash {Vector3 p;float age,scale;};
@@ -44,7 +50,11 @@ private:
     std::array<Lens,16> drops_{};
     std::vector<Particle> particles_;
     std::vector<Splash> splashes_;
+    struct PoolTile {std::vector<Pool> patches;double sampled=-1;};
+    std::map<std::pair<int,int>,PoolTile> poolTiles_;
     std::vector<Pool> pools_;
+    int poolRadius_=17;
+    void SamplePools(const VoxelWorld& w,int west,int north,PoolTile& tile);
     WeatherFront front_;
     bool waterspout_=false;
     Vector3 funnel_{},lastEye_{};
@@ -57,6 +67,8 @@ private:
     bool initialized_=false;
     float Random();
     CatchSurface Surface(const VoxelWorld& w,float x,float z);
+    bool mistCached_=false;
+    void UpdateMist(const VoxelWorld& w,Vector3 eye,uint32_t seed);
     void UpdatePools(const VoxelWorld& w,Vector3 eye);
 };
 }

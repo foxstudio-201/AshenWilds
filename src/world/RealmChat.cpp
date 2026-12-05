@@ -66,7 +66,7 @@ void execute(VoxelWorld& w,ChatEntry& e){
             if(args[2]=="day")ticks=1000;else if(args[2]=="noon")ticks=6000;
             else if(args[2]=="night")ticks=14000;else if(args[2]=="midnight")ticks=18000;
             else if(!integer(args[2],ticks))ticks=-1;
-            if(ticks>=0&&ticks<24000){w.dayTime=ticks*DaySeconds/24000.;e.reply="World time";e.detail=std::to_string(ticks);return;}
+            if(ticks>=0&&ticks<24000){w.FastForwardTo(ticks*DaySeconds/24000.);e.reply="World time";e.detail=std::to_string(ticks);return;}
         }
         if(n==2&&args[1]=="query"){e.reply="World time";e.detail=std::to_string(int(w.dayTime*24000/DaySeconds));return;}
         usage("/time set day | noon | night | midnight | 0..23999  ·  /time query");return;

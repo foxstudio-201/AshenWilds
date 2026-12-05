@@ -7,30 +7,55 @@ namespace wilds {
 namespace {
 constexpr float Radius=PlayerMotion::BodyRadius, Epsilon=.0001f;
 int cell(float v){return int(std::floor(v));}
-bool intersects(Block type,Cell c,float x,float y,float z,float height,float radius=Radius){
-    if(!IsStair(type))return SolidHeight(type)>0&&y+height>c.y+Epsilon&&y+Epsilon<c.y+SolidHeight(type);
-    for(int dz=0;dz<2;++dz)for(int dx=0;dx<2;++dx){
-        float left=c.x+dx*.5f,nearZ=c.z+dz*.5f;
-        if(x+radius<=left+Epsilon||x-radius>=left+.5f-Epsilon||z+radius<=nearZ+Epsilon||z-radius>=nearZ+.5f-Epsilon)continue;
-        float u=dx*.5f+.25f,v=dz*.5f+.25f;
-        if(y+height>c.y+BlockBottom(type,u,v)+Epsilon&&y+Epsilon<c.y+BlockSurface(type,u,v))return true;
+bool intersects(int64_t seed,Block type,Cell c,float x,float y,float z,float height,float radius=Radius,float* ledge=nullptr){
+    if(!IsSolid(type))return false;
+    x-=c.x;y-=c.y;z-=c.z;
+    auto hits=[&](CollisionBox box){
+        if(box.y1<=box.y0||x+radius<=box.x0+Epsilon||x-radius>=box.x1-Epsilon||
+           z+radius<=box.z0+Epsilon||z-radius>=box.z1-Epsilon||
+           y+height<=box.y0+Epsilon||y>=box.y1-Epsilon)return false;
+        if(ledge)*ledge=std::max(*ledge,c.y+box.y1);
+        return true;
+    };
+    bool contact=false;
+    if(ModelCollider(type)){
+        for(auto box:ModelBoxes(type,type==StoneFragments?FragmentForm(seed,c):-1))if(hits(box)){
+            if(!ledge)return true;
+            contact=true;
+        }
+        return contact;
     }
-    return false;
+    if(!IsStair(type)&&!IsSlab(type))return hits({0,0,0,1,SolidHeight(type),1});
+    for(int dz=0;dz<2;++dz)for(int dx=0;dx<2;++dx){
+        float u=dx*.5f+.25f,v=dz*.5f+.25f;
+        if(hits({u-.25f,BlockBottom(type,u,v),v-.25f,u+.25f,BlockSurface(type,u,v),v+.25f})){
+            if(!ledge)return true;
+            contact=true;
+        }
+    }
+    return contact;
 }
-bool solid(const VoxelWorld& w,float x,float y,float z,float height,float radius=Radius){
+bool solid(const VoxelWorld& w,float x,float y,float z,float height,float radius=Radius,float* ledge=nullptr){
     if(!VoxelWorld::Inside(cell(x),Bottom,cell(z))||!atmosphere::validAltitude(y)||y<w.FloorY()+1)return true;
-    if(y>=w.TopY()+1.f)return false;
-    for(int i=cell(x-radius+Epsilon);i<=cell(x+radius-Epsilon);++i)
-        for(int j=cell(z-radius+Epsilon);j<=cell(z+radius-Epsilon);++j)
-            for(int k=cell(y+Epsilon);k<=cell(y+height-Epsilon);++k){
-                if(intersects(w.Get(i,k,j),{i,k,j},x,y,z,height,radius))return true;
+    if(y>=w.TopY()+2.f)return false;
+    bool contact=false;
+    // Inclined branches extend into the layer above or below their owning cell.
+    // Cactus arms also reach a quarter block into the adjacent column.
+    for(int i=cell(x-radius-.25f+Epsilon);i<=cell(x+radius+.25f-Epsilon);++i)
+        for(int j=cell(z-radius-.25f+Epsilon);j<=cell(z+radius+.25f-Epsilon);++j)
+            for(int k=cell(y-.6875f+Epsilon);k<=cell(y+height+1.0625f-Epsilon);++k){
+                auto type=w.BodyMaterial(i,k,j);
+                if(intersects(w.recipe.seed,type,{i,k,j},x,y,z,height,radius,ledge)){
+                    if(!ledge)return true;
+                    contact=true;
+                }
             }
-    return false;
+    return contact;
 }
 float approach(float from,float to,float amount){return from+std::clamp(to-from,-amount,amount);}
 }
-bool PlayerMotion::Overlaps(const Traveler& p,Cell b,Block type){
-    return p.x+Radius>b.x&&p.x-Radius<b.x+1&&p.z+Radius>b.z&&p.z-Radius<b.z+1&&intersects(type,b,p.x,p.y,p.z,p.Height());
+bool PlayerMotion::Overlaps(const Traveler& p,Cell b,Block type,int64_t seed){
+    return intersects(seed,type,b,p.x,p.y,p.z,p.Height());
 }
 bool PlayerMotion::ClearBody(const VoxelWorld& w,float x,float y,float z,float radius,float height){
     return !solid(w,x,y,z,height,radius);
@@ -41,7 +66,9 @@ bool PlayerMotion::Underwater(const VoxelWorld& w,float x,float y,float z){
 bool PlayerMotion::InLava(const VoxelWorld& w,float x,float y,float z){
     int k=cell(y);float h=w.LavaHeight({cell(x),k,cell(z)});return h>0 && y<k+h;
 }
-void PlayerMotion::Update(VoxelWorld& w,const MoveInput& in,float seconds){
+void PlayerMotion::Update(VoxelWorld& w,const MoveInput& requested,float seconds){
+    const MoveInput in=w.player.forging?MoveInput{}:requested;
+    if(w.player.forging){pendingJump_=sprintLatch_=false;jumpTimer_=forwardTimer_=0;}
     if(atmosphere::spaceFraction(w.player.y)>0){
         const auto& v=w.player.driftVelocity;
         vx_=v[0];vy_=v[1];vz_=v[2];
@@ -149,6 +176,10 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
             vy_=9.f+core.grade;vortexCooldown_=3.3f;vortexTime_=0;
         }
     }else vortexTime_=0;
+    if(p.forging){
+        vx_=vy_=vz_=0;
+        fallPeak_=p.y;
+    }
     auto canMove=[&](float x,float z){
         if(solid(w,x,p.y,z,p.Height()))return false;
         return !sneak||!grounded_||in.jump||solid(w,x,p.y-.60f,z,p.Height());
@@ -164,14 +195,16 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
         while(waterY<Ceiling&&fluidHeight(waterY+1)>0)++waterY;
         float surface=waterY+fluidHeight(waterY);
         int bank=cell(surface+1.13f);
-        while(bank>cell(p.y)&&!IsSolid(w.Get(cell(bx),bank-1,cell(bz))))--bank;
+        while(bank>cell(p.y)&&!IsSolid(w.BodyMaterial(cell(bx),bank-1,cell(bz))))--bank;
         if(p.y+p.Height()>surface-.18f && bank>p.y && bank-surface<=1.13f && !solid(w,bx,float(bank)+.005f,bz,p.Height())){
             if(in.jump || p.y+p.Eye()>=surface-.18f)vy_=std::max(vy_,std::sqrt(2.f*30.4f*(bank+.19f-p.y)));
         }
     }
     if(grounded_&&!p.flying&&!inFluid&&wall&&(std::abs(vx_)+std::abs(vz_)>.01f)){
-        float ledge=std::ceil((p.y+.01f)*2)*.5f;
-        if(ledge-p.y<=.51f&&!solid(w,p.x,ledge,p.z,p.Height())&&!solid(w,nx,ledge,nz,p.Height())&&solid(w,nx,ledge-.01f,nz,p.Height()))p.y=ledge;
+        float ledge=p.y;
+        solid(w,nx,p.y,nz,p.Height(),Radius,&ledge);
+        if(ledge>p.y&&ledge-p.y<=.51f&&!solid(w,p.x,p.y,p.z,p.Height()+ledge-p.y)&&
+           !solid(w,nx,ledge,nz,p.Height()))p.y=ledge;
     }
     if(canMove(nx,p.z))p.x=nx;else vx_=0;
     if(canMove(p.x,nz))p.z=nz;else vz_=0;
@@ -187,7 +220,7 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
             fallPeak_=p.y;if(p.flying&&in.sneak)p.flying=false;
         }
         vy_=0;
-    }else if(p.flying)grounded_=solid(w,p.x,p.y-.003f,p.z,p.Height());
+    }else if(p.flying||p.forging)grounded_=solid(w,p.x,p.y-.003f,p.z,p.Height());
     if(inFluid||p.flying)fallPeak_=p.y;else fallPeak_=std::max(fallPeak_,p.y);
     if(headInFluid && w.recipe.mode!=Mode::Creative){
         p.air=std::max(0.f,p.air-dt);if(p.air==0){drownClock_+=dt;if(drownClock_>=1){p.health-=10;drownClock_-=1;}}

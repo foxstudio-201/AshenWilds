@@ -38,11 +38,12 @@ endif()
 
 add_executable(AshenWilds
     src/main.cpp
-    src/core/PerformanceStats.cpp
+    src/core/PerformanceStats.cpp src/core/DiscordPresence.cpp
     src/world/Caves.cpp
     src/world/VoxelWorld.cpp src/world/TreeFelling.cpp src/world/Desert.cpp src/world/Goblins.cpp src/world/Weather.cpp src/world/RealmChat.cpp
-    src/world/PlayerMotion.cpp
+    src/world/PlayerMotion.cpp src/world/ModelCollision.cpp
     src/ui/Inventory.cpp
+    src/ui/Workbench.cpp
     src/ui/DragonCompanions.cpp
     src/ui/CreativeCatalogue.cpp
     src/render/FootEffects.cpp
@@ -66,7 +67,7 @@ add_executable(AshenWilds
     src/core/ImageFile.cpp
     src/ui/GuildUI.cpp
     src/ui/Preferences.cpp
-    src/core/GameAudio.cpp
+    src/core/GameAudio.cpp src/core/SpatialAudio.cpp src/core/SurroundDevice.cpp
     src/core/Controls.cpp
     src/core/UiText.cpp
     src/ui/AppearanceEditors.cpp
@@ -106,10 +107,12 @@ target_include_directories(check_traveler_animation PRIVATE src)
 target_link_libraries(check_traveler_animation PRIVATE raylib)
 
 add_executable(check_world EXCLUDE_FROM_ALL tests/check_world.cpp tests/check_goblins.cpp src/render/FootEffects.cpp src/render/WeatherEffects.cpp src/world/Caves.cpp src/world/VoxelWorld.cpp src/world/TreeFelling.cpp src/world/Desert.cpp src/world/Goblins.cpp src/world/Weather.cpp src/world/RealmChat.cpp src/world/PlayerMotion.cpp)
-target_sources(AshenWilds PRIVATE src/world/Dragons.cpp src/render/DragonRenderer.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp src/render/PlasmaEffects.cpp)
+target_sources(AshenWilds PRIVATE src/world/Dragons.cpp src/render/DragonRenderer.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp src/render/PlasmaEffects.cpp src/render/ForgeEffects.cpp)
 target_sources(check_world PRIVATE tests/check_sky_islands.cpp tests/check_dragons.cpp src/world/Dragons.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp tests/check_goblin_ragdoll.cpp src/render/GoblinRagdoll.cpp)
 target_include_directories(check_world PRIVATE src)
-target_sources(check_world PRIVATE src/render/HeldPoseProfile.cpp)
+target_sources(AshenWilds PRIVATE src/world/Fish.cpp src/render/FishRenderer.cpp)
+target_sources(check_world PRIVATE src/world/Fish.cpp)
+target_sources(check_world PRIVATE src/render/HeldPoseProfile.cpp src/world/ModelCollision.cpp)
 target_link_libraries(check_world PRIVATE raylib overworld_263)
 
 add_executable(check_voxel_lighting EXCLUDE_FROM_ALL tests/check_voxel_lighting.cpp)
@@ -120,7 +123,27 @@ target_include_directories(check_ik PRIVATE src)
 target_link_libraries(check_ik PRIVATE raylib)
 
 if(WIN32)
-    target_link_libraries(AshenWilds PRIVATE comdlg32 windowscodecs ole32)
+    target_sources(AshenWilds PRIVATE src/windows/GameWindowIcon.cpp)
+    target_link_libraries(AshenWilds PRIVATE comdlg32 windowscodecs ole32 shell32)
+    find_path(ASHEN_DISCORD_SDK_ROOT include/discordpp.h
+        HINTS ENV ASHEN_DISCORD_SDK_ROOT "${PROJECT_SOURCE_DIR}/third_party/discord_social_sdk"
+        DOC "Discord Social SDK directory containing include, lib and bin")
+    if(ASHEN_DISCORD_SDK_ROOT)
+        set(discord_dll "${ASHEN_DISCORD_SDK_ROOT}/bin/release/discord_partner_sdk.dll")
+        set(discord_lib "${ASHEN_DISCORD_SDK_ROOT}/lib/release/discord_partner_sdk.lib")
+        set(discord_notice "${ASHEN_DISCORD_SDK_ROOT}/License-Notices.txt")
+        foreach(required "${discord_dll}" "${discord_lib}" "${discord_notice}" "${ASHEN_DISCORD_SDK_ROOT}/include/cdiscord.h")
+            if(NOT EXISTS "${required}")
+                message(FATAL_ERROR "Incomplete Discord Social SDK: ${required}")
+            endif()
+        endforeach()
+        set_source_files_properties(src/core/DiscordPresence.cpp PROPERTIES
+            COMPILE_DEFINITIONS ASHEN_DISCORD_SOCIAL=1 INCLUDE_DIRECTORIES "${ASHEN_DISCORD_SDK_ROOT}/include")
+        target_link_libraries(AshenWilds PRIVATE "${discord_lib}")
+        add_custom_command(TARGET AshenWilds POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${discord_dll}" "$<TARGET_FILE_DIR:AshenWilds>/discord_partner_sdk.dll"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${discord_notice}" "$<TARGET_FILE_DIR:AshenWilds>/Discord-License-Notices.txt" VERBATIM)
+    endif()
     set(ASHEN_NGX_ROOT "${CMAKE_SOURCE_DIR}/unreal/Plugins/DLSS/Source/ThirdParty/NGX" CACHE PATH "NGX SDK directory containing Include and Lib/x64")
     set(ASHEN_DLSS_DLL "${CMAKE_SOURCE_DIR}/unreal/Plugins/DLSS/Binaries/ThirdParty/Win64/nvngx_dlss.dll" CACHE FILEPATH "Production DLSS Super Resolution runtime")
     if(MSVC AND EXISTS "${ASHEN_NGX_ROOT}/Include/nvsdk_ngx.h" AND EXISTS "${ASHEN_DLSS_DLL}")
@@ -159,6 +182,21 @@ if(MSVC)
 else()
     target_compile_options(AshenWilds PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+add_executable(check_spatial_audio EXCLUDE_FROM_ALL
+    tests/check_spatial_audio.cpp src/core/SpatialAudio.cpp src/core/SurroundDevice.cpp)
+target_include_directories(check_spatial_audio PRIVATE src)
+target_link_libraries(check_spatial_audio PRIVATE raylib)
+
+# Keep optional test programs out of the game distribution.
+get_property(build_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(target IN LISTS build_targets)
+    if(target MATCHES "^check_")
+        set_target_properties(${target} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tests/Release")
+    endif()
+endforeach()
 
 add_custom_target(stage_assets ALL)
 add_dependencies(AshenWilds stage_assets)

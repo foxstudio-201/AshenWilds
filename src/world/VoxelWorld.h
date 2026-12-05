@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <optional>
 #include <string>
 #include <vector>
@@ -77,8 +78,39 @@ inline constexpr SlabMaterial SlabMaterials[]={
     {Block::Flagstone,"Flagstone slab"},{Block::Carved,"Carved stone slab"}
 };
 constexpr Block FirstTerrainSlab=Block(int(StickItem)+1),LastTerrainSlab=Block(int(FirstTerrainSlab)+std::size(SlabMaterials)-1);
-constexpr bool IsSlab(Block b){return IsGroundSlab(b)||IsIceSlab(b)||b==SandSlab||(b>=FirstTerrainSlab&&b<=LastTerrainSlab);}
+// Old saves use the original IDs for bottom slabs. Other halves and pairs have
+// their own world states, including which type of slab a pair should drop.
+enum class SlabForm { Bottom,Top,West,East,North,South,HorizontalPair,VerticalPair };
+constexpr int SlabKinds=1+std::size(SlabMaterials)+std::size(GroundMaterials)+4;
+constexpr Block FirstSlabState=Block(1700),LastSlabState=Block(int(FirstSlabState)+7*SlabKinds-1);
+constexpr bool ExtraSlabState(Block b){return b>=FirstSlabState&&b<=LastSlabState;}
+constexpr SlabForm FormOf(Block b){return ExtraSlabState(b)?SlabForm(1+(int(b)-int(FirstSlabState))/SlabKinds):SlabForm::Bottom;}
+constexpr bool PairedSlab(Block b){return FormOf(b)>=SlabForm::HorizontalPair;}
+constexpr bool VerticalSlab(Block b){auto f=FormOf(b);return (f>=SlabForm::West&&f<=SlabForm::South)||f==SlabForm::VerticalPair;}
+constexpr bool IsSlab(Block b){return IsGroundSlab(b)||IsIceSlab(b)||b==SandSlab||(b>=FirstTerrainSlab&&b<=LastTerrainSlab)||(ExtraSlabState(b)&&!PairedSlab(b));}
+constexpr int SlabKind(Block b){
+    if(ExtraSlabState(b))return (int(b)-int(FirstSlabState))%SlabKinds;
+    if(IsIceSlab(b))return SlabKinds-4+int(b)-int(FirstIceSlab);
+    if(IsGroundSlab(b))return 1+int(std::size(SlabMaterials))+int(b)-int(FirstGroundSlab);
+    return b==SandSlab?0:1+int(b)-int(FirstTerrainSlab);
+}
+constexpr Block BottomSlab(int kind){
+    if(kind==0)return SandSlab;
+    if(kind>=SlabKinds-4)return Block(int(FirstIceSlab)+kind-(SlabKinds-4));
+    if(kind>int(std::size(SlabMaterials)))return Block(int(FirstGroundSlab)+kind-1-int(std::size(SlabMaterials)));
+    return Block(int(FirstTerrainSlab)+kind-1);
+}
+constexpr Block SlabState(Block b,SlabForm form){
+    int kind=SlabKind(b);
+    return form==SlabForm::Bottom?BottomSlab(kind):Block(int(FirstSlabState)+(int(form)-1)*SlabKinds+kind);
+}
+constexpr bool SlabCoversFace(Block b,int face){
+    // Face order: up, down, north, south, west, east.
+    constexpr int covered[]={1,0,4,5,2,3};
+    return PairedSlab(b)||covered[int(FormOf(b))]==face;
+}
 constexpr Block SlabBase(Block b){
+    if(ExtraSlabState(b))b=BottomSlab(SlabKind(b));
     if(IsGroundSlab(b))return Block(int(Sandstone)+int(b)-int(FirstGroundSlab));
     if(IsIceSlab(b))return Block(int(FragileIce)+int(b)-int(FirstIceSlab));
     if(b==SandSlab)return Block::Sand;
@@ -182,21 +214,78 @@ inline constexpr DragonBreed DragonBreeds[]={
     {"terrible_terror","Terrible Terror","Terrible Terror spawn egg","Terrible Terror egg","terrible_terror/terrible_terror_egg",true},
     {"terrible_terror_titan_wing","Titan Wing Terrible Terror","Titan Wing Terrible Terror spawn egg","Titan Wing Terrible Terror egg","terrible_terror/terrible_terror_egg",true},
     {"triple_stryke","Triple Stryke","Triple Stryke spawn egg","Triple Stryke egg","triplestryke/triple_stryke_egg",true,DragonTemper::Territorial},
-    {"zippleback","Hideous Zippleback","Hideous Zippleback spawn egg","Hideous Zippleback egg","zippleback/egg_zippleback",true}
+    {"zippleback","Hideous Zippleback","Hideous Zippleback spawn egg","Hideous Zippleback egg","zippleback/egg_zippleback",true},
+    {"hotburple","Hotburple","Hotburple spawn egg","Hotburple egg","hotburple/egg_hotburple",true},
+    {"rumblehorn","Rumblehorn","Rumblehorn spawn egg","Rumblehorn egg","rumblehorn/egg_rumblehorn",true,DragonTemper::Territorial},
+    {"changewing","Changewing","Changewing spawn egg","Changewing egg","changewing/egg_changewing",true,DragonTemper::Wary},
+    {"thunderdrum","Thunderdrum","Thunderdrum spawn egg","Thunderdrum egg","thunderdrum/egg_thunderdrum",true,DragonTemper::Territorial}
 };
 constexpr int DragonCount=std::size(DragonBreeds);
 constexpr int HatchCount=DragonCount+3;
-constexpr Block DragonSpawnItem(int breed){return Block(2048+breed);}
-constexpr Block DragonHatchItem(int kind){return Block(2064+kind);}
-constexpr Block DragonTreat=Block(2081),DragonStaff=Block(2082),LastItem=DragonStaff;
+// Breed IDs and nest kinds are serialized independently. Nest kinds 14 through 16
+// are the original Speed Stinger colours and must keep hatching those same dragons.
+constexpr int OriginalDragonCount=14, FirstStingerHatch=14, FirstNewHatch=17;
+constexpr int FirstNewDragonEgg=1293;
+constexpr int BreedHatchKind(int breed){return breed<OriginalDragonCount?breed:FirstNewHatch+breed-OriginalDragonCount;}
+constexpr Block DragonSpawnItem(int breed){return Block(breed<OriginalDragonCount?2048+breed:FirstNewDragonEgg+2*(breed-OriginalDragonCount));}
+constexpr Block DragonHatchItem(int kind){return Block(kind<FirstNewHatch?2064+kind:FirstNewDragonEgg+2*(kind-FirstNewHatch)+1);}
+static_assert(DragonHatchItem(HatchCount-1)<FirstForestLimb);
+constexpr Block DragonTreat=Block(2081),DragonStaff=Block(2082);
+// Eight occupied cells per orientation. The lowest x/z corner owns the bench.
+constexpr Block WoodBench=Block(2083),LastBenchPart=Block(2114),StoneFragments=Block(2115);
+constexpr Block GrassFiber=Block(2116),GrassCord=Block(2117),StrippedLog=Block(2118),
+                BoundStick=Block(2119),StoneNail=Block(2120),KnappingHammer=Block(2121),CutStick=Block(2122),EarthenKiln=Block(2123),LastKilnPart=Block(2130),
+                CopperIngot=Block(2131),IronIngot=Block(2132),SteelFurnace=Block(2133),LastSteelPart=Block(2140),
+                SteelPlate=Block(2141),SmithingHammer=Block(2142),Cobblestone=Block(2143),IronPlate=Block(2144),StoneAnvil=Block(2145),LastAnvilPart=Block(2152),ForgePlan=Block(2153),
+                FirstForged=Block(2154),LastItem=Block(2162);
+constexpr bool BenchPart(Block b){return b>=WoodBench&&b<=LastBenchPart;}
+constexpr int BenchIndex(Block b){return (int(b)-int(WoodBench))%8;}
+constexpr int BenchFacing(Block b){return (int(b)-int(WoodBench))/8;}
+constexpr bool SteelPart(Block b){return b>=SteelFurnace&&b<=LastSteelPart;}
+constexpr bool KilnPart(Block b){return (b>=EarthenKiln&&b<=LastKilnPart)||SteelPart(b);}
+constexpr bool AnvilPart(Block b){return b>=StoneAnvil&&b<=LastAnvilPart;}
+constexpr int StationWidth(Block b,int facing){return AnvilPart(b)?2-(facing&1):KilnPart(b)?1:2;}
+constexpr int StationDepth(Block b,int facing){return AnvilPart(b)?1+(facing&1):StationWidth(b,facing);}
+constexpr bool StationPart(Block b){return BenchPart(b)||KilnPart(b)||AnvilPart(b);}
+constexpr Block ForgeProducts[]={IronPlate,SteelPlate,SmithingHammer};
+constexpr bool Forged(Block b){return b>=FirstForged&&b<=LastItem;}
+constexpr int ForgeGrade(Block b){return Forged(b)?(int(b)-int(FirstForged))%3:-1;}
+constexpr Block ForgeBase(Block b){return Forged(b)?ForgeProducts[(int(b)-int(FirstForged))/3]:b;}
+constexpr Block ForgedItem(int pattern,int grade){return Block(int(FirstForged)+pattern*3+grade);}
+constexpr Block StationItem(Block b){return AnvilPart(b)?StoneAnvil:SteelPart(b)?SteelFurnace:KilnPart(b)?EarthenKiln:BenchPart(b)?WoodBench:b;}
+constexpr int StationIndex(Block b){return (KilnPart(b)||AnvilPart(b))?(int(b)-int(StationItem(b)))%2:BenchIndex(b);}
+constexpr int StationFacing(Block b){return (KilnPart(b)||AnvilPart(b))?(int(b)-int(StationItem(b)))/2:BenchFacing(b);}
+struct WorkshopAsset {Block item; const char *model,*name; int tile;};
+inline constexpr WorkshopAsset WorkshopAssets[]={
+    {WoodBench,"woodbench","Artisan workbench",105},{StoneFragments,"stone_fragments","Stone fragments",106},
+    {GrassFiber,"grass_fiber","Long grass fiber",107},{GrassCord,"grass_cord","Grass cord",108},
+    {StrippedLog,"stripped_log","Stripped log",109},{BoundStick,"bound_stick","Cord-bound stick",110},
+    {StoneNail,"stone_nail","Stone nail",111},{KnappingHammer,"knapping_hammer","Knapping hammer",112},
+    {CutStick,"cut_stick","Cut wooden stick",113},{EarthenKiln,"earthenware_kiln","Earthenware kiln",114},
+    {CopperIngot,"copper_ingot","Copper ingot",115},{IronIngot,"iron_ingot","Iron ingot",116},
+    {SteelFurnace,"steel_furnace","Steel furnace",117},{SteelPlate,"steel_plate","Steel plate",118},
+    {SmithingHammer,"smithing_hammer","Iron smithing hammer",119},{Cobblestone,"cobblestone","Cobblestone",120},
+    {IronPlate,"iron_plate","Iron plate",122},
+    {StoneAnvil,"stone_forging_anvil","Stone forging anvil",123}
+};
 static_assert(LastBlock<DragonSpawnItem(0));
-constexpr int DragonSpawnIndex(Block b){int i=int(b)-2048;return i>=0&&i<DragonCount?i:-1;}
-constexpr int DragonHatchIndex(Block b){int i=int(b)-2064;return i>=0&&i<HatchCount?i:-1;}
+static_assert(LastBlock<FirstSlabState&&LastSlabState<DragonSpawnItem(0));
+constexpr int DragonSpawnIndex(Block b){
+    if(b>=DragonSpawnItem(0)&&b<=DragonSpawnItem(OriginalDragonCount-1))return int(b)-2048;
+    int i=int(b)-FirstNewDragonEgg;
+    return i>=0&&i<2*(DragonCount-OriginalDragonCount)&&i%2==0?OriginalDragonCount+i/2:-1;
+}
+constexpr int DragonHatchIndex(Block b){
+    if(b>=DragonHatchItem(0)&&b<=DragonHatchItem(FirstNewHatch-1))return int(b)-2064;
+    int i=int(b)-FirstNewDragonEgg;
+    return i>=0&&i<2*(DragonCount-OriginalDragonCount)&&i%2==1?FirstNewHatch+i/2:-1;
+}
 constexpr bool IsDragonEgg(Block b){return DragonSpawnIndex(b)>=0||DragonHatchIndex(b)>=0;}
 inline constexpr const char* StingerEggTextures[]={"speedstinger/egg_floutscout_1","speedstinger/egg_ice_breaker_2","speedstinger/egg_sweet_sting_3"};
 inline constexpr const char* StingerEggNames[]={"Floutscout egg","Ice Breaker egg","Sweet Sting egg"};
-constexpr int HatchBreed(int kind){return kind<DragonCount?kind:7;}
-constexpr const char* HatchTexture(int kind){return kind<DragonCount?DragonBreeds[kind].eggTexture:StingerEggTextures[kind-DragonCount];}
+constexpr bool StingerVariantEgg(int kind){return kind>=FirstStingerHatch&&kind<FirstNewHatch;}
+constexpr int HatchBreed(int kind){return kind<OriginalDragonCount?kind:StingerVariantEgg(kind)?7:OriginalDragonCount+kind-FirstNewHatch;}
+constexpr const char* HatchTexture(int kind){return StingerVariantEgg(kind)?StingerEggTextures[kind-FirstStingerHatch]:DragonBreeds[HatchBreed(kind)].eggTexture;}
 enum class DragonMotion : uint8_t { Idle,Walk,Flap,Glide,Dive,Takeoff,Land,Climb,Hover,Run,Sit,Sleep,Count };
 constexpr size_t DragonMotionCount=size_t(DragonMotion::Count);
 enum class DragonGesture { None,Bite,Call,Curious,Breath };
@@ -343,18 +432,26 @@ struct DragonWake {float x,y,z,radius,strength,age;};
 enum class DragonCall { Flap,Growl,Hurt,Death };
 struct DragonSound {int breed;DragonCall call;unsigned variant;float x,y,z;};
 
-enum class MobSpecies { Goblin };
+enum class MobSpecies { Goblin,Carp,TropicalFish,Goby,Clownfish };
 struct SpawnEgg {
     MobSpecies species; Block item; const char* name; int tile;
     std::array<unsigned char,3> shell,spots;
 };
 inline constexpr Block GoblinEgg=Block(1288);
-inline constexpr SpawnEgg SpawnEggs[]={{MobSpecies::Goblin,GoblinEgg,"Goblin spawn egg",126,{161,179,71},{106,58,43}}};
+inline constexpr Block CarpEgg=Block(1289),TropicalFishEgg=Block(1290);
+inline constexpr Block GobyEgg=Block(1291),ClownfishEgg=Block(1292);
+inline constexpr SpawnEgg SpawnEggs[]={
+    {MobSpecies::Goblin,GoblinEgg,"Goblin spawn egg",126,{161,179,71},{106,58,43}},
+    {MobSpecies::Carp,CarpEgg,"Carp spawn egg",126,{242,219,172},{178,64,37}},
+    {MobSpecies::TropicalFish,TropicalFishEgg,"Tropical fish spawn egg",126,{47,156,165},{245,168,64}},
+    {MobSpecies::Goby,GobyEgg,"Goby spawn egg",126,{160,171,118},{151,75,95}},
+    {MobSpecies::Clownfish,ClownfishEgg,"Clownfish spawn egg",126,{240,117,37},{250,239,210}}
+};
 constexpr const SpawnEgg* EggFor(Block item){
     for(const auto& egg:SpawnEggs)if(egg.item==item)return &egg;
     return nullptr;
 }
-enum class ToolKind { Pickaxe,Axe,Shovel,Club,Staff };
+enum class ToolKind { Pickaxe,Axe,Shovel,Club,Staff,Hammer };
 struct ToolDefinition { Block id;ToolKind kind;int tier;const char* name;const char* model;int damage; };
 inline constexpr ToolDefinition Tools[]={
     {WoodPickaxe,ToolKind::Pickaxe,0,"Wooden pickaxe","wood_pickaxe",4},
@@ -365,9 +462,12 @@ inline constexpr ToolDefinition Tools[]={
     {WoodShovel,ToolKind::Shovel,0,"Wooden shovel","wood_shovel",3},{StoneShovel,ToolKind::Shovel,1,"Stone shovel","stone_shovel",4},
     {IronShovel,ToolKind::Shovel,2,"Iron shovel","iron_shovel",5},
     {WoodenClub,ToolKind::Club,0,"Wooden club","wooden_club",6},
-    {DragonStaff,ToolKind::Staff,1,"Dragon Spear","dragon_spear",3}
+    {DragonStaff,ToolKind::Staff,1,"Dragon Spear","dragon_spear",3},
+    {KnappingHammer,ToolKind::Hammer,1,"Knapping hammer","knapping_hammer",4},
+    {SmithingHammer,ToolKind::Hammer,2,"Iron smithing hammer","smithing_hammer",6}
 };
 constexpr const ToolDefinition* ToolFor(Block b){
+    b=ForgeBase(b);
     for(const auto& tool:Tools)if(tool.id==b)return &tool;
     return nullptr;
 }
@@ -408,7 +508,7 @@ constexpr Block ForestPiece(TreeSpecies species,int part){return part>=SpeciesSt
 constexpr bool IsTrunk(Block b){return b==Block::Wood||(ForestBlock(b)&&ForestPart(b)==0);}
 constexpr bool IsCanopy(Block b){return b==Block::Leaves||b==Block::Pine||(ForestBlock(b)&&ForestPart(b)==1);}
 constexpr bool ForestBranch(Block b){return ForestBlock(b)&&ForestPart(b)>=2;}
-constexpr bool KnownBlock(int n){return (n>=0&&n<=int(LastTimberJoint))||(n>=int(FirstStair)&&n<=1117)||(n>=1155&&n<=int(LastGroundSlab))||(n>=int(FirstForestLimb)&&n<=int(LastBlock));}
+constexpr bool KnownBlock(int n){return (n>=int(StoneAnvil)&&n<=int(LastAnvilPart))||n==int(Cobblestone)||(n>=int(SteelFurnace)&&n<=int(LastSteelPart))||(n>=int(EarthenKiln)&&n<=int(LastKilnPart))||(n>=int(FirstSlabState)&&n<=int(LastSlabState))||(n>=int(WoodBench)&&n<=int(StoneFragments))||(n>=0&&n<=int(LastTimberJoint))||(n>=int(FirstStair)&&n<=1117)||(n>=1155&&n<=int(LastGroundSlab))||(n>=int(FirstForestLimb)&&n<=int(LastBlock));}
 constexpr Block StairItem(int material){if(material>=FirstGroundStairMaterial)return Block(int(FirstGroundStair)+(material-FirstGroundStairMaterial)*StairStates);
     return material<OriginalStairMaterials?Block(int(FirstStair)+material*StairStates):Block(int(FirstIceStair)+(material-OriginalStairMaterials)*StairStates);}
 constexpr int StairOffset(Block b){if(b>=FirstGroundStair)return int(b)-int(FirstGroundStair)+FirstGroundStairMaterial*StairStates;
@@ -429,13 +529,19 @@ constexpr bool StairRaised(Block b,float x,float z){
     return shape==StairShape::InnerLeft||shape==StairShape::InnerRight?sides[d]||side:sides[d]&&side;
 }
 constexpr bool IsGear(Block b){return b>=GearItem(Gear::Hood)&&b<=LastGear;}
-constexpr bool KnownItem(int id){return id==int(DragonTreat)||id==int(DragonStaff)||(id>=0&&id<=int(LastItem)&&IsDragonEgg(Block(id)))||KnownBlock(id)||(id>=0&&id<=int(LastItem)&&EggFor(Block(id)))||(id>=512&&id<=int(LastGear))||(id>=1118&&id<=int(StonePickaxe))||
+constexpr bool KnownItem(int id){return (id>=int(WoodBench)&&id<=int(LastItem))||id==int(DragonTreat)||id==int(DragonStaff)||(id>=0&&id<=int(LastItem)&&IsDragonEgg(Block(id)))||KnownBlock(id)||(id>=0&&id<=int(LastItem)&&EggFor(Block(id)))||(id>=512&&id<=int(LastGear))||(id>=1118&&id<=int(StonePickaxe))||
     (id>=1200&&id<=int(RawMineral(MineralCount-1)))||(id>=1240&&id<=int(MineralChip(MineralCount-1)))||(id>=int(IronPickaxe)&&id<=int(WoodenClub));}
 inline constexpr const char* GearNames[]={"Tracker hood","Ranger tunic","Field trousers","Trail boots","Copper circlet","Amber earring","River pendant","Bronze cuff","Ember ring","Utility belt","Trail anklet","Artisan field pack"};
 constexpr bool IsGrassVariant(Block b){return b>=FirstGrassVariant&&b<=LastGrassVariant;}
 constexpr int PlantIndex(Block b){return IsGrassVariant(b)?OriginalPlants+int(b)-int(FirstGrassVariant):int(b)-int(Block::MeadowGrass);}
 constexpr Block PlantBlock(int i){return i<OriginalPlants?Block(int(Block::MeadowGrass)+i):Block(int(FirstGrassVariant)+i-OriginalPlants);}
 constexpr bool TallGrass(Block b){return IsGrassVariant(b)&&PlantModels[PlantIndex(b)].authoredHeight>1.f;}
+constexpr Block CutGrass(Block b){
+    if(b==PlantBlock(6))return PlantBlock(11);
+    if(b==PlantBlock(14))return PlantBlock(10);
+    if(b==PlantBlock(15))return PlantBlock(13);
+    return Block::MeadowGrass;
+}
 constexpr bool IsRoot(Block b){return (ForestBranch(b)&&ForestPart(b)>=14&&ForestPart(b)<18)||(IsTimberJoint(b)&&b>=TimberJoint(true,1))||(b>=Block::RootE&&b<=Block::RootS)||(int(b)>=FirstTreeLink+27*4&&int(b)<FirstTreeLink+54*4);}
 constexpr Block TreeLink(bool root,int stage,int turn,int rise,int direction){
     int shape=((int(root)*3+stage)*3+turn+1)*3+rise+1;
@@ -461,6 +567,8 @@ constexpr Block BranchMesh(Block b){
     return TreeLink(stage==3,stage==3?0:stage,0,stage==1?1:0,index%4);
 }
 constexpr Block InventoryItem(Block b){
+    if(ExtraSlabState(b))return SlabState(b,VerticalSlab(b)?SlabForm::West:SlabForm::Bottom);
+    if(StationPart(b))return StationItem(b);
     if(ForestBranch(b))return ForestPiece(SpeciesOf(b),IsRoot(b)?14:2);
     if(TreePart(b))return IsRoot(b)?Block::RootE:Block::BranchE;
     return IsStair(b)?StairItem(StairMaterialIndex(b)):b;
@@ -474,13 +582,40 @@ struct LooseBlock { Block kind;float x,y,z,vx,vy,vz,age; int amount=1; float pic
 constexpr bool IsPlant(Block b){return (b>=Block::MeadowGrass&&b<=Block::Pondweed)||IsGrassVariant(b);}
 constexpr bool IsSolid(Block b){return b!=Block::Air&&!IsPlant(b)&&b!=Block::Water&&b!=TerrainLava&&!IsTorch(b);}
 constexpr bool HasIceReflection(Block b){auto m=BuildingMaterial(b);return m==PackedIce||m==BlueIce||m==CrystalIce;}
-constexpr bool BlocksLight(Block b){return IsSolid(b)&&BuildingMaterial(b)!=CrystalIce;}
-constexpr float SolidHeight(Block b){return IsSolid(b)?(IsSlab(b)?.5f:1.f):0.f;}
-constexpr float BlockSurface(Block b,float x,float z){
+constexpr bool BlocksLight(Block b){return IsSolid(b)&&!StationPart(b)&&b!=StoneFragments&&BuildingMaterial(b)!=CrystalIce;}
+constexpr float SolidHeight(Block b){return KilnPart(b)?1.f:b==StoneFragments?.25f:BenchPart(b)?(BenchIndex(b)<4?.92f:0.f):IsSolid(b)?(IsSlab(b)&&FormOf(b)==SlabForm::Bottom?.5f:1.f):0.f;}
+constexpr bool ModelCollider(Block b){return b==StoneFragments||TreePart(b)||IsTrunk(b)||IsCactus(b);}
+constexpr bool CoversGrass(Block b){
+    return IsSolid(b)&&!ModelCollider(b)&&!StationPart(b)&&!IsCanopy(b)&&!IsStair(b)&&(!IsSlab(b)||PairedSlab(b));
+}
+struct CollisionBox {float x0,y0,z0,x1,y1,z1;};
+constexpr int FragmentForms=64;
+struct Cell;
+int FragmentForm(int64_t seed,Cell cell);
+std::span<const CollisionBox> ModelBoxes(Block b,int form=-1);
+float ModelSurface(Block b,float x,float z,bool bottom,int form=-1);
+constexpr float BlockSurface(Block b,float x,float z,int form=-1){
+    if(KilnPart(b)&&StationIndex(b)==1)return x>.06f&&x<.94f&&z>.06f&&z<.94f?1.f:0.f;
+    if(ModelCollider(b))return ModelSurface(b,x,z,false,form);
+    if(VerticalSlab(b)&&!PairedSlab(b)){
+        switch(FormOf(b)){
+        case SlabForm::West:return x<.5f;
+        case SlabForm::East:return x>=.5f;
+        case SlabForm::North:return z<.5f;
+        default:return z>=.5f;
+        }
+    }
+    if(BenchPart(b)&&BenchIndex(b)>=4){
+        int n=BenchIndex(b);float u=(n&1)+x-1.f,v=((n>>1)&1)+z-1.f;
+        float back=BenchFacing(b)==0?v:BenchFacing(b)==1?u:BenchFacing(b)==2?-v:-u;
+        return back>.28f&&back<.64f?.76f:0.f;
+    }
     if(IsStair(b))return StairInverted(b)||StairRaised(b,x,z)?1.f:.5f;
     return SolidHeight(b);
 }
-constexpr float BlockBottom(Block b,float x,float z){
+constexpr float BlockBottom(Block b,float x,float z,int form=-1){
+    if(ModelCollider(b))return ModelSurface(b,x,z,true,form);
+    if(FormOf(b)==SlabForm::Top)return .5f;
     return IsStair(b)&&StairInverted(b)&&!StairRaised(b,x,z)?.5f:0.f;
 }
 enum class GoblinAct { Idle,Walk,Run,Attack,Detect,Guard,Hop,Jump,Swim,Dance,Rest,Look,Scratch,Fidget,BlockWeapon };
@@ -518,6 +653,12 @@ struct TerrainChunk263;
 enum class Habitat : uint8_t { Plains, Forest, Jungle, Marsh, Taiga, Alpine, Rocky, Desert, Savanna, Beach, Ocean, River, Meadow, Barren };
 struct Column { short height=0; Region region=Region::Meadow; uint32_t decoration=0; Habitat habitat=Habitat::Plains; const char* biomeName="Plains"; };
 struct Cell { int x,y,z; bool operator==(const Cell&) const=default; };
+struct SlabPlacement {Cell cell;Block state;Block previous;};
+constexpr Cell BenchAnchor(Cell p,Block part){
+    if(AnvilPart(part)){int n=StationIndex(part),odd=StationFacing(part)%2;return {p.x-n*(1-odd),p.y,p.z-n*odd};}
+    if(KilnPart(part))return {p.x,p.y-StationIndex(part),p.z};
+    int n=BenchIndex(part);return {p.x-(n&1),p.y-(n>>2),p.z-((n>>1)&1)};
+}
 struct TreeCell {Cell cell;Block type;};
 struct FallingTree {
     Cell pivot{};
@@ -548,9 +689,13 @@ constexpr Block MountItem(Block item,Cell towardSupport){
     return Block::Air;
 }
 const char* BlockName(Block type);
+enum class HarvestRequirement { None, Axe, StonePickaxe, Gather };
+HarvestRequirement HarvestRule(Block block);
+bool CanMine(Block block,Block tool);
 float MiningSeconds(Block b,Block tool=Block::Air,int depth=0);
 Block VeinMaterial(int x,int y,int z,int depth,uint32_t seed,Block host);
 constexpr int Durability(Block b){
+    if(Forged(b)&&ForgeBase(b)==SmithingHammer)return 160+ForgeGrade(b)*160;
     if(const auto* tool=ToolFor(b))return (tool->tier==0?64:tool->tier==1?144:320)+(tool->kind==ToolKind::Club?24:0);
     if(IsWoodBucket(b))return 80;
     constexpr int gear[]{128,224,192,160,150,96,128,120,144,180,112,256};
@@ -573,7 +718,39 @@ constexpr int MaxStackFor(Block item){
 inline constexpr Gear WornKinds[]={Gear::Hood,Gear::Tunic,Gear::Trousers,Gear::Boots,Gear::Circlet,Gear::Earring,Gear::Earring,Gear::Pendant,Gear::Cuff,Gear::Cuff,Gear::Ring,Gear::Ring,Gear::Belt,Gear::Anklet,Gear::FieldPack};
 inline constexpr const char* WornNames[]={"Head","Torso","Legs","Feet","Head","Left ear","Right ear","Neck","Left wrist","Right wrist","Left ring","Right ring","Waist","Ankles","Back slot"};
 constexpr int WornCount=std::size(WornKinds),CraftStart=TotalSlots+WornCount,CraftOutput=CraftStart+4,OffhandSlot=CraftOutput+1,AllSlots=OffhandSlot+1;
-struct CraftRecipe {Block result;int amount;float seconds;std::array<Block,4> ingredients;};
+constexpr int BenchStart=AllSlots,BenchOutput=BenchStart+36,BenchEnd=BenchOutput+1;
+struct WorkbenchGrid {
+    Cell anchor{};
+    int facing=0;
+    bool kiln=false,steel=false,anvil=false;
+    int pattern=-1,hits=0,perfect=0;
+    float phase=0,stroke=0,sparkAge=2,contactX=0,contactZ=0;
+    bool pendingHit=false,onMark=false;
+    int ForgePattern()const;
+    int Blows()const{return pattern==2?9:pattern==1?7:5;}
+    float Window()const{return .31f-.045f*std::max(0,pattern)-.075f*hits/Blows();}
+    float Cursor()const{return 1.f-std::abs(phase-1.f);}
+    float Zone()const{return .48f+.18f*std::sin(1.74f*hits+.61f*pattern);}
+    std::array<float,3> Contact()const;
+    bool WithinHammerReach(float x,float y,float z)const;
+    void SetContact(float x,float z);
+    float door=0.f;
+    int InputCount()const{return steel?6:4;}
+    bool Accessible()const{return !steel||door>=1.f;}
+    bool Visible(int index)const{return anvil?(index>=0&&index<=9)||index==36:!kiln||index<InputCount()+2||index==36;}
+    float temperature=20.f;
+    float Heat()const{return temperature;}
+    bool CanFire()const;
+    bool Fire();
+    std::array<Stack,37> slots{};
+    float remaining=0, duration=0;
+    std::vector<Stack> consumed;
+};
+struct CraftRecipe {
+    Block result;int amount;float seconds;std::array<Block,36> ingredients;
+    std::array<int,36> quantities{};bool shaped=false;int width=2;
+    int Need(int i)const{return std::max(1,quantities[i]);}
+};
 const std::vector<CraftRecipe>& CraftRecipes();
 constexpr int RiverCellY=3;
 constexpr float FullSurface=8.f/9.f,RiverSurface=RiverCellY+FullSurface;
@@ -599,6 +776,16 @@ struct Traveler {
     std::array<Stack,AllSlots-TotalSlots> fittings{};
     const Stack& Offhand() const {return Slot(OffhandSlot);}
     float craftRemaining=0;
+    std::shared_ptr<WorkbenchGrid> station,forging;
+    int HammerSlot()const;
+    bool BeginForge();
+    bool ForgeInReach()const;
+    bool SwingForge();
+    int SlotCount()const{return station?BenchEnd:AllSlots;}
+    int GridWidth()const{return station?6:2;}
+    int GridStart()const{return station?BenchStart:CraftStart;}
+    int OutputSlot()const{return station?BenchOutput:CraftOutput;}
+    float& CraftTime(){return station?station->remaining:craftRemaining;}
     bool ExpandedBench() const {return fittings[WornCount-1].type==GearItem(Gear::FieldPack);}
     int MatchingRecipe(int preferred=-1) const;
     bool BeginCraft(int preferred=-1);
@@ -608,8 +795,8 @@ struct Traveler {
     float air=15.f;
     float Height() const {return stance==Stance::Swimming?.6f:stance==Stance::Crouching?1.5f:1.8f;}
     float Eye() const {return stance==Stance::Swimming?.4f:stance==Stance::Crouching?1.27f:1.62f;}
-    Stack& Slot(int i){return i<BeltSlots?belt[i]:i<TotalSlots?pack[i-BeltSlots]:fittings[i-TotalSlots];}
-    const Stack& Slot(int i)const{return i<BeltSlots?belt[i]:i<TotalSlots?pack[i-BeltSlots]:fittings[i-TotalSlots];}
+    Stack& Slot(int i){return i>=BenchStart?station->slots[i-BenchStart]:i<BeltSlots?belt[i]:i<TotalSlots?pack[i-BeltSlots]:fittings[i-TotalSlots];}
+    const Stack& Slot(int i)const{return i>=BenchStart?station->slots[i-BenchStart]:i<BeltSlots?belt[i]:i<TotalSlots?pack[i-BeltSlots]:fittings[i-TotalSlots];}
     int SlotLimit(int slot,Block type) const;
     bool TakeSlot(int slot,Stack& carried,bool half);
     bool PlaceSlot(int slot,Stack& carried,int amount,bool allowSwap=false);
@@ -625,9 +812,41 @@ struct ChatEntry {std::string author,input,reply,detail;};
 inline constexpr int ChatLimit=128;
 struct WeatherFront;
 struct WeatherEpoch {double offset;float weight;};
+struct FishSpecies {
+    MobSpecies mob;
+    const char* name;
+    const char* asset;
+    int skins,health,breedingSeason;
+    bool laysEggs;
+    float cruise,head,tail,halfWidth;
+};
+// Stable order: the realm format stores the species index.
+inline constexpr std::array<FishSpecies,4> FishKinds{{
+    {MobSpecies::Carp,"Carp","carp",7,12,0,true,.70f,.20f,.48f,.47f},
+    {MobSpecies::TropicalFish,"Tropical fish","tropical",7,7,1,false,.81f,.20f,.23f,.33f},
+    {MobSpecies::Goby,"Goby","goby",2,9,0,true,.56f,.21f,.51f,.47f},
+    {MobSpecies::Clownfish,"Clownfish","clownfish",15,6,1,true,.75f,.21f,.29f,.32f}
+}};
+constexpr bool FishEgg(Block b){auto egg=EggFor(b);return egg&&egg->species!=MobSpecies::Goblin;}
+struct Fish {
+    uint32_t id=0,school=0;
+    int species=0,variant=0,health=1;
+    bool female=false,stranded=false;
+    float x=0,y=0,z=0,yaw=0,phase=0,age=0,speed=0,flee=0;
+    float airDamage=0,hop=0,verticalSpeed=0,breedingRest=0,gestation=0;
+    float escapeBlend=0,landBlend=0;
+    std::array<float,6> heading{},elevation{};
+    float pitch=0,goalTime=0,pace=1;
+    std::array<float,3> velocity{},goal{};
+    uint32_t decision=0;
+    int MaxHealth() const {return FishKinds[species].health;}
+    float Growth() const {return .38f+.62f*std::clamp(age/180.f,0.f,1.f);}
+};
+struct FishRoe {float x,y,z,remaining;uint32_t school;int variant,count,species=0;};
 struct WindborneBlock {Block type;float x,y,z,vx,vy,vz,age,release;bool shatter;};
 struct VortexField {float x=0,y=0,z=0,power=0,radius=0;int grade=0;bool water=false;};
 struct Entry {std::filesystem::path path; Recipe recipe;};
+float TerrainNoise(float x,float z,uint32_t seed);
 uint32_t Hash(int x,int z,uint32_t seed);
 class VoxelWorld {
 public:
@@ -650,6 +869,7 @@ public:
     const char* BiomeNameAt(Cell p) const;
     const Column& At(int x,int z) const;
     Cell ChunkOrigin(int slot) const;
+    void Dirty(Cell p,std::set<int>& chunks) const;
     void StreamAround(float x,float z,int budget=Grid*Grid);
     VoxelWorld ScenerySnapshot(ChunkPos pos,bool surveyOnly=false) const;
     void GenerateScenery();
@@ -661,7 +881,20 @@ public:
     Block PlantAt(int x,int y,int z) const;
     std::array<float,3> Current(int x,int y,int z) const;
     mutable uint64_t mapRevision=1;
+    struct ChartTile {
+        std::array<unsigned char,Chunk*Chunk*3> rgb{};
+        uint64_t revision=0;
+        unsigned day=0;
+    };
+    mutable std::map<ChunkPos,ChartTile> chartTiles;
+    mutable std::set<ChunkPos> unpainted;
     mutable std::set<ChunkPos> charted;
+    static constexpr int ChartPageChunks=8;
+    static ChunkPos ChartPage(ChunkPos chunk){
+        auto page=[](int i){return i/ChartPageChunks-int(i%ChartPageChunks<0);};
+        return {page(chunk.first),page(chunk.second)};
+    }
+    mutable std::set<ChunkPos> chartPages;
     void Chart(int slot)const{ChartChunk(resident_[slot]);}
     void ChartChunk(ChunkPos pos)const;
     mutable std::array<int,4> chartBounds{};
@@ -674,6 +907,7 @@ public:
     const CaveColumn& CavesAt(int x,int z) const;
     bool CaveAir(int x,int y,int z) const;
     Block Get(int x,int y,int z) const;
+    Block BodyMaterial(int x,int y,int z) const;
     int Water(int x,int y,int z) const;
     float WaterHeight(int x,int y,int z) const;
     static constexpr int DaysPerSeason=8;
@@ -682,7 +916,9 @@ public:
     int SeasonIndex() const {return (calendarDay/DaysPerSeason)%4;}
     float SeasonPhase() const {return SeasonIndex()+float((calendarDay%DaysPerSeason+dayTime/DaySeconds)/DaysPerSeason);}
     void AdvanceClock(double dt);
+    void FastForwardTo(double target);
     double dayTime=100.;
+    double clockDistance=0,clockDuration=0,clockElapsed=0;
     std::vector<ChatEntry> chat;
     void SubmitChat(std::string author,std::string input);
     double weatherTime=100.;
@@ -692,12 +928,15 @@ public:
     void StepWeather(float dt);
     static constexpr float WeatherBlendSeconds=12.f;
     float WeatherBlend()const;
+    struct WeatherStrength { float storm=1, tornado=1, pull=1, eject=1; };
+    WeatherStrength weatherStrength;
     VortexField vortex;
     std::vector<WindborneBlock> debris;
     int ColumnRoofBound(int x,int z) const;
     float RainSurface(int x,int z,Block& material) const;
     int AddWater(Cell p,int units);
     bool UseWoodBucket(Cell hit,Cell adjacent);
+    bool GatherFragments(Cell p);
     void DropMined(Cell p,Block deposit,Block tool);
     int Lava(Cell p) const;
     int AddLava(Cell p,int units);
@@ -707,17 +946,28 @@ public:
     const std::vector<Cell>& NativeGlowOres(ChunkPos pos) const;
     void StepTemperature(float dt);
     bool Set(Cell p,Block block);
+    std::optional<float> FootSupport(float x,float feetY,float z)const;
+    bool CanPlaceBench(Cell anchor,Block station=WoodBench,int facing=0) const;
+    bool PlaceBench(Cell anchor,int facing,Block station=WoodBench);
+    bool OpenBench(Cell p);
+    const auto& Workbenches()const{return benches_;}
+    void StepCraft(float dt);
     bool PlaceTimber(Cell p,Cell support,Block item,int facing);
+    std::optional<SlabPlacement> PlanSlab(Block item,Cell hit,Cell adjacent,Cell destination,float u,float v,float w) const;
     Block JoinedStair(Cell p,Block stair) const;
     void Flow();
     void Drop(Cell cell,Block b);
     bool TossSlot(int slot,int amount);
     bool TossStack(Stack& stack,int amount);
-    int StepDrops(float dt);
+    int StepDrops(float dt,std::vector<Stack>* collected=nullptr);
     void StepDesert(float dt);
     using GoblinEyes=std::function<std::optional<MobView>(const Goblin&)>;
     using DragonEyes=std::function<std::optional<MobView>(const Dragon&,bool)>;
     void StepGoblins(float dt,const GoblinEyes& eyes={});
+    std::vector<Fish> fish;
+    std::vector<FishRoe> fishRoe;
+    void StepFish(float dt);
+    bool StrikeFish(uint32_t id,Block tool);
     using DragonBodyFits=std::function<bool(const Dragon&,float,float,float)>;
     using DragonRay=std::function<std::optional<float>(const Dragon&,std::array<float,3>,std::array<float,3>)>;
     void StepDragons(float seconds,std::optional<std::array<float,3>> riddenMuzzle=std::nullopt,const DragonBodyFits& bodyFits={},const DragonEyes& eyes={},const DragonRay& raycast={});
@@ -768,7 +1018,7 @@ public:
     std::set<int> felledChunks;
     const auto& Tumbleweeds()const{return tumbleweeds_;}
     static constexpr float WindX=.82906f,WindZ=.55914f;
-    bool ClearDropPath(std::array<float,3> from,std::array<float,3> to) const;
+    bool ClearDropPath(std::array<float,3> from,std::array<float,3> to,std::optional<Cell> ignoredStation={}) const;
     static constexpr int LightHalo=16;
     uint64_t LightRevision() const { return lightRevision_; }
     const auto& Torches()const{return torches_;}
@@ -791,6 +1041,9 @@ public:
 private:
     bool DropObstructed(float x,float y,float z) const;
     VoxelWorld(Recipe recipe,bool scenery,std::shared_ptr<Overworld263> terrain);
+    std::map<KeyType,std::shared_ptr<WorkbenchGrid>> benches_;
+    bool SetCell(Cell p,Block b);
+    Block BaseBlock(int x,int y,int z) const;
     std::shared_ptr<Overworld263> terrain_;
     mutable std::array<std::shared_ptr<const TerrainChunk263>,16> terrainCache_{};
     const TerrainChunk263& NativeChunk(int x,int z) const;
@@ -810,6 +1063,8 @@ private:
     std::map<KeyType,PackTurn> packTurns_;
     void ChoosePackAttackers(float dt);
     uint32_t combatRolls_=0;
+    uint32_t workshopRolls_=0;
+    void RollWorkshopExperience(const WorkbenchGrid& grid);
     void SeedGoblinPacks();
     void AlertGoblins(int64_t pack,int target,float x,float y,float z);
     uint32_t nextDragon_=1;
@@ -825,6 +1080,13 @@ private:
     void FinishGoblinHit(std::vector<Goblin>::iterator hit,float attackerX,float attackerY,float attackerZ);
     DragonSight DragonVision(Dragon& dragon,DragonGaze& gaze,float dt,const DragonEyes& eyes,const DragonSight* other=nullptr);
     void SaveGoblins(std::ostream& out) const;
+    void SaveFish(std::ostream& out) const;
+    bool ReadFish(std::istream& in,int version);
+    bool HatchFishItem(MobSpecies species,Cell space);
+    void TickFish(float dt);
+    void PopulateFish();
+    uint32_t nextFish_=1,fishRoll_=0;
+    float fishStep_=0,fishSpawn_=0,fishBreed_=2;
     bool ReadGoblins(std::istream& in);
     std::set<KeyType> goblinSites_;
     uint32_t nextGoblin_=1;
@@ -868,7 +1130,6 @@ private:
     KeyType lastLava_=0;
     std::map<KeyType,unsigned> coveredGrass_;
     float thermalClock_=0;
-    void Dirty(Cell p,std::set<int>& chunks);
     std::vector<Column> columns_;
     std::map<ChunkPos,std::set<KeyType>> extras_,wet_;
     std::map<KeyType,Block> trees_,edits_;

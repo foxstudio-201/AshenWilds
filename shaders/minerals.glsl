@@ -2,7 +2,7 @@ int mineralTile(vec2 uv){
     ivec2 cell=ivec2(floor(uv*vec2(4.,32.)));
     return cell.x+4*cell.y;
 }
-bool crystalGlass(int tile){return tile==76||tile==77||tile==83;}
+bool crystalGlass(int tile){return tile==76||tile==77||tile==83||tile==121;}
 float crystalCoverage(vec3 n,vec3 view){
     return mix(.28,.82,pow(1.-abs(dot(n,view)),2.));
 }
