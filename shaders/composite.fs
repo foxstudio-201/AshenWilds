@@ -198,7 +198,14 @@ void main() {
     if(spawnWave.w>0.){
         vec2 d=(uv-spawnWave.xy)*aspect;
         float r=length(d),t=spawnWave.z;
-        offset+=d/max(.001,r)/aspect*.032*sin(3.14159*t)*exp(-90.*abs(r-.42*t));
+        float vortex=clamp(spawnWave.w-1.,0.,1.);
+        float pull=vortex*.10*exp(-r*7.);
+        float ang=vortex*2.6*exp(-r*5.5);
+        float c=cos(ang),s=sin(ang);
+        vec2 twisted=mat2(c,-s,s,c)*d*(1.+pull*4.);
+        offset+=(twisted-d)/aspect;
+        float ring=r-.55*t;
+        offset+=d/max(.001,r)/aspect*(.05*sin(3.14159*t)*exp(-70.*abs(ring))-.02*(1.-t)*t*4.*exp(-12.*r));
     }
     ivec2 tile=clamp(ivec2(uv*8.),ivec2(0),ivec2(7));
     int mask=immersed==0?lensTiles[tile.y*8+tile.x]:0;

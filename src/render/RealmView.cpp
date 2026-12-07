@@ -3223,11 +3223,23 @@ void RealmView::Landscape(TitleScene& renderer,VoxelWorld& w,float time,const Gr
         camera.position=Vector3Lerp(camera.position,safe,t);camera.target=Vector3Lerp(gaze,anchor,t);
     }else if(passage<0){
         const float pull=ease(age/1.15f);
-        const Vector3 focus=Vector3Add(feet,{0,1.04f,0});
-        const Vector3 desired=Vector3Add(focus,{-std::sin(p.yaw+.68f)*4.1f,1.65f,std::cos(p.yaw+.68f)*4.1f});
-        const auto safe=sweepCamera(w,focus,desired,.14f);
+        const float rise=ease((age-.55f)/(genesis::SoulRise-.55f));
+        const Vector3 focus=Vector3Add(feet,{0,1.05f+.38f*rise,0});
+        const float angles[4]={.68f,-.68f,2.25f,-2.25f};
+        Vector3 safe=focus;float best=-1.f;
+        for(float offset:angles){
+            const Vector3 desired=Vector3Add(feet,{-std::sin(p.yaw+offset)*4.8f,2.05f,std::cos(p.yaw+offset)*4.8f});
+            const auto candidate=sweepCamera(w,focus,desired,.22f);
+            const float dist=Vector3DistanceSqr(focus,candidate);
+            if(dist>best){best=dist;safe=candidate;}
+        }
+        const Vector3 startForward=Vector3Normalize(Vector3Subtract(deathCamera_.target,deathCamera_.position));
+        const float endDist=std::max(.5f,Vector3Distance(safe,focus));
+        const Vector3 endForward=Vector3Scale(Vector3Subtract(focus,safe),1.f/endDist);
+        const Vector3 lookDir=Vector3Normalize(Vector3Lerp(startForward,endForward,pull));
         camera.position=Vector3Lerp(deathCamera_.position,safe,pull);
-        camera.target=Vector3Lerp(deathCamera_.target,focus,pull);
+        camera.target=Vector3Add(camera.position,Vector3Scale(lookDir,endDist));
+        camera.up=Vector3Normalize(Vector3Lerp(deathCamera_.up,{0,1,0},pull));
     }
     if(passage==0&&hammerKickAge_<.22f){
         const float t=hammerKickAge_,fade=1.f-t/.22f;
@@ -3535,8 +3547,8 @@ void RealmView::Landscape(TitleScene& renderer,VoxelWorld& w,float time,const Gr
        std::any_of(w.drops.begin(),w.drops.end(),[](const auto& drop){return drop.kind==DragonStaff;})){
         bloomOnly=[&]{for(const auto& pose:spearCores)dragonSpear_.DrawGlow(pose,time);};
     }
-    const Vector3 spirit=Vector3Add(feet,{0,.34f+1.66f*ease((age-.55f)/(genesis::SoulRise-.55f)),0});
     const float formed=ease((age-.25f)/.95f);
+    const Vector3 spirit=Vector3Add(feet,{.03f*std::sin(time*1.3f)*formed,.34f+1.66f*ease((age-.55f)/(genesis::SoulRise-.55f))+.05f*std::sin(time*2.1f)*formed,0});
     const float portal=passage==2?std::clamp((age-.93f)/.48f,0.f,1.f):0.f;
     if(passage<0){
         auto other=bloomOnly;
@@ -3545,23 +3557,31 @@ void RealmView::Landscape(TitleScene& renderer,VoxelWorld& w,float time,const Gr
             const auto toward=Vector3Normalize(Vector3Subtract(camera.position,spirit));
             const auto side=Vector3Normalize(Vector3CrossProduct(camera.up,toward));
             const auto up=Vector3CrossProduct(toward,side);
+            const float pulse=1+.12f*std::sin(time*5.f);
             for(int k=0;k<8;++k){
                 auto tip=[&](int j){
                     float angle=j*PI*.25f+time*.13f;
-                    float radius=(j%2?.023f:(j%4?.105f:.145f))*formed;
+                    float radius=(j%2?.023f:(j%4?.105f:.145f))*formed*pulse;
                     return Vector3Add(spirit,Vector3Add(Vector3Scale(side,std::cos(angle)*radius),Vector3Scale(up,std::sin(angle)*radius)));
                 };
                 DrawTriangle3D(spirit,tip(k),tip(k+1),{221,249,255,255});
             }
-            DrawBillboard(camera,starlight_,spirit,.42f*formed,Color{201,250,255,255});
+            DrawBillboard(camera,starlight_,spirit,.42f*formed*pulse,Color{201,250,255,255});
             DrawBillboard(camera,starlight_,spirit,1.25f*formed,Color{24,107,149,105});
+            DrawBillboard(camera,starlight_,spirit,2.4f*formed,Color{12,60,120,70});
+            for(int ring=0;ring<4;++ring)for(int k=0;k<24;k+=2){
+                float a=time*(1.7f+ring*.32f)+ring*1.57f-k*.05f;
+                auto v=Vector3RotateByAxisAngle({.36f*std::cos(a),0,.36f*std::sin(a)},{std::cos(ring*.9f),0,std::sin(ring*.9f)},.38f+ring*.7f);
+                DrawBillboard(camera,starlight_,Vector3Add(spirit,Vector3Scale(v,formed)),formed*(.09f-.003f*k),Fade({90,200,255,255},.6f*(1.f-k/24.f)));
+            }
         };
     }
-    if(passage==2&&portal>0&&portal<1){
+    const float vortex=passage==2?ease((age-.1f)/.6f)*(1-ease((age-.9f)/.22f)):0.f;
+    if(passage==2&&portal<1&&(portal>0||vortex>0)){
         const Vector3 center=Vector3Add(feet,{0,.45f,0});
         auto view=settings.Viewport();
         auto uv=GetWorldToScreenEx(center,camera,int(view.width),int(view.height));
-        renderer.SetSpawnWave({uv.x/view.width,1-uv.y/view.height,portal,1});
+        renderer.SetSpawnWave({uv.x/view.width,1-uv.y/view.height,portal,1+vortex});
     }
     renderer.RenderView(time,settings,camera,Vector3Add(camera.position,Vector3Scale(direction,5.f)),
         Vector3Add(camera.position,Vector3Scale(direction,33.f)),shrineFire?light:Vector3{0,-5000,0},burning?Vector3Add(camp,{0,.5f,0}):Vector3{0,-5000,0},
@@ -4064,28 +4084,43 @@ void RealmView::Landscape(TitleScene& renderer,VoxelWorld& w,float time,const Gr
             plasmaEffects_.Draw(w,dragonRenderer_,camera,time);
             if(passage<0){
                 rlDisableDepthMask();BeginBlendMode(BLEND_ADDITIVE);
-                for(int i=0;i<68;++i){
-                    float t=std::clamp((age-.008f*i)/1.05f,0.f,1.f);
-                    float a=i*2.39996f+3.4f*t,spread=std::sin(PI*t)*(.5f+.08f*(i%8));
-                    auto spark=Vector3Lerp(Vector3Add(feet,{0,.22f,0}),spirit,ease(t));
-                    spark=Vector3Add(spark,{spread*std::cos(a),.28f*std::sin(a*1.7f)*spread,spread*std::sin(a)});
-                    if(t>0&&t<1)DrawBillboard(camera,starlight_,spark,.045f+.065f*std::sin(PI*t),{140,232,255,235});
+                for(int i=0;i<140;++i){
+                    float t=std::clamp((age-.006f*i)/1.15f,0.f,1.f);
+                    if(t<=0||t>=1)continue;
+                    float a=i*2.39996f+4.2f*t,spread=std::sin(PI*t)*(.45f+.09f*(i%9));
+                    auto origin=Vector3Add(feet,{.22f*std::cos(i*1.7f),.1f+.016f*(i%110),.22f*std::sin(i*2.3f)});
+                    auto spark=Vector3Lerp(origin,spirit,ease(t));
+                    spark=Vector3Add(spark,{spread*std::cos(a),.25f*std::sin(a*1.7f)*spread,spread*std::sin(a)});
+                    float twinkle=.55f+.45f*std::sin(time*23.f+i*1.3f);
+                    Color tint=i%5==0?Color{255,236,170,235}:Color{140,232,255,235};
+                    DrawBillboard(camera,starlight_,spark,(.035f+.07f*std::sin(PI*t))*twinkle,tint);
                 }
-                for(int ring=0;ring<3;++ring)for(int k=0;k<40;++k){
-                    float a=age*(1.7f+ring*.32f)+ring*2.1f-k*.039f;
-                    auto v=Vector3RotateByAxisAngle({.34f*std::cos(a),0,.34f*std::sin(a)},{1,0,0},.38f+ring*.81f);
-                    DrawBillboard(camera,starlight_,Vector3Add(spirit,Vector3Scale(v,formed)),formed*(.048f-.0008f*k),Fade({76,215,255,255},1.f-k/40.f));
+                for(int i=0;i<36;++i){
+                    float life=std::fmod(time*.35f+i*.137f,1.f),a=i*2.39996f+time*.6f;
+                    float rad=.32f+.35f*life;
+                    auto mote=Vector3Add(spirit,{rad*std::cos(a),(life-.5f)*.6f,rad*std::sin(a)});
+                    DrawBillboard(camera,starlight_,mote,formed*.05f*std::sin(PI*life),Fade({170,230,255,255},std::sin(PI*life)));
+                }
+                for(int ring=0;ring<4;++ring)for(int k=0;k<48;++k){
+                    float a=time*(1.7f+ring*.32f)+ring*1.57f-k*.05f;
+                    auto v=Vector3RotateByAxisAngle({.36f*std::cos(a),0,.36f*std::sin(a)},{std::cos(ring*.9f),0,std::sin(ring*.9f)},.38f+ring*.7f);
+                    DrawBillboard(camera,starlight_,Vector3Add(spirit,Vector3Scale(v,formed)),formed*(.05f-.0009f*k),Fade(ring%2?Color{120,230,255,255}:Color{60,170,255,255},1.f-k/48.f));
                 }
                 EndBlendMode();
                 if(formed>.001f){
-                    DrawSphereEx(spirit,.24f*formed,16,32,{12,48,89,128});
+                    DrawSphereEx(spirit,.26f*formed,16,32,{10,40,84,70});
+                    DrawSphereEx(spirit,.20f*formed,16,32,{6,26,62,90});
+                    BeginBlendMode(BLEND_ADDITIVE);
+                    DrawSphereEx(spirit,.05f*formed,10,16,{200,245,255,255});
+                    DrawBillboard(camera,starlight_,spirit,.30f*formed*(1+.15f*std::sin(time*5.f)),{220,250,255,255});
+                    EndBlendMode();
                     const auto normal=Vector3Normalize(Vector3Subtract(camera.position,spirit));
                     const auto side=Vector3Normalize(Vector3CrossProduct(camera.up,normal));
                     const auto up=Vector3CrossProduct(normal,side);
                     for(int i=0;i<64;++i){
                         auto point=[&](int j){float a=j*2*PI/64;
                             return Vector3Add(spirit,Vector3Add(Vector3Scale(side,.24f*formed*std::cos(a)),Vector3Scale(up,.24f*formed*std::sin(a))));};
-                        DrawLine3D(point(i),point(i+1),Fade({117,222,255,255},.36f+.22f*std::sin(i*2*PI/64)));
+                        DrawLine3D(point(i),point(i+1),Fade({117,222,255,255},.36f+.22f*std::sin(i*2*PI/64+time*1.5f)));
                     }
                 }
                 rlDrawRenderBatchActive();rlEnableDepthMask();
@@ -4093,9 +4128,26 @@ void RealmView::Landscape(TitleScene& renderer,VoxelWorld& w,float time,const Gr
             if(passage>0 && age<2.58f){
                 float opacity=ease(age/.45f)*(1-ease((age-1.62f)/.96f));
                 BeginBlendMode(BLEND_ADDITIVE);rlDisableDepthMask();
-                if(passage==2&&age<1.4f){
-                    DrawSphereEx(Vector3Add(feet,{0,.45f,0}),.20f*(1-ease((age-.9f)/.5f)),16,24,{12,28,59,235});
-                    DrawBillboard(camera,starlight_,Vector3Add(feet,{0,.45f,0}),.46f+1.3f*std::sin(PI*portal),{123,224,255,255});
+                if(passage==2&&age<1.6f){
+                    const Vector3 core=Vector3Add(feet,{0,.45f,0});
+                    const float shrink=1-ease((age-.85f)/.15f);
+                    for(int arm=0;arm<3;++arm)for(int k=0;k<60;++k){
+                        float f=k/60.f,rad=(.15f+1.6f*f)*shrink*ease(age/.4f);
+                        float a=arm*2*PI/3+age*(5.f+2.f*vortex)-f*7.5f;
+                        Vector3 q{core.x+rad*std::cos(a),core.y+.06f*std::sin(a*2.f+age*3.f)*f,core.z+rad*std::sin(a)};
+                        Color tint=k%6==0?Color{255,210,120,255}:Color{110,200,255,255};
+                        DrawBillboard(camera,starlight_,q,(.12f-.07f*f)*shrink,Fade(tint,(1-f)*.9f));
+                    }
+                    for(int i=0;i<48;++i){
+                        float life=std::fmod(age*1.6f+i*.173f,1.f),a=i*2.39996f+life*5.f;
+                        float rad=(1.9f*(1-life)+.12f)*shrink;
+                        DrawBillboard(camera,starlight_,{core.x+rad*std::cos(a),core.y+(1-life)*.5f*std::sin(i*1.1f),core.z+rad*std::sin(a)},.06f*shrink,Fade({180,230,255,255},life));
+                    }
+                    DrawBillboard(camera,starlight_,core,(.6f+.25f*std::sin(age*9.f))*shrink+3.2f*std::sin(PI*portal),{123,224,255,255});
+                    if(portal>0)DrawBillboard(camera,starlight_,core,6.f*portal,Fade({255,226,160,255},1-portal));
+                    EndBlendMode();
+                    DrawSphereEx(core,.22f*shrink,16,24,{2,6,16,250});
+                    BeginBlendMode(BLEND_ADDITIVE);
                 }
                 for(int j=0;j<3;++j)for(int i=0;i<64;++i){
                     float t=i*2*PI/64+age*(j==1?-.85f:.7f),r=(.48f+.24f*j)*(.65f+.35f*ease(age/.9f));

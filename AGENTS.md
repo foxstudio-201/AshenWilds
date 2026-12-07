@@ -1,5 +1,29 @@
 # Ashen Wilds
 
+## Quy tắc luôn áp dụng
+
+Áp dụng cho mọi việc trong repo game này, trừ khi người dùng bỏ qua rõ ràng cho một yêu cầu cụ thể.
+
+### 1. Không viết comment trong mã
+
+Không viết comment trong mã nguồn C++, header, shader GLSL/HLSL, Python, Java, CMake, script PowerShell, file cấu hình hay bất kỳ định dạng nào có hỗ trợ comment.
+
+Cấm tuyệt đối:
+- Comment một dòng và comment khối (`//`, `/* ... */`, `#`, `--`, `;`, `<!-- ... -->`).
+- Docstring và khối tài liệu (Doxygen, Python docstring, Javadoc).
+- Dòng phân đoạn, ghi chú TODO/FIXME và mã bị comment lại.
+- Chỉ thị tắt cảnh báo như `#pragma warning(disable…)`, `// NOLINT`, `noqa`, `type: ignore`. Sửa nguyên nhân gốc của cảnh báo thay vì tắt nó.
+
+Dựa vào tên rõ ràng, hàm nhỏ tập trung và kiểu dữ liệu tường minh để mã tự giải thích. Trước khi kết thúc mỗi lần sửa hoặc sinh mã, kiểm tra lại để chắc không có comment mới.
+
+### 2. Tự động humanizer cho chữ trong game và tài liệu
+
+Khi viết, sửa hoặc xem lại bất kỳ chữ nào người đọc sẽ thấy, gồm chữ trong game (menu, nút, gợi ý, phụ đề, lời kể, thông báo chết, mô tả vật phẩm, thông báo lỗi), bản dịch English và Tiếng Việt, README, tài liệu trong `docs/`, changelog và mục trong tệp này, hãy đọc và áp dụng `.agents/skills/humanizer/SKILL.md` trước khi chốt nội dung. Nếu tệp đó chưa có, áp dụng trực tiếp các tiêu chí bên dưới.
+
+Không chờ người dùng yêu cầu. Coi đây là lượt kiểm tra chất lượng tự động cho mọi nội dung viết trong repo.
+
+Loại bỏ dấu hiệu văn AI: đối lập kiểu "không phải X mà là Y", câu chốt một dòng gây ấn tượng, câu mở dàn dựng, bộ ba ép buộc, lạm dụng gạch ngang dài, lời lẽ quảng cáo thổi phồng, từ vựng AI rập khuôn, nhãn in đậm trang trí và câu đệm kiểu chatbot. Giữ nguyên mọi dữ kiện và khớp giọng văn của game.
+
 Đọc mục liên quan đến yêu cầu hiện tại, rồi mở các hàm được chỉ ra. Dùng `rg -n <tên hàm> src` để tìm nơi gọi. Thư mục `out/` chứa bản build và kết quả kiểm tra, còn `src/third_party/` chứa thư viện ngoài.
 
 ## Tìm mã theo công việc
