@@ -2,6 +2,11 @@ vec3 rotatePlant(vec3 v,vec3 axis,float angle){
     float c=cos(angle),s=sin(angle);
     return v*c+cross(axis,v)*s+axis*dot(axis,v)*(1.-c);
 }
+float plantBreeze(vec3 root){
+    float wave=dot(root.xz,vec2(.43,.29))-windTime*1.55;
+    float gust=sin(wave)+.42*sin(wave*.62-windTime*.39);
+    return .10*(1.+stormWind)*gust+.028*sin(root.y*1.7+root.z*1.2-windTime*3.6)+.05*stormWind;
+}
 vec2 foliagePressure(){
     int packedTilt=int(plantTransform[3][3]+.5)-2;
     if(packedTilt<0)return vec2(0.);
@@ -17,23 +22,24 @@ vec3 windPosition(vec3 p,vec2 uv,int species,inout vec3 normal){
         if(dot(facing,facing)<.001)facing=dot(outwards,outwards)>.001?outwards:vec2(1.,0.);
         facing=normalize(facing);
         vec2 press=foliagePressure();
-        float phase=dot(pivot,vec3(.73,1.9,.56));
-        float wind=.075*(1.+stormWind)*sin(phase-windTime*1.55)+.045*stormWind;
+        float wind=plantBreeze(pivot);
         vec2 load=press+outwards*.75*length(press)+wind*vec2(1.,.48);
         float angle=clamp(dot(facing,load)*(species==1?.83:1.24),-1.38,1.38);
         vec3 axis=vec3(facing.y,0.,-facing.x);
-        normal=rotatePlant(normal,axis,angle);
-        return pivot+rotatePlant(p-pivot,axis,angle);
+        float bend=angle*vertexColor.a;
+        normal=rotatePlant(normal,axis,bend);
+        return pivot+rotatePlant(p-pivot,axis,bend*.68);
     }
     if(instancedPlants!=0 && (species==3||species==4)){
         vec3 root=(plantTransform*vec4(.5,0.,.5,1.)).xyz;
-        float breeze=.075*(1.+stormWind)*sin(dot(root.xz,vec2(.43,.29))-windTime*1.55);
+        float breeze=plantBreeze(root);
         vec2 tilt=foliagePressure()+vec2(breeze,.4*breeze);
         float angle=length(tilt);
         if(angle<.0001)return p;
         vec3 axis=vec3(tilt.y,0.,-tilt.x)/angle;
-        normal=rotatePlant(normal,axis,angle);
-        return root+rotatePlant(p-root,axis,angle);
+        float bend=min(angle,1.5)*clamp(vertexPosition.y,0.,1.);
+        normal=rotatePlant(normal,axis,bend);
+        return root+rotatePlant(p-root,axis,bend*.68);
     }
     if(instancedPlants!=0 && species>=5){
         vec3 root=(plantTransform*vec4(.5,0.,.5,1.)).xyz;

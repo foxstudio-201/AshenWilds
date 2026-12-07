@@ -12,6 +12,8 @@
 using namespace wilds;
 namespace {
 constexpr Color ink{14,21,25,255},panel{22,32,36,255},gold{220,181,120,255},ivory{245,233,210,255},dim{166,182,177,255};
+Rectangle rebirthButton(float w,float h){return {w*.405f,h*.78f,w*.19f,h*.064f};}
+constexpr const char* deathMessages[]={"You have died.","You fell to your death.","You drowned.","Lava consumed you.","You froze to death.","You died of heatstroke.","A goblin struck you down.","A dragon struck you down.","Dragon plasma consumed you.","You died in a dragon crash.","A falling tree crushed you.","You died striking a tree bare-handed."};
 constexpr const char* modes[]={"Survival","Creative","Adventure"};
 constexpr const char* taglines[]={"Endure the wilds","Shape the land","Follow the ember"};
 constexpr const char* details[]={
@@ -104,6 +106,7 @@ void TitleScreen::StartRealm(){
     if(ec){worldError_="Could not save this world.";return;}
     auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
     do {realmFile_=dir/(std::to_string(stamp++)+".realm");}while(std::filesystem::exists(realmFile_,ec)&&!ec);
+    realmView_.SetHorizonStorage(realmFile_);
     orbit_=0;progress_=0;loadingSaved_=false;Enter(Page::WorldLoading);
 }
 void TitleScreen::UpdateRealm(float delta,bool click,Vector2 mouse){
@@ -113,11 +116,18 @@ void TitleScreen::UpdateRealm(float delta,bool click,Vector2 mouse){
     if(page_==Page::Dying || page_==Page::Arrival){
         float dt=std::clamp(delta,0.f,.15f);passage_+=dt;
         if(page_==Page::Dying){
-            if(passage_<genesis::DeathSky)realmView_.StepDeath(scene_,*realm_,dt,passage_);
-            if(passage_>=genesis::DeathEnd){motion_.Respawn(*realm_);BeginArrival();}
+            if(soulJourney_){
+                if(passage_>=genesis::SoulJourney){motion_.Respawn(*realm_);returningSoul_=true;BeginArrival();}
+            }else{
+                realmView_.StepDeath(scene_,*realm_,dt,passage_);
+                if(passage_>=genesis::SoulRise){
+                    if(IsCursorHidden())EnableCursor();
+                    if(enter||hit(rebirthButton(Width(),Height()))){soulJourney_=true;passage_=0;DisableCursor();}
+                }
+            }
         }else{
             realmView_.RestTraveler(scene_,*realm_,dt);
-            if(passage_>=genesis::Arrival){ReturnToGame();TraceLog(LOG_INFO,"PASSAGE: player control restored");}
+            if(passage_>=genesis::Arrival){returningSoul_=false;ReturnToGame();TraceLog(LOG_INFO,"PASSAGE: player control restored");}
         }
         return;
     }
@@ -165,7 +175,7 @@ void TitleScreen::UpdateRealm(float delta,bool click,Vector2 mouse){
         else if(controls_.GameInput(Controls::WorldMap)){EnableCursor();mapFocus_=InOrbitalChart()?Vector2{}:MapPlayerFocus();mapZoom_=1;
             auto chart=ChartBounds();
             const float overview=InOrbitalChart()?2.15f*eaturm::planets.back().radius*eaturm::orbitUnit*std::max(1.f,chart.width/chart.height*.78f):
-                std::min(realmView_.MapSpan(*realm_,18)*.70f,3.f*Chunk*GraphicsSettings::ViewChunks[graphics_.viewDistance]);
+                std::min(realmView_.MapSpan(*realm_,18)*.70f,3.f*Chunk*graphics_.viewDistance);
             while(mapZoom_<18&&realmView_.MapSpan(*realm_,mapZoom_)<overview)++mapZoom_;
             Enter(Page::Map);}
         else if(controls_.GameInput(Controls::Inventory)){OpenPack();}
@@ -191,15 +201,17 @@ void TitleScreen::UpdateRealm(float delta,bool click,Vector2 mouse){
         }
         if(!realm_->Ready())realm_->GenerateRows(5);
         int remaining=2*Grid*Grid;if(realm_->Ready())remaining=realmView_.Build(*realm_,4);
-        float previous=orbit_;orbit_+=dt;
-        if(PlaysOrigin()){
-            constexpr float beats[]={genesis::Impact,genesis::Capture,genesis::Rebirth,genesis::Launch};
-            for(int i=0;i<4;++i)if(previous<beats[i]&&orbit_>=beats[i])audio_.OriginCue(i);
-            for(int i=0;i<3;++i){float cue=genesis::LineStart(i);if(previous<cue&&orbit_>=cue)audio_.Narrate(i);}
-        }
-        float cinematic=PlaysOrigin()?std::min(1.f,orbit_/genesis::Landing):1.f;
         float terrain=realm_->Ready()?.25f+.75f*(1-remaining/float(2*Grid*Grid)):.25f*realm_->Rows()/Side;
-        progress_=int(std::min(cinematic,terrain)*100+.001f);
+        progress_=int(terrain*100+.001f);
+        if(!PlaysOrigin()||progress_==100){
+            float previous=orbit_;orbit_+=dt;
+            if(PlaysOrigin()){
+                for(int i=0;i<3;++i){
+                    float cue=genesis::LineStart(i);
+                    if(previous<=cue&&orbit_>cue)audio_.Narrate(i);
+                }
+            }
+        }
         if(progress_==100&&worldError_.empty()){
             if(PlaysOrigin()&&orbit_<genesis::Finish())return;
             if(loadingSaved_&&orbit_<.85f)return;
@@ -270,7 +282,17 @@ void TitleScreen::DrawRealmUI(){
         float ar=dest.width/dest.height;if(sw/sh>ar){src.width=sh*ar;src.x+=(sw-src.width)*.5f;}else{src.height=sw/ar;src.y=(sh-src.height)*.52f;}
         DrawTexturePro(modeArt_,src,dest,{},0,WHITE);
     };
-    if(page_==Page::Dying)return;
+    if(page_==Page::Dying){
+        if(!soulJourney_&&passage_>=genesis::SoulRise){
+            float alpha=std::clamp((passage_-genesis::SoulRise)*3.f,0.f,1.f);
+            DrawRectangleGradientV(0,int(h*.54f),int(w),int(h*.46f)+1,BLANK,Fade(BLACK,.82f*alpha));
+            const char* message=Tr(deathMessages[int(realm_->player.deathCause)]);
+            const float size=h*.043f;
+            DrawTextEx(font_,message,{(w-MeasureTextEx(font_,message,size,.4f).x)*.5f,h*.69f},size,.4f,Fade(ivory,alpha));
+            auto rect=rebirthButton(w,h);button(rect,"Respawn",CheckCollisionPointRec(GetMousePosition(),rect));
+        }
+        return;
+    }
     if(page_==Page::Arrival){
         float t=std::clamp(passage_/1.52f,0.f,1.f);float r=.5f*std::hypot(w,h);
         float feather=std::max(35.f,r*.17f),inner=(r+2*feather)*t*t*(3-2*t)-feather;
@@ -371,19 +393,16 @@ void TitleScreen::DrawRealmUI(){
         if(!worldError_.empty())label(worldError_.c_str(),.35f,.685f,.024f,gold);return;
     }
     if(page_==Page::WorldLoading){
-        const bool creative=recipe_.mode==Mode::Creative;
-        if(creative){
-            Rectangle bounds{0,0,w,h};
-            if(creativeLandscape_.id){
-                float sw=float(creativeLandscape_.width),sh=float(creativeLandscape_.height);
-                float scale=std::max(w/sw,h/sh);
-                Rectangle crop{(sw-w/scale)*.5f,(sh-h/scale)*.5f,w/scale,h/scale};
-                DrawTexturePro(creativeLandscape_,crop,bounds,{},0,WHITE);
-            }else illustration(1,bounds);
-            DrawRectangleGradientV(0,int(h*.68f),int(w),int(h*.32f)+1,BLANK,{10,17,20,215});
-        }
-        float speech=orbit_-genesis::Speech;
-        if(PlaysOrigin()&&speech>=0&&orbit_<genesis::Finish()){
+        Rectangle bounds{0,0,w,h};
+        if(creativeLandscape_.id){
+            float sw=float(creativeLandscape_.width),sh=float(creativeLandscape_.height);
+            float scale=std::max(w/sw,h/sh);
+            Rectangle crop{(sw-w/scale)*.5f,(sh-h/scale)*.5f,w/scale,h/scale};
+            DrawTexturePro(creativeLandscape_,crop,bounds,{},0,WHITE);
+        }else illustration(1,bounds);
+        DrawRectangleGradientV(0,int(h*.68f),int(w),int(h*.32f)+1,BLANK,{10,17,20,215});
+        if(PlaysOrigin()&&orbit_>0&&orbit_<genesis::Finish()){
+            DrawRectangleRec(bounds,Fade(BLACK,.45f));
             int verse=orbit_>=genesis::LineStart(2)?2:orbit_>=genesis::LineStart(1)?1:0;
             float local=orbit_-genesis::LineStart(verse);float duration=genesis::Readings[verse];
             float alpha=std::min({1.f,local*5.f,(duration-local)*4.f});
@@ -407,9 +426,6 @@ void TitleScreen::DrawRealmUI(){
                 const char* end=row.c_str();while(*end&&remaining>0){int n=0;GetCodepointNext(end,&n);end+=n;--remaining;}
                 subtitle(nameFont_,row.substr(0,size_t(end-row.c_str())),size,left,y,ivory);y+=size*1.32f;
             }
-        }
-        if(PlaysOrigin() && orbit_>=genesis::Landing-.65f && worldError_.empty()){
-            if(orbit_>=genesis::Finish()-.85f)label(TextFormat("%d%%",progress_),.89f,.905f,.023f,Fade(gold,std::min(1.f,(orbit_-genesis::Finish()+.85f)*2.5f)));
             return;
         }
         if(realmRead_.valid()){
@@ -422,8 +438,8 @@ void TitleScreen::DrawRealmUI(){
             return;
         }
         auto bar=RealmBox(.065f,.949f,.87f,.003f);DrawRectangleRec(bar,{77,84,88,155});DrawRectangleRec({bar.x,bar.y,bar.width*progress_/100,bar.height},gold);
-        if(creative&&worldError_.empty())label(recipe_.name.c_str(),.065f,.85f,.038f,ivory);
-        const char* stage=loadingSaved_?"Returning to the valley":creative?"Generating terrain":orbit_<genesis::Capture?"Supernova":orbit_<genesis::Galaxy?"Black hole":orbit_<genesis::Rebirth?"Decrus-024":orbit_<genesis::Launch?"Decrus-024 | Binary system":"Eaturm-12";
+        if(worldError_.empty())label(recipe_.name.c_str(),.065f,.85f,.038f,ivory);
+        const char* stage=loadingSaved_?"Returning to the valley":"Generating terrain";
         label(stage,.065f,.903f,.025f,ivory);label(TextFormat("%d%%",progress_),.89f,.905f,.023f,gold);
         if(!worldError_.empty())label(worldError_.c_str(),.13f,.84f,.025f,gold);return;
     }

@@ -188,6 +188,8 @@ def retarget(path, rig, ref, folder):
 def export(reference_path):
     ref = read_reference(reference_path)
     for path in sorted(directory.glob("*.rig")):
+        if path.stem not in wings:
+            continue
         rig = read_rig(path)
         names, parents, roots, _, _, _ = rig
         if all(r < 0 for r in roots):

@@ -43,8 +43,10 @@ int tileWidth(int tile){
     switch(tile){case 235:return 3;case 66:case 134:case 187:case 189:case 191:case 193:case 221:case 225:case 227:case 229:case 255:case 257:return 2;default:return 1;}
 }
 Rectangle sliderRail(Rectangle r){return {r.x+r.width*.06f,r.y+r.height*.42f,r.width*.60f,r.height*.16f};}
-int sliderAt(Rectangle rail,float x,int low,int high){
-    return low+int(std::lround(std::clamp((x-rail.x)/rail.width,0.f,1.f)*(high-low)));
+int sliderAt(Rectangle rail,float x,int low,int high,bool logarithmic=false){
+    const float t=std::clamp((x-rail.x)/rail.width,0.f,1.f);
+    if(logarithmic)return std::clamp(int(std::lround(low*std::pow(float(high)/low,t))),low,high);
+    return low+int(std::lround(t*(high-low)));
 }
 Rectangle valueBox(Rectangle r){return {r.x+r.width*.61f,r.y,r.width*.39f,r.height};}
 Rectangle calibrationRail(float w,float h){return {w*.27f,h*.64f,w*.46f,h*.024f};}
@@ -102,13 +104,17 @@ std::vector<TitleScreen::Option> TitleScreen::SettingsRows() const {
     std::vector<Option> rows;
     using G=GraphicsSettings;
     auto slider=[&](const char* name,int G::*field,int low,int high,const char* unit,const char* section=nullptr){
-        rows.push_back({name,std::to_string(graphics_.*field)+(std::string_view(unit)==" blocks"?std::string(" ")+Tr("blocks"):unit),Action::Slider,field,high,section,-1,low});
+        const bool distance=std::string_view(unit)==" blocks"||std::string_view(unit)==" chunks";
+        rows.push_back({name,std::to_string(graphics_.*field)+(distance?std::string(" ")+Tr(unit+1):unit),Action::Slider,field,high,section,-1,low});
     };
     auto toggle=[&](const char* name,int G::*field,const char* section=nullptr){
         rows.push_back({name,graphics_.*field?"On":"Off",Action::Value,field,2,section});
     };
     if(tab_==5){
+        slider("View distance",&G::viewDistance,2,std::max(graphics_.viewDistance,scene_.Hardware().MaxViewChunks())," chunks","Terrain");
         slider("Leaf planes per block",&G::leafDensity,0,100,"%","Vegetation");
+        constexpr const char* felling[]{"Single block","Falling tree","Gradual drops"};
+        rows.push_back({"Tree felling",felling[graphics_.treeFelling],Action::Value,&G::treeFelling,3});
         slider("Leaf detail radius",&G::leafRadius,0,256," blocks");
         slider("Grass plane density",&G::grassDensity,0,100,"%");
         slider("Branch detail radius",&G::branchRadius,0,256," blocks");
@@ -225,7 +231,7 @@ void TitleScreen::UpdatePreferences(bool click,Vector2 mouse){
     if(!IsMouseButtonDown(MOUSE_BUTTON_LEFT))sliderGrab_=-1;
     if(sliderGrab_>=0&&sliderGrab_<count){
         const auto& row=rows[sliderGrab_];
-        graphics_.*row.member=sliderAt(sliderRail(valueBox(layout.row(tops[sliderGrab_]-settingsScroll_))),mouse.x,row.minimum,row.count);return;
+        graphics_.*row.member=sliderAt(sliderRail(valueBox(layout.row(tops[sliderGrab_]-settingsScroll_))),mouse.x,row.minimum,row.count,row.member==&GraphicsSettings::viewDistance);return;
     }
     int step=int(Pressed(KEY_DOWN))-int(Pressed(KEY_UP));
     if(step){
@@ -240,7 +246,7 @@ void TitleScreen::UpdatePreferences(bool click,Vector2 mouse){
     if(CheckCollisionPointRec(mouse,layout.list)){
         for(int i=0;i<count;++i)if(hit(layout.row(tops[i]-settingsScroll_))){selected_=i;activate=true;
             if(rows[i].action==Action::Slider&&CheckCollisionPointRec(mouse,valueBox(layout.row(tops[i]-settingsScroll_)))){
-                sliderGrab_=i;graphics_.*rows[i].member=sliderAt(sliderRail(valueBox(layout.row(tops[i]-settingsScroll_))),mouse.x,rows[i].minimum,rows[i].count);return;
+                sliderGrab_=i;graphics_.*rows[i].member=sliderAt(sliderRail(valueBox(layout.row(tops[i]-settingsScroll_))),mouse.x,rows[i].minimum,rows[i].count,rows[i].member==&GraphicsSettings::viewDistance);return;
             }
             break;}
     }
@@ -325,14 +331,15 @@ void TitleScreen::DrawPreferences(){
         }
         auto r=layout.row(y-settingsScroll_);y+=layout.step;
         if(r.y+r.height<=layout.list.y||r.y>=layout.list.y+layout.list.height)continue;
-        bool active=selected_==i||CheckCollisionPointRec(mouse,r);
+        bool active=!row.disabled&&(selected_==i||CheckCollisionPointRec(mouse,r));
         Rectangle value{r.x+r.width*.61f,r.y,r.width*.39f,r.height},name=r;name.width=r.width*.61f-2;
         DrawRectangleRec(name,active?Color{43,57,65,255}:Color{31,44,52,255});
         DrawRectangleRec(value,row.action==Action::Info?Color{33,44,50,255}:active?Color{68,84,94,255}:Color{48,63,75,255});
-        text(row.label,name,h*.024f,paper);
+        text(row.label,name,h*.024f,row.disabled?Color{111,122,127,255}:paper);
         if(row.action==Action::Slider){
             auto rail=sliderRail(value);
             float fill=float(graphics_.*row.member-row.minimum)/(row.count-row.minimum);
+            if(row.member==&GraphicsSettings::viewDistance)fill=std::log(float(graphics_.*row.member)/row.minimum)/std::log(float(row.count)/row.minimum);
             DrawRectangleRec(rail,{20,29,33,255});
             DrawRectangleRec({rail.x,rail.y,rail.width*fill,rail.height},gold);
             DrawRectangleRec({rail.x+rail.width*fill-2,rail.y-3,4,rail.height+6},paper);
@@ -389,7 +396,7 @@ void TitleScreen::DrawPreferences(){
                 prompt(59,1,center+value.width*.18f);
                 drawn=true;
             }
-            if(!drawn)text(row.value.c_str(),value,h*.022f,row.action==Action::Info?muted:paper,true);
+            if(!drawn)text(row.value.c_str(),value,h*.022f,row.disabled?Color{111,122,127,255}:row.action==Action::Info?muted:paper,true);
         }
     }
     EndScissorMode();BeginScissorMode(int(view.x),int(view.y),int(view.width),int(view.height));

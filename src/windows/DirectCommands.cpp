@@ -19,11 +19,19 @@ bool Ready(Fence* fence){
     Check(status,"Read terrain fence");return status==S_OK;
 }
 void Release(Fence* fence){delete fence;}
-void Ranges(std::span<const int> starts,std::span<const int> counts,bool indexed){
+void Ranges(std::span<const int> starts,std::span<const int> counts,bool indexed,bool sameMaterial){
     if(starts.empty())return;
-    auto& r=R();r.ApplyState();
-    r.frame.Draw(r.shader,r.arrays.at(r.vao),starts[0],counts[0],1,indexed,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    for(size_t i=1;i<starts.size();++i){
+    auto& r=R();
+    size_t first=0;
+    if(sameMaterial){
+        auto& pipeline=r.frame.materials.at(r.shader).pipeline;
+        pipeline.Vertices(r.arrays.at(r.vao),r.frame.buffers,r.frame.defaults);
+    }else{
+        r.ApplyState();
+        r.frame.Draw(r.shader,r.arrays.at(r.vao),starts[0],counts[0],1,indexed,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        first=1;
+    }
+    for(size_t i=first;i<starts.size();++i){
         if(indexed)r.device.context->DrawIndexed(counts[i],starts[i],0);
         else r.device.context->Draw(counts[i],starts[i]);
     }

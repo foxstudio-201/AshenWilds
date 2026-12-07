@@ -35,14 +35,7 @@ void TitleScreen::OpenPack(){
     EnableCursor();Enter(Page::Inventory);
 }
 Appearance TitleScreen::WornLook()const{
-    Appearance look=savedLook_;
-    if(!realm_)return look;
-    const auto& p=realm_->player;
-    for(int i=0;i<WornCount;++i)if(p.fittings[i].amount)look.wornMask|=1u<<i;
-    if(p.fittings[1].amount)look[Part::Shirt].style=1;
-    if(p.fittings[2].amount)look[Part::Trousers].style=1;
-    if(p.fittings[3].amount)look[Part::Boots].style=1;
-    return look;
+    return savedLook_;
 }
 void TitleScreen::ReturnToGame(){
     if(page_==Page::Inventory){StowCarried();realm_->player.station.reset();}

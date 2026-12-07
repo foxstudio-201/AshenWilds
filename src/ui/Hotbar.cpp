@@ -253,11 +253,25 @@ void TitleScreen::DrawHotbar(){
     }
     const float iconSize=16*std::max(1.f,std::round(h/720.f));
     const float iconTop=std::round(h*.5f)+7;
-    if(action)DrawCursorTile(int(*action),{std::round((w-iconSize)*.5f),iconTop,iconSize,iconSize});
+    if(action&&!guardCursor_)DrawCursorTile(int(*action),{std::round((w-iconSize)*.5f),iconTop,iconSize,iconSize});
     if(miningTarget_){float length=h*.082f;Rectangle bar{(w-length)*.5f,iconTop+iconSize+3,length,3};DrawRectangleRec(bar,{28,25,22,205});bar.width*=std::clamp(miningProgress_,0.f,1.f);DrawRectangleRec(bar,gold);}
     const Block selected=p.belt[p.selected].type;
     if(itemLabelTime_>0 && selected!=Block::Air)text(Tr(BlockName(selected)),{w*.5f,metersTop-size*.44f},size*.34f,Fade(paper,std::min(itemLabelTime_*2,1.f)),true);
-    DrawCircleV({w*.5f,h*.5f},2.5f,{19,24,26,175});DrawCircleV({w*.5f,h*.5f},1.3f,paper);
+    if(guardCursor_){
+        constexpr const char* shield[]={
+            "................","..############..",".#++++++++++++#.",".#+**********+#.",
+            ".#+****++****+#.",".#+****++****+#.",".#+**++++++**+#.",".#+****++****+#.",
+            "..#+***++***+#..","..#+********+#..","...#+******+#...","....#+****+#....",
+            ".....#+**+#.....","......#++#......",".......##.......","................"};
+        const float pixel=iconSize/16;
+        for(int y=0;y<16;++y)for(int x=0;x<16;++x){
+            char c=shield[y][x];if(c=='.')continue;
+            DrawRectangleRec({std::round((w-iconSize)*.5f)+x*pixel,std::round((h-iconSize)*.5f)+y*pixel,pixel,pixel},
+                c=='#'?Color{28,36,48,255}:c=='+'?Color{223,233,236,255}:Color{89,125,147,255});
+        }
+    }else{
+        DrawCircleV({w*.5f,h*.5f},2.5f,{19,24,26,175});DrawCircleV({w*.5f,h*.5f},1.3f,paper);
+    }
     float mid=w*.5f,cy=h*.053f,half=std::min(w*.235f,h*.46f),height=h*.052f;
     int left=int(mid-half),top=int(cy-height*.77f);
     Color ribbon{12,21,31,210};
@@ -477,6 +491,7 @@ void TitleScreen::DrawItemCard(Rectangle r,Stack stack){
     constexpr const char* grades[]={"Poor forging","Sound forging","Masterwork"};
     constexpr Color gradeColors[]={{218,113,93,255},{154,204,151,255},{240,193,96,255}};
     if(grade>=0){detail=grades[grade];}
+    if(auto weapon=ToolFor(b))detail=TextFormat(Tr("%.2f kg · %.1f hits/s · Reach %.2f m"),weapon->mass,weapon->attacksPerSecond,weapon->bladeReach);
     line(Tr(detail),icon.x,r.y+.73f*u,right-icon.x-numberWidth-8,u*.15f,grade>=0?gradeColors[grade]:gold);
     line(quantity,right-numberWidth,r.y+.73f*u,numberWidth,u*.15f,paper);
 }

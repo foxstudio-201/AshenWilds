@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 class HardwareFX {
@@ -13,6 +14,8 @@ public:
     void Shutdown();
     bool Dlss() const;
     bool Rays() const;
+    std::string AdapterName() const;
+    int MaxViewChunks() const;
     bool VideoMemory(uint64_t& used,uint64_t& budget) const;
     std::array<int,2> Resolution(int preset,int width,int height);
     Targets Prepare(int w,int h,int ow,int oh,int preset,bool rays);

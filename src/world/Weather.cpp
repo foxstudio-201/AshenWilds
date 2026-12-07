@@ -235,6 +235,7 @@ void VoxelWorld::StepTemperature(float dt){
     float harm=std::max({0.f,34.3f-p.bodyTemperature,p.bodyTemperature-39.3f})*.8f+(contact?12.f:0.f);
     p.thermalDamage+=harm*elapsed;
     int damage=int(p.thermalDamage);p.thermalDamage-=damage;
+    if(p.health>0&&damage>=p.health)p.deathCause=contact?Traveler::Cause::Lava:p.bodyTemperature<34.3f?Traveler::Cause::Cold:Traveler::Cause::Heat;
     p.health=std::max(0,p.health-damage);
 }
 void VoxelWorld::StepWeather(float dt){

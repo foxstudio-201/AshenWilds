@@ -1,6 +1,9 @@
 #include "mccuda/terrain_model.h"
 
 #include <fstream>
+#include <algorithm>
+#include <cmath>
+#include <climits>
 #include <stdexcept>
 
 #include "mccuda/javamath.h"
@@ -58,7 +61,8 @@ struct Parser {
             c.add_surface_depth = j["add_surface_depth"];
             c.secondary_depth_range = j["secondary_depth_range"];
             c.ceiling = j["ceiling"];
-        } else if (t == "temperature") c.type = CondType::Temperature;
+        } else if (t == "slope") { c.type = CondType::Slope; c.min=j["min_height"]; c.max=j["max_height"]; }
+        else if (t == "temperature") c.type = CondType::Temperature;
         else if (t == "steep") c.type = CondType::Steep;
         else if (t == "hole") c.type = CondType::Hole;
         else if (t == "above_preliminary_surface") c.type = CondType::AbovePreliminarySurface;
@@ -108,7 +112,38 @@ int TerrainModel::block(const std::string& name) const {
     return -1;
 }
 
-TerrainModel load_terrain_model(const std::string& path) {
+unsigned TerrainModel::regionRoll(int x,int z,int64_t seed) const {
+    // Region-scale weighted placement. Each point belongs to the closest seed.
+    auto hash=[&](int a,int b){
+        uint32_t v=uint32_t(seed)^uint32_t(uint64_t(seed)>>32)^uint32_t(a)*0x85ebca6bu^uint32_t(b)*0xc2b2ae35u;
+        v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);
+    };
+    constexpr int span=256;
+    const int cx=int(std::floor(double(x)/span)),cz=int(std::floor(double(z)/span));
+    int best=INT_MAX;unsigned roll=0;
+    for(int j=cz-1;j<=cz+1;++j)for(int i=cx-1;i<=cx+1;++i){
+        unsigned h=hash(i,j);
+        int dx=x-(i*span+32+int(h%192)),dz=z-(j*span+32+int((h>>8)%192));
+        int d=dx*dx+dz*dz;
+        if(d<best){best=d;roll=hash(j+7,i-11);}
+    }
+    return roll;
+}
+int TerrainModel::regionalBiome(int base,const int64_t* climate,unsigned roll) const {
+    if(placements.empty())return base;
+    auto matches=[&](const Placement& p){
+        for(auto range:p.bounds)if(climate[range[0]]<range[1]||climate[range[0]]>range[2])return false;
+        return true;
+    };
+    const auto& choices=placements[base];
+    int total=0;
+    for(auto& p:choices)if(matches(p))total+=p.weight;
+    if(!total)return base;
+    int ticket=int(roll%std::max(100,total));
+    for(auto& p:choices)if(matches(p)){if(ticket<p.weight)return p.biome;ticket-=p.weight;}
+    return base;
+}
+TerrainModel load_terrain_model(const std::string& path,const std::string& regions) {
     std::ifstream in(path);
     if (!in) throw std::runtime_error("cannot open terrain model " + path);
     json doc = json::parse(in);
@@ -165,6 +200,25 @@ TerrainModel load_terrain_model(const std::string& path) {
     }
     Parser parser{m};
     m.root_rule = parser.rule(doc["material_rule"]);
+    if(!regions.empty()){
+        std::ifstream input(regions);
+        if(!input)throw std::runtime_error("missing regional terrain rules: "+regions);
+        const auto overlay=json::parse(input);
+        m.placements.resize(m.biome_names.size());
+        for(const auto& b:overlay.at("biomes")){
+            m.biome_names.push_back(b.at("name"));
+            m.biomes.push_back({m.biome_names.back(),bits2f(b.at("temperature").get<uint32_t>()),b.at("temperature_modifier")=="frozen"});
+        }
+        for(const auto& row:overlay.at("targets")){
+            int base=row.at("base"),id=row.at("biome");
+            m.placements.at(base).push_back({id,row.at("weight"),row.at("bounds").get<std::vector<std::array<int,3>>>()});
+            for(auto& c:m.conds)if(c.type==CondType::Biome && (c.biome_mask[base>>6] & (1ull<<(base&63))))
+                c.biome_mask[id>>6]|=1ull<<(id&63);
+        }
+        const int regional=parser.rule(overlay.at("surface"));
+        auto& sequence=m.rules.at(m.root_rule).rules;
+        sequence.insert(sequence.begin()+3,regional); // after bedrock and ore veins
+    }
     return m;
 }
 

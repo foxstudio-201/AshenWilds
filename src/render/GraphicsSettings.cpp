@@ -14,6 +14,7 @@ constexpr RenderQuality profiles[] = {
 };
 struct Field { const char* name; int GraphicsSettings::*member; int min, max; };
 constexpr Field fields[] = {
+    {"treeFelling",&GraphicsSettings::treeFelling,0,2},
     {"leafDensity",&GraphicsSettings::leafDensity,0,100},
     {"leafRadius",&GraphicsSettings::leafRadius,0,256},
     {"branchRadius",&GraphicsSettings::branchRadius,0,256},
@@ -49,7 +50,7 @@ constexpr Field fields[] = {
     {"invertMouse",&GraphicsSettings::invertMouse,0,1},
     {"invertPad",&GraphicsSettings::invertPad,0,1},
 
-    {"viewDistance",&GraphicsSettings::viewDistance,0,int(GraphicsSettings::ViewChunks.size())-1},{"bodyView",&GraphicsSettings::bodyView,0,1},{"dlss",&GraphicsSettings::dlss,0,3},{"rayShadows",&GraphicsSettings::rayShadows,0,1},
+    {"viewDistanceChunks",&GraphicsSettings::viewDistance,2,GraphicsSettings::MaximumViewChunks},{"bodyView",&GraphicsSettings::bodyView,0,1},{"dlss",&GraphicsSettings::dlss,0,3},{"rayShadows",&GraphicsSettings::rayShadows,0,1},
     {"textures",&GraphicsSettings::textures,0,3},{"shadows",&GraphicsSettings::shadows,0,3},
     {"renderScale",&GraphicsSettings::renderScale,0,4},{"contactShading",&GraphicsSettings::contactShading,0,1},
     {"clouds",&GraphicsSettings::clouds,0,2},{"fog",&GraphicsSettings::fog,0,1},{"bloom",&GraphicsSettings::bloom,0,3},
@@ -106,7 +107,10 @@ void GraphicsSettings::Load(std::istream& in) {
         return;
     }
     int value;
-    while(in>>key>>value) for(const Field& f:fields) if(key==f.name && value>=f.min && value<=f.max) this->*f.member=value;
+    while(in>>key>>value) {
+        if(key=="viewDistance" && value>=0 && value<int(LegacyViewChunks.size()))viewDistance=LegacyViewChunks[value];
+        for(const Field& f:fields) if(key==f.name && value>=f.min && value<=f.max) this->*f.member=value;
+    }
 }
 void GraphicsSettings::Save(std::ostream& out) const {
     out<<"AWG2\n";

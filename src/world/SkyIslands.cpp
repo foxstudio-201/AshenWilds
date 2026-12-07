@@ -134,6 +134,7 @@ void raster(TerrainChunk263& chunk,const Island& island,uint32_t seed,std::vecto
                 spills.push_back({col,island.waterY(u-1)});
             continue;
         }
+        chunk.floating=true;
         const double hills=std::sin(.09*u+island.phase)+.65*std::sin(.13*v+.04*u)+.45*std::cos(.16*v-island.phase);
         const double relief=3.+std::max(0.,inland)*(island.rx*.10+2.)+2.2*hills;
         const double bank=island.wet?island.riverDistance(u,v):100.;
@@ -166,28 +167,43 @@ void raster(TerrainChunk263& chunk,const Island& island,uint32_t seed,std::vecto
             surface.height=short(top);surface.region=biome.region;surface.habitat=biome.habitat;surface.biomeName=biome.name;
         }
         if(x%4==2 && z%4==2){
-            for(int y=bottom-5;y<=top+18;y+=1)
+            for(int y=std::max(-64,bottom-5);y<=std::min(319,top+18);++y)
                 chunk.biomeNames[((y+64)/4*4+z/4)*4+x/4]=biome.name;
         }
     }
 }
 }
 
-void GenerateSkyIslands(TerrainChunk263& chunk,int64_t worldSeed){
-    constexpr int spacing=212;
+void GenerateSkyIslands(TerrainChunk263& chunk,int64_t worldSeed,bool overlay,const std::function<int(int,int)>& ground,bool varied){
+    const int spacing=overlay?640:212;
     const auto seed=uint64_t(worldSeed);
     const uint32_t salt=Hash(int(seed>>32),int(uint32_t(seed)),0xb51079u);
     const int cx=int(std::floor(double(chunk.cx*16)/spacing)),cz=int(std::floor(double(chunk.cz*16)/spacing));
     chunk.blocks.resize(384*256,Block::Air);chunk.biomeNames.resize(96*16,"Open sky");
-    for(auto& c:chunk.columns){c.height=-65;c.habitat=Habitat::Barren;c.biomeName="Open sky";}
+    if(!overlay)for(auto& c:chunk.columns){c.height=-65;c.habitat=Habitat::Barren;c.biomeName="Open sky";}
     std::vector<Spill> spills;
     for(int j=cz-1;j<=cz+1;++j)for(int i=cx-1;i<=cx+1;++i){
         const auto h=Hash(i,j,salt),shape=Hash(i,j,salt^0x613ba1u);
-        const bool home=i==0&&j==0;
-        const int x=home?77:i*spacing+64+int(h%80),z=home?90:j*spacing+64+int((h>>12)%80);
+        if(overlay&&h%3!=0)continue;
+        const bool home=!overlay&&i==0&&j==0;
+        const int offset=overlay?160:64,jitter=overlay?280:80;
+        const int x=home?77:i*spacing+offset+int(h%jitter),z=home?90:j*spacing+offset+int((h>>12)%jitter);
         const int dir=home?0:int(h>>30),dx=dir==0?1:dir==2?-1:0,dz=dir==1?1:dir==3?-1:0;
-        const int rx=home?48:26+int(shape%33),rz=home?36:18+int((shape>>9)%27);
-        const int level=home?174:148+int((h>>17)%47);
+        int rx=home?48:overlay?22+int(shape%23):26+int(shape%33),rz=home?36:18+int((shape>>9)%(overlay?20:27));
+        int level=home?174:overlay?265+int((h>>17)%19):148+int((h>>17)%47);
+        if(varied&&!home){
+            const auto size=Hash(i,j,salt^0xbd21603u),alt=Hash(i,j,salt^0x5c7120du);
+            const int scale=10+int(size%64);
+            rx=scale;rz=std::max(7,scale*(52+int((size>>12)%45))/100);
+            level=(overlay?140:145)+int(alt%(overlay?145:124));
+        }
+        if(overlay&&(std::abs(chunk.cx*16+8-x)>rx+rz+90||std::abs(chunk.cz*16+8-z)>rx+rz+90))continue;
+        if(overlay&&ground){
+            bool clear=true;
+            for(int b=-1;b<=1;++b)for(int a=-1;a<=1;++a)
+                if(ground(x+a*(rx+20),z+b*(rz+20))>level-std::max(rx,rz)*1.4-36)clear=false;
+            if(!clear)continue;
+        }
         const bool wet=home||shape%5!=0;
         const int kind=home?1:int((h>>4)%5);
         const double phase=(shape%1000)*.0062831853,width=home?2.6:1.+((shape>>21)%13)*.28;
@@ -198,7 +214,7 @@ void GenerateSkyIslands(TerrainChunk263& chunk,int64_t worldSeed){
         // Lower terraces occupy the plunge zone of the island above. Their outlets
         // are further downstream, so a single channel can fall several times.
         const int middle=rx+9,mr=18+int((shape>>13)%15),lower=level-42-int(h%8);
-        if(home||h%3!=0){
+        if(!overlay&&(home||h%3!=0)){
             auto terrace=island(middle,0,lower,mr,18+int(h%9),(kind+1)%5,phase*.6,width*.88,wet,false);
             const int offset=int(std::round(main.river(rx)-terrace.river(rx-middle)));
             terrace.x-=dz*offset;terrace.z+=dx*offset;
@@ -211,11 +227,11 @@ void GenerateSkyIslands(TerrainChunk263& chunk,int64_t worldSeed){
             raster(chunk,terrace,salt,spills);
         }
         raster(chunk,main,salt,spills);
-        const int count=2+int(shape%4);
+        const int count=overlay?int(shape%3):2+int(shape%4);
         for(int k=0;k<count;++k){
             const auto n=Hash(i,j,salt+397u*(k+1));
             const int side=k%2?-1:1;
-            raster(chunk,island(int(n%91)-45,side*(rz+20+int((n>>8)%27)),level+int((n>>16)%69)-30,
+            raster(chunk,island(int(n%91)-45,side*(rz+20+int((n>>8)%27)),level+int((n>>16)%(varied?49:overlay?25:69))-30,
                    6+int((n>>14)%16),6+int((n>>22)%13),int(n%5),phase+k,1.1,n%5==0,false,n%5==0),salt,spills);
         }
     }

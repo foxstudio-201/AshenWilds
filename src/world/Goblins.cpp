@@ -397,7 +397,7 @@ void VoxelWorld::StepGoblins(float delta,const GoblinEyes& eyes){
                 constexpr float contact=15.f/24, duration=26.f/24;
                 if(g.timer<=duration-contact&&g.timer+dt>duration-contact&&target&&distance2(g,tx,ty,tz)<square(2.15f)&&sees(*this,g,tx,ty,tz)){
                     bool critical=MeleeCritical();
-                    if(g.target==travelerTarget){int before=player.health;player.Hit(MeleeDamage(g.weapon,critical));
+                    if(g.target==travelerTarget){int before=player.health;player.Hit(MeleeDamage(g.weapon,critical),Traveler::Cause::Goblin);
                         if(player.health<before)DefendOwner(DragonFocus::Goblin,g.id);}
                     else DamageMob(animals.at(g.target).health,g.weapon,tx,ty+1.05f,tz,critical);
                 }

@@ -6,8 +6,8 @@ namespace {
 constexpr Color paper{241,231,211,255}, brass{219,179,115,255}, dim{176,185,183,255};
 constexpr Color panel{19,27,30,242},inset{31,39,42,244};
 constexpr const char* categories[]={"Features","Clothing","Accessories"};
-constexpr const char* previewClips[]={"Idle","WalkForward","RunForward","Fly","SwimSlow"};
-constexpr const char* previewNames[]={"Idle","Walk","Run","Fly","Swim"};
+constexpr const char* previewClips[]={"Idle","Walk","Run","Jump","SwimBreaststroke"};
+constexpr const char* previewNames[]={"Idle","Walk","Run","Jump","Swim"};
 const std::vector<Part>& Parts(int tab) {
     static const std::vector<Part> groups[]={{Part::Hair,Part::Face,Part::Eyes,Part::Nose,Part::Ears,Part::Mouth,Part::Brows},
         {Part::Shirt,Part::Trousers,Part::Boots},{Part::Glasses,Part::Cape}};
@@ -95,7 +95,7 @@ void TitleScreen::UpdateDressing(bool click,Vector2 mouse) {
         if(CheckCollisionPointRec(mouse,PartTab(i))) {dressPart_=i;return;}
     }
     auto part=list[dressPart_];auto& choice=draftLook_[part];
-    if(Pressed(KEY_C)||(click && CheckCollisionPointRec(mouse,EditorBox(0,.784f,.49f,.046f)))) {OpenEditor(Editor::Color,part);return;}
+    if(part==Part::Cape&&(Pressed(KEY_C)||(click && CheckCollisionPointRec(mouse,EditorBox(0,.784f,.49f,.046f))))) {OpenEditor(Editor::Color,part);return;}
     if(part==Part::Cape && (Pressed(KEY_L)||(click && CheckCollisionPointRec(mouse,EditorBox(.51f,.784f,.49f,.046f))))) {
         OpenEditor(Editor::Print,part);return;
     }
@@ -116,8 +116,8 @@ void TitleScreen::UpdateDressing(bool click,Vector2 mouse) {
     }
     if(delta) {choice.style=Cycle(choice.style,delta,total);if(part==Part::Hair) hairPage_=choice.style/6;changed=true;}
     int dye=static_cast<int>(Pressed(KEY_X))-static_cast<int>(Pressed(KEY_Z));
-    if(dye) {choice.rgb=-1;choice.dye=Cycle(choice.dye,dye,static_cast<int>(palette.size()));changed=true;}
-    for(int i=0;click && i<static_cast<int>(palette.size());++i) if(CheckCollisionPointRec(mouse,DyeSwatch(i))) {
+    if(part==Part::Cape&&dye) {choice.rgb=-1;choice.dye=Cycle(choice.dye,dye,static_cast<int>(palette.size()));changed=true;}
+    for(int i=0;click && part==Part::Cape&&i<static_cast<int>(palette.size());++i) if(CheckCollisionPointRec(mouse,DyeSwatch(i))) {
         choice.rgb=-1;choice.dye=i;changed=true;break;
     }
     if(changed) {dressError_.clear();scene_.SetAppearance(draftLook_);}
@@ -170,6 +170,7 @@ void TitleScreen::DrawDressing() {
     }
     const char* style=menu.styles[draftLook_[part].style];
     Label(style,x,h*.573f,h*.022f,brass,.3f);
+    if(part==Part::Cape){
     Label("Palette",x,h*.612f,h*.034f,paper,.2f);
     const char* current=draftLook_[part].rgb<0?colors[dye].name:TextFormat("#%06X",draftLook_[part].rgb); float fs=h*.023f;current=Tr(current);
     Label(current,x+DressingRow(0).width-MeasureTextEx(font_,current,fs,.4f).x,h*.623f,fs,brass,.4f);
@@ -180,6 +181,7 @@ void TitleScreen::DrawDressing() {
         if(i==dye && draftLook_[part].rgb<0) DrawRing(pos,s.width*.53f,s.width*.61f,0,360,32,brass);
     }
     EditorButton(EditorBox(0,.784f,.49f,.046f),"Custom color");
+    }
     if(draftLook_.female && part==Part::Shirt) for(int side=0;side<2;++side) {
         auto bar=ChestSlider(side);
         float value=draftLook_.chestSize[side];

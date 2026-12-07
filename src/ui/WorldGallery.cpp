@@ -69,6 +69,7 @@ bool TitleScreen::PrepareGallery(float time){
             survey_=previewRead_.get();surveyFile_=entry.path;
             if(!survey_){worldPreviews_[entry.path]={};continue;}
             realmView_.Initialize(scene_.LeafBlock(),scene_.Plants(),scene_.TreeParts(),scene_.Torches(),scene_.Cacti(),scene_.Desert());realmView_.Reset();
+            realmView_.SetHorizonStorage(entry.path);
             realmView_.EnterView(survey_->player.yaw);
         }
         if(realmView_.Build(*survey_,2)>0)break;
@@ -119,7 +120,7 @@ void TitleScreen::UpdateGallery(float dt,Vector2 mouse,bool click,bool enter,boo
         realmRead_=loaded.get_future();loaded.set_value(std::move(survey_));
     }else if(previewRead_.valid()&&previewReadFile_==entry.path)realmRead_=std::move(previewRead_);
     else realmRead_=readWorld(entry.path);
-    realmFile_=entry.path;recipe_=entry.recipe;loadingSaved_=true;
+    realmFile_=entry.path;realmView_.SetHorizonStorage(entry.path);recipe_=entry.recipe;loadingSaved_=true;
     orbit_=0;progress_=0;worldError_.clear();Enter(Page::WorldLoading);
 }
 bool TitleScreen::FinishRealmRead(){

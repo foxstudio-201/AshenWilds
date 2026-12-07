@@ -1,5 +1,6 @@
 #include "render/TravelerAnimator.h"
 #include "raymath.h"
+#include "world/VoxelWorld.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -41,7 +42,7 @@ void TravelerAnimator::Bind(const Model& model,ModelAnimation* animations,const 
     for(int i=0;i<model.boneCount;++i){
         int p=model.bones[i].parent;
         parents_[i]=p>=0&&p<i?p:-1;
-        toolArm_[i]=std::string_view(model.bones[i].name)=="clavicle.R"||
+        toolArm_[i]=std::string_view(model.bones[i].name)=="spine_01"||
                     std::string_view(model.bones[i].name)=="upperarm.R"||(parents_[i]>=0&&toolArm_[p]);
     }
     for(int index:valid){
@@ -128,7 +129,7 @@ const TravelerAnimator::Clip* TravelerAnimator::Find(std::string_view name) cons
     auto found=std::find_if(clips_.begin(),clips_.end(),[&](const Clip& clip){return name==clip.animation->name;});
     return found==clips_.end()?nullptr:&*found;
 }
-void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float dt,std::vector<Transform>& pose,bool rightHeld,bool leftHeld){
+void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float dt,std::vector<Transform>& pose,bool rightHeld,bool leftHeld,float attackRate,const char* upperPose){
     if(clips_.empty())return;
     auto target=Find(motion);
     if(!target)target=Find("Idle");
@@ -145,15 +146,27 @@ void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float
         active_=target;
     }
     if(gesture!=BlockGesture::None){
-        action_=Find(gesture==BlockGesture::Break?"BreakBlock":"PlaceBlock");
+        const bool slash=gesture==BlockGesture::SlashLeft||gesture==BlockGesture::SlashRight;
+        if(slash){
+            action_=Find(gesture==BlockGesture::SlashRight?"SwordSlash1":"SwordSlash2");
+            attackRate=wilds::ToolFor(wilds::IronShortSword)->attacksPerSecond;
+        }else if(gesture==BlockGesture::Break){
+            action_=Find(rightHeld?"Break2":(breakSide_?"Break2":"Break1"));
+            breakSide_=!breakSide_;
+        }else{
+            action_=Find(placeSide_?"Place2":"Place1");
+            placeSide_=!placeSide_;
+        }
+        actionRate_=attackRate>0&&action_?attackRate*(action_->animation->frameCount-1)*frameSeconds:1.f;
         actionTime_=0;gestureStart_=displayed_;
     }
-    if(motion=="Jump")clock_=std::min(clock_+dt*2.5f/frameSeconds,.45f*(active_->animation->frameCount-1));
+    if(motion.starts_with("RunJump"))clock_=std::min(clock_+dt/frameSeconds,.667f/frameSeconds);
+    else if(motion=="Jump")clock_=std::min(clock_+dt*2.5f/frameSeconds,.45f*(active_->animation->frameCount-1));
     else clock_=std::fmod(clock_+dt/frameSeconds,float(active_->animation->frameCount));
     if(outgoing_)oldClock_=std::fmod(oldClock_+dt/frameSeconds,float(outgoing_->animation->frameCount));
     transition_=std::min(transition_+dt,fadeSeconds);
     const float weight=smooth(transition_/fadeSeconds);
-    if(action_)actionTime_+=dt;
+    if(action_)actionTime_+=dt*actionRate_;
     const float actionLength=action_?std::max(frameSeconds,(action_->animation->frameCount-1)*frameSeconds):frameSeconds;
     if(action_&&actionTime_>=actionLength)action_=nullptr;
     const float phase=actionTime_/actionLength;
@@ -164,6 +177,9 @@ void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float
         gripWeight_[side]=std::clamp(gripWeight_[side]+(occupied?dt:-dt)/.16f,0.f,1.f);
     }
     ridingWeight_=std::clamp(ridingWeight_+(motion=="Mounted"?1.f:-1.f)*dt/.18f,0.f,1.f);
+    const auto* hold=Find(upperPose?upperPose:"SwordIdle");
+    const bool carry=upperPose&&std::string_view(upperPose)=="BlockCarry";
+    const bool guard=upperPose&&std::string_view(upperPose).find("Guard")!=std::string_view::npos;
     for(int i=0;i<int(pose.size());++i){
         float frame=clock_;
         auto local=active_->Sample(i,frame,motion!="Jump");
@@ -175,14 +191,19 @@ void TravelerAnimator::Update(std::string_view motion,BlockGesture gesture,float
         base_[i]=local;
         if(ridingWeight_>0&&i<int(ridingLimb_.size())&&ridingLimb_[i])local=blend(local,ridingPose_[i],smooth(ridingWeight_));
         int side=gripSide_[i];
-        if(side>=0&&gripWeight_[side]>0)
+        if(!hold&&side>=0&&gripWeight_[side]>0)
             local.rotation=QuaternionSlerp(local.rotation,gripPose_[i],smooth(gripWeight_[side]));
-        if(action_&&toolArm_[i]){
+        if((guard||carry)&&hold&&toolArm_[i]){
+            local=hold->Sample(i,0,false);
+        }else if(side>=0&&hold&&gripWeight_[side]>0){
+            local=blend(local,hold->Sample(i,clock_,true),smooth(gripWeight_[side]));
+        }
+        if(action_&&!guard&&toolArm_[i]){
             auto strike=action_->Sample(i,actionTime_/frameSeconds,false);
-            // Keep translations and scale from locomotion, replacing only arm rotations.
+            // Layer the authored upper body on the current footwork.
             if(firstFrame)gestureStart_[i]=local;
-            auto incoming=QuaternionSlerp(gestureStart_[i].rotation,strike.rotation,smooth(phase/.19f));
-            local.rotation=QuaternionSlerp(incoming,local.rotation,smooth((phase-.68f)/.32f));
+            auto incoming=blend(gestureStart_[i],strike,smooth(phase/.09f));
+            local=blend(incoming,local,smooth((phase-.90f)/.10f));
         }
         displayed_[i]=local;
         pose[i]=parents_[i]<0?local:inModel(local,pose[parents_[i]]);

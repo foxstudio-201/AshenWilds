@@ -11,7 +11,7 @@ VoxelWorld::WeatherStrength weatherStrength(const GraphicsSettings& s){
             s.debrisEffects*.65f,s.debrisEffects*s.debrisThrow*.01f};
 }
 int rainFilmRadius(const GraphicsSettings& settings){
-    return std::min(settings.puddleRadius,GraphicsSettings::ViewChunks[settings.viewDistance]*Chunk);
+    return std::min(settings.puddleRadius,settings.viewDistance*Chunk);
 }
 bool placementModifier(const Controls& controls){
     return controls.GameInput(Controls::Descend,true)||IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT);
@@ -21,6 +21,7 @@ void TitleScreen::EnterRealm(){
     scene_.SetAppearance(WornLook());
     dragonWheel_=dragonTargeting_=0;dragonRoster_=false;rideSlide_=0;ridePortrait_.reset();dragonPictures_={};
     chatOpen_=false;chatVisible_=0;chatInput_.clear();
+    guardCursor_=false;
     itemLabelTime_=1.8f;
     audio_.ResetScene();
     pickupVisible_.clear();pickupSpacing_=0;
@@ -31,7 +32,7 @@ void TitleScreen::EnterRealm(){
     scene_.ResetTravelerPose();
     miningTarget_.reset();miningProgress_=0;
     miningCooldown_=brushClock_=strokeClock_=0;wetBefore_=false;motion_={};waterClock_=saveClock_=swingTime_=equipTime_=damage_=heartbeat_=0;
-    if(realm_->player.health==0){motion_.Respawn(*realm_);BeginArrival();}
+    if(realm_->player.health==0){BeginDeath();}
     else if(loadingSaved_)ReturnToGame();else BeginArrival();
     TraceLog(LOG_INFO,"REALM: playable seed %lld, mode %d",static_cast<long long>(realm_->recipe.seed),int(realm_->recipe.mode));
 }
@@ -42,7 +43,7 @@ void TitleScreen::BeginArrival(){
 void TitleScreen::BeginDeath(){
     chatOpen_=false;DisableCursor();
     realm_->player.station.reset();realm_->mountedDragon=0;realm_->riderInput={};
-    passage_=0;Enter(Page::Dying);realmView_.BeginDeath(scene_,*realm_);
+    soulJourney_=returningSoul_=false;passage_=0;Enter(Page::Dying);realmView_.BeginDeath(scene_,*realm_);
     TraceLog(LOG_INFO,"PASSAGE: death, ragdoll active");
 }
 void TitleScreen::WalkRealm(float delta){
@@ -137,7 +138,15 @@ void TitleScreen::WalkRealm(float delta){
                           !IsDesertIngredient(usedItem)&&(creative||(usedItem!=Block::Water&&usedItem!=TerrainLava));
     const bool useShrine=!placeFirst&&nearShrine&&aim&&aim->tumbleweed<0&&w.Get(aim->solid.x,aim->solid.y,aim->solid.z)==Block::Shrine&&key(Controls::Place);
     miningCooldown_=std::max(0.f,miningCooldown_-dt);
-    const bool rightUse=key(Controls::Place);
+    const bool mainSword=usedItem==IronShortSword;
+    const bool offSword=p.Offhand().type==IronShortSword&&p.Offhand().amount&&!CarryBlock(usedItem);
+    const bool sword=mainSword||offSword;
+    const bool usable=IsWoodBucket(usedItem)||EggFor(usedItem)||IsDragonEgg(usedItem)||usedItem==DragonStaff;
+    const bool itemGuard=usedItem!=Block::Air&&!CarryBlock(usedItem)&&(!KnownBlock(int(usedItem))||IsDesertIngredient(usedItem))&&(!usable||!aim)&&!(usedItem==CactusFruit&&!creative&&p.hunger<Traveler::MeterMax);
+    const bool guard=key(Controls::Place,true)&&!useShrine&&!p.forging&&!w.mountedDragon&&
+        (sword||itemGuard||(usedItem==Block::Air&&!CarryBlock(p.Offhand().type)&&(p.Offhand().amount||!aim)));
+    guardCursor_=guard&&(usedItem!=Block::Air||p.Offhand().amount);
+    const bool rightUse=!guard&&key(Controls::Place);
     bool dragonUse=leftMount;
     if(inputEnabled&&dragonTargeting_&&key(Controls::Break)){
         auto target=realmView_.AimedCreature(w,32,true);
@@ -170,8 +179,25 @@ void TitleScreen::WalkRealm(float delta){
     }();
     // A fresh punch can make contact immediately. Holding repeats at the swing cadence.
     const bool repeatStrike=miningCooldown_<=0&&(pressedStrike||key(Controls::Break,true));
-    const bool striking=onFoot&&(repeatStrike||(bareTree&&pressedStrike));
-    if(striking)miningCooldown_=.42f;
+    const auto* tool=ToolFor(usedItem);
+    const float exertion=tool?4.f*tool->mass:0.f;
+    const bool striking=onFoot&&!guard&&!sword&&(repeatStrike||(bareTree&&pressedStrike))&&(creative||p.stamina>=exertion);
+    if(striking){
+        miningCooldown_=tool?1.f/tool->attacksPerSecond:.42f;
+        if(!creative)p.stamina-=exertion;
+    }
+    if(sword&&onFoot&&!guard&&repeatStrike){
+        const auto& weapon=*ToolFor(IronShortSword);
+        float cost=4.f*weapon.mass;
+        if(creative||p.stamina>=cost){
+            const bool left=offSword&&(!mainSword||nextSwordLeft_);
+            gesture=left?BlockGesture::SlashLeft:BlockGesture::SlashRight;
+            nextSwordLeft_=!left;
+            miningCooldown_=1.f/weapon.attacksPerSecond;
+            if(!creative)p.stamina-=cost;
+            audio_.Play(GameAudio::Strike,.55f);
+        }
+    }
     const bool useBench=onFoot&&rightUse&&!placeFirst&&aim&&aim->tumbleweed<0&&w.OpenBench(aim->solid);
     if(useBench){OpenPack();catalogue_=false;}
     const bool gathered=onFoot&&rightUse&&!adventure&&!placeFirst&&!useBench&&aim&&aim->tumbleweed<0&&w.GatherFragments(aim->solid);
@@ -195,9 +221,9 @@ void TitleScreen::WalkRealm(float delta){
             itemLabelTime_=1.5f;equipTime_=.15f;
         }
     }
-    const bool digging=key(Controls::Break,true)||striking;
+    const bool digging=!sword&&(key(Controls::Break,true)||striking);
     if(onFoot&&digging)if(const auto mob=realmView_.AimedCreature(w,4)){
-        if(striking){
+        if(striking&&usedItem==Block::Air){
             bool hit=mob->fish?w.StrikeFish(mob->id,usedItem):mob->dragon?w.StrikeDragon(mob->id,usedItem):w.StrikeGoblin(mob->id,usedItem);
             if(hit&&!creative&&ToolFor(usedItem))p.belt[p.selected].Wear();
         }
@@ -206,6 +232,7 @@ void TitleScreen::WalkRealm(float delta){
     if(striking&&bareTree&&aim){
         const int before=p.health;
         p.health=std::max(0,before-1);
+        if(!p.health)p.deathCause=Traveler::Cause::TreeImpact;
         damage_=std::max(damage_,.55f);audio_.Play(GameAudio::Hurt);
         TraceLog(LOG_INFO,"HEALTH: bare-hand tree impact %d -> %d",before,p.health);
         if(!p.health){BeginDeath();return;}
@@ -228,14 +255,19 @@ void TitleScreen::WalkRealm(float delta){
         if(striking&&!broken)audio_.BlockSound(w.Get(target.x,target.y,target.z),GameAudio::BlockAction::Hit,target);
         if(broken&&w.Get(target.x,target.y,target.z)!=StoneFragments){
             Block item=w.Get(target.x,target.y,target.z);
-            bool felled=(IsTrunk(item)||TreePart(item))&&w.FellTree(target,std::sin(p.yaw),-std::cos(p.yaw));
+            bool felled=false;
+            if(graphics_.treeFelling!=0&&IsTrunk(item)){
+                const float bearing=GetRandomValue(0,65535)*(2.f*PI/65536.f);
+                felled=w.FellTree(target,std::cos(bearing),std::sin(bearing),graphics_.treeFelling==2);
+            }
             if(felled||w.Set(target,TallGrass(item)?CutGrass(item):Block::Air)){
                 int mineral=MineralIndex(item);
                 if(!creative){p.GainExperience(mineral>=0?int(Minerals[mineral].hardness*2):1);if(ToolFor(usedItem))p.belt[p.selected].Wear();}
                 gesture=BlockGesture::Break;
                 realmView_.BreakParticles(target,item);
                 audio_.BlockSound(item,GameAudio::BlockAction::Break,target);
-                if(felled||!creative||IsCactus(item))w.DropMined(target,item,usedItem);
+                const bool cutReleasedByAnimation=felled&&w.fallingTrees.back().cells.front().cell==target;
+                if(!cutReleasedByAnimation&&(felled||!creative||IsCactus(item)))w.DropMined(target,item,usedItem);
                 miningTarget_.reset();miningProgress_=0;
             }
         }
@@ -293,7 +325,7 @@ void TitleScreen::WalkRealm(float delta){
         }
     }
     realmView_.MiningPose(w,miningTarget_,1.f-miningCooldown_/.42f);
-    realmView_.StepTraveler(scene_,w,motion_,input,gesture,usedItem,dt);
+    realmView_.StepTraveler(scene_,w,motion_,input,gesture,usedItem,dt,guard);
     realmView_.UpdateWeather(w,dt,rainFilmRadius(graphics_),graphics_.floatingMist&&graphics_.mistDensity>0);
     if(realmView_.Weather().thunder>0)audio_.Thunder(realmView_.Weather().thunder,realmView_.Weather().look.strike);
     for(auto surface:realmView_.Contacts())audio_.Footstep(surface,motion_.speed,{p.x,p.y+.14f,p.z});
@@ -312,7 +344,7 @@ void TitleScreen::WalkRealm(float delta){
     }
     for(const auto& cue:w.dragonSounds)audio_.DragonCue(cue);
     waterClock_+=dt;if(waterClock_>=.125f){waterClock_-=.125f;w.Flow();}
-    realmView_.Build(w,2);saveClock_+=dt;if(saveClock_>=30&&!carried_.amount){saveClock_=0;if(!w.Save(realmFile_))worldError_="Could not save this world.";}
+    realmView_.Build(w,2,true);saveClock_+=dt;if(saveClock_>=30&&!carried_.amount){saveClock_=0;if(!w.Save(realmFile_))worldError_="Could not save this world.";}
 }
 bool TitleScreen::BeginRealmFrame(float time){
     bool settings=page_==Page::Settings&&realm_;
@@ -336,25 +368,20 @@ bool TitleScreen::BeginRealmFrame(float time){
     if(page_==Page::Playing&&!InOrbitalChart()){float side=Height()*.195f;prepareMap({0,0,side,side},{realm_->player.x,realm_->player.z},80.f);}
     if(page_==Page::Arrival||page_==Page::Dying){
         bool dying=page_==Page::Dying;
-        if(dying && passage_>genesis::DeathSky-.85f)realmView_.PrepareAfterlife(graphics_,passage_);
-        realmView_.Landscape(scene_,*realm_,time,graphics_,false,{},dying?-1:1,passage_);
-        if(dying)realmView_.DrawAfterlife(graphics_.Viewport(),passage_);
+        if(dying&&soulJourney_){
+            realmView_.PrepareAfterlife(graphics_,passage_);
+            BeginDrawing();ClearBackground(BLACK);
+            realmView_.DrawAfterlife(graphics_.Viewport(),passage_);
+        }else realmView_.Landscape(scene_,*realm_,time,graphics_,false,{},dying?-1:returningSoul_?2:1,passage_);
     }else if(page_==Page::Playing||page_==Page::Pause||page_==Page::Inventory||settings){
         int recipe=page_==Page::Inventory&&realm_->player.station?realm_->player.MatchingRecipe(recipePage_):-1;
-        realmView_.Landscape(scene_,*realm_,time,graphics_,page_==Page::Playing,{motion_.stride,motion_.speed,swingTime_,equipTime_},0,0,!chatOpen_,
+        auto sceneSettings=graphics_;
+        if(settings&&sliderGrab_>=0&&realmView_.ActiveViewDistance()>0)
+            sceneSettings.viewDistance=realmView_.ActiveViewDistance();
+        realmView_.Landscape(scene_,*realm_,time,sceneSettings,page_==Page::Playing,{motion_.stride,motion_.speed,swingTime_,equipTime_},0,0,!chatOpen_,
                              recipe>=0?CraftRecipes()[recipe].result:Block::Air,placementModifier(controls_));
     }else if(page_==Page::WorldLoading){
-        if(recipe_.mode==Mode::Creative||(!loadingSaved_&&!realm_)){
-            BeginDrawing();ClearBackground(BLACK);
-        }else if(realmRead_.valid()){
-            BeginDrawing();ClearBackground({10,17,27,255});
-            DrawRectangleGradientV(0,0,GetScreenWidth(),GetScreenHeight(),{11,21,35,255},{24,33,42,255});
-            return true;
-        }else{
-            auto view=graphics_.Viewport();realmView_.BeginFrame(view,graphics_);
-            realmView_.Cosmos(orbit_,uint32_t(recipe_.seed),loadingSaved_);
-            realmView_.Present(view);
-        }
+        BeginDrawing();ClearBackground(BLACK);
     }else{BeginDrawing();ClearBackground({14,22,26,255});}
     if(previewPending_&&(page_==Page::Playing||page_==Page::Pause||(page_==Page::Arrival&&passage_>1.58f))){
         SavePreview(realmFile_);previewPending_=false;

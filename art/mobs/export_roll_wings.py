@@ -216,7 +216,10 @@ def export(path, reference):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from dragon_membranes import wings
+
     reference = saved_wings(Path(sys.argv[sys.argv.index("--") + 1]).resolve())
     for path in sorted(directory.glob("*.rig")):
-        if path.stem not in {"stinger", "speed_stinger", "speed_stinger_leader"}:
+        if path.stem in wings and path.stem != "stinger":
             export(path, reference)

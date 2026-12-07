@@ -80,6 +80,7 @@ void Wardrobe::Bind(Model& player) {
             {"Boots",Part::Boots},{"Glasses",Part::Glasses},{"Cape",Part::Cape}};
         auto it=std::find_if(std::begin(names),std::end(names),[&](const auto& e){return label.substr(0,number)==e.first;});
         if(it==std::end(names)) throw std::runtime_error("Unknown wardrobe group: "+label);
+        if(it->second!=Part::Cape){++meshIndex;continue;}
         auto attachment=label.substr(a+1,b-a-1);
         const int joint=bone(attachment=="pelvis" && bone("hips_lower")>=0?"hips_lower":attachment);
         if(joint<0) throw std::runtime_error("Wardrobe joint is missing: "+label);
@@ -142,10 +143,11 @@ void Wardrobe::Bind(Model& player) {
     for(int m=0;m<player.meshCount;++m){
         const Mesh& mesh=player.meshes[m];
         auto tex=player.materials[player.meshMaterial[m]].maps[MATERIAL_MAP_ALBEDO].texture;
-        if(!mesh.boneIds||!mesh.texcoords||tex.width!=256||tex.height!=128)continue;
+        const bool legacyAtlas=tex.width==256&&tex.height==128;
+        if(!mesh.boneIds||!mesh.texcoords||(!legacyAtlas&&(tex.width!=512||tex.height!=512)))continue;
         for(int i=0;i<mesh.vertexCount;++i){
             int tile=int(mesh.texcoords[i*2]*8)+8*int(mesh.texcoords[i*2+1]*4);
-            if(tile==4||tile==5)continue;
+            if(legacyAtlas&&(tile==4||tile==5))continue;
             int j=mesh.boneIds[i*4];
             Vector3 v{mesh.vertices[i*3],mesh.vertices[i*3+1],mesh.vertices[i*3+2]};
             bounds[j].min=Vector3Min(bounds[j].min,v);
@@ -225,7 +227,7 @@ void Wardrobe::Bind(Model& player) {
                 features_.push_back({p,{p[0],p[1],p[2]},tile});
         }
     }
-    if(!skinTexture_.id) throw std::runtime_error("Wayfarer dye atlas not found");
+    if(!skinTexture_.id)return;
     SetTextureFilter(skinTexture_,TEXTURE_FILTER_POINT);
     atlas_=LoadImageFromTexture(skinTexture_);
     ImageFormat(&atlas_,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
@@ -246,7 +248,7 @@ void Wardrobe::Apply(Model& player,const Appearance& look) {
     hairClearance_=hairHeights_[look[Part::Hair].style];
     print.Compose(look);
     cloak_.Configure(look[Part::Cape].style);
-    if(!bodyChanged) return;
+    if(!bodyChanged || !atlas_.data) return;
     int currentFrame=std::max(0,mouthFrame_);
     mouthFrame_=-1;
     SetMouthFrame(currentFrame);

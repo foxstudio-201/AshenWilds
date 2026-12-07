@@ -54,17 +54,22 @@ int slotOf(VoxelWorld::ChunkPos c){return ((c.second%Grid+Grid)%Grid)*Grid+(c.fi
 constexpr Cell steps[]={{0,-1,0},{1,0,0},{0,0,1},{-1,0,0},{0,0,-1},{0,1,0}};
 bool header(std::istream& in,Recipe& r,int* version=nullptr) {
     std::string tag;int mode;
-    if(!(in>>tag) || (tag!="ASHEN_WORLD_1" && tag!="ASHEN_WORLD_2" && tag!="ASHEN_WORLD_3" && tag!="ASHEN_WORLD_4" && tag!="ASHEN_WORLD_5") || !(in>>std::quoted(r.name)>>mode>>r.seed>>r.relief>>r.plants))return false;
+    if(!(in>>tag))return false;
+    int format=1;
+    while(format<=10&&tag!="ASHEN_WORLD_"+std::to_string(format))++format;
+    if(format>10||!(in>>std::quoted(r.name)>>mode>>r.seed>>r.relief>>r.plants))return false;
     if(r.name.empty()||r.name.size()>144||mode<0||mode>2||r.relief<0||r.relief>2||r.plants<0||r.plants>2)return false;
-    if(tag=="ASHEN_WORLD_5"){
+    r.landscape=0;
+    if(format>=5){
         int preset;
         if(!(in>>preset)||preset<0||preset>=int(TerrainPreset::Legacy))return false;
         r.terrain=TerrainPreset(preset);
+        if(format>=6&&(!(in>>r.landscape)||r.landscape!=format-5))return false;
     }else{
         if(r.seed<0||r.seed>UINT32_MAX)return false;
         r.terrain=TerrainPreset::Legacy;
     }
-    if(version)*version=tag.back()-'0';
+    if(version)*version=format;
     r.mode=Mode(mode);return true;
 }
 }
@@ -413,6 +418,10 @@ const std::vector<CraftRecipe>& CraftRecipes(){
         for(auto ice:{FragileIce,PackedIce,BlueIce,CrystalIce})
             entries.push_back({SlabFor(ice),2,.8f,{ice}});
         for(const auto& tool:Tools){
+            if(tool.id==IronShortSword){
+                entries.push_back({IronShortSword,1,3.f,{IronIngot,CutStick}});
+                continue;
+            }
             if(tool.id==WoodPickaxe||tool.id==StonePickaxe||tool.id==WoodenClub||tool.id==DragonStaff||tool.id==KnappingHammer||tool.id==SmithingHammer)continue;
             Block head=tool.tier==0?WoodPlanks:tool.tier==1?B::Stone:RawMineral(1);
             entries.push_back({tool.id,1,1.7f+.7f*tool.tier,{head,StickItem}});
@@ -511,9 +520,10 @@ int Traveler::Armor()const{
     for(int i=0;i<4;++i)if(fittings[i].amount&&fittings[i].type==GearItem(WornKinds[i]))points+=defense[i];
     return points;
 }
-void Traveler::Hit(int impact){
-    if(impact<=0)return;
+void Traveler::Hit(int impact,Cause cause){
+    if(impact<=0||health<=0)return;
     health=std::max(0,health-std::max(1,int(std::round(impact*(1.f-.03f*Armor())))));
+    if(!health)deathCause=cause;
     for(int i=0;i<WornCount;++i)fittings[i].Wear();
 }
 bool Traveler::BeginCraft(int preferred){
@@ -534,7 +544,7 @@ bool Traveler::BeginCraft(int preferred){
     Slot(OutputSlot())={recipe.result,recipe.amount};CraftTime()=recipe.seconds;return true;
 }
 VoxelWorld::VoxelWorld(Recipe value):VoxelWorld(std::move(value),false,{}){}
-VoxelWorld::VoxelWorld(Recipe value,bool scenery,std::shared_ptr<Overworld263> terrain):recipe(std::move(value)),terrain_(std::move(terrain)),scenery_(scenery),columns_(scenery?0:Side*Side){
+VoxelWorld::VoxelWorld(Recipe value,bool scenery,std::shared_ptr<Overworld263> terrain):recipe(std::move(value)),terrain_(std::move(terrain)),terrainCache_(scenery?16:256),scenery_(scenery),columns_(scenery?0:Side*Side){
     if(Modern()&&!scenery)terrain_=std::make_shared<Overworld263>(recipe);
     for(int i=0;i<Grid*Grid;++i)resident_[i]={i%Grid,i/Grid};
 
@@ -555,7 +565,10 @@ Cell VoxelWorld::Decode(KeyType k){
 }
 const TerrainChunk263& VoxelWorld::NativeChunk(int x,int z)const{
     auto [cx,cz]=chunkAt(x,z);
-    auto& entry=terrainCache_[(cz&3)*4+(cx&3)];
+    // Workers query a single chunk and its halo. Keep the larger simulation
+    // neighborhood pinned independently of distant streaming's shared LRU.
+    const int width=scenery_?4:16;
+    auto& entry=terrainCache_[(cz&(width-1))*width+(cx&(width-1))];
     if(!entry||entry->cx!=cx||entry->cz!=cz)entry=terrain_->ChunkAt(cx,cz);
     return *entry;
 }
@@ -623,41 +636,150 @@ void VoxelWorld::StreamAround(float x,float z,int budget){
         auto distance=[&](ChunkPos q){int dx=q.first-c.first,dz=q.second-c.second;return dx*dx+dz*dz;};
         std::stable_sort(pendingStream_.begin(),pendingStream_.end(),[&](auto a,auto b){return distance(a)>distance(b);});
     }
+    const bool incremental=budget<Grid*Grid;
     while(budget-->0&&!pendingStream_.empty()){
-        auto next=pendingStream_.back();pendingStream_.pop_back();
-        int slot=slotOf(next);resident_[slot]=next;
+        auto next=pendingStream_.back();
+        if(incremental&&terrain_&&!terrain_->PrepareNeighborhood(next.first,next.second))break;
+        pendingStream_.pop_back();
+        int slot=slotOf(next);resident_[slot]=next;waterReady_[slot]=false;
         if(explored_.insert(next).second){
-            TouchSurvey(next);
-            for(int zz=0;zz<Chunk;++zz)for(int xx=0;xx<Chunk;++xx)Populate(next.first*Chunk+xx,next.second*Chunk+zz,false);
+            std::set<ChunkPos> changedSurveys{next};
+            for(int zz=0;zz<Chunk;++zz)for(int xx=0;xx<Chunk;++xx)
+                Populate(next.first*Chunk+xx,next.second*Chunk+zz,false,&changedSurveys);
+            for(auto q:changedSurveys)TouchSurvey(q);
         }
         dirty.insert(slot);waterDirty.insert(slot);
     }
     for(int i=0;i<256&&columnCache_.size()>95000;++i)columnCache_.erase(columnCache_.begin());
     if(caves_.size()>2048){auto it=caves_.begin();if(std::abs(it->first.first-c.first)<12&&std::abs(it->first.second-c.second)<12)it=std::prev(caves_.end());caves_.erase(it);}
 }
-VoxelWorld VoxelWorld::ScenerySnapshot(ChunkPos center,bool surveyOnly)const{
-    VoxelWorld copy(recipe,true,terrain_);copy.resident_[0]=center;copy.beacon=beacon;
+VoxelWorld::SceneryInput VoxelWorld::CaptureScenery(ChunkPos center,bool surveyOnly) const{
+    SceneryInput input{recipe,terrain_,beacon};
+    auto nearby=[&](KeyType key){
+        Cell p=Decode(key);
+        return p.x>=center.first*Chunk-SurveyHalo&&p.x<(center.first+1)*Chunk+SurveyHalo&&
+               p.z>=center.second*Chunk-SurveyHalo&&p.z<(center.second+1)*Chunk+SurveyHalo;
+    };
     for(int dz=-1;dz<=1;++dz)for(int dx=-1;dx<=1;++dx){
-        ChunkPos q{center.first+dx,center.second+dz};
-        if(explored_.contains(q))copy.explored_.insert(q);
-        auto nearby=[&](KeyType k){Cell p=Decode(k);return p.x>=center.first*Chunk-SurveyHalo&&p.x<(center.first+1)*Chunk+SurveyHalo&&
-            p.z>=center.second*Chunk-SurveyHalo&&p.z<(center.second+1)*Chunk+SurveyHalo;};
-        if(auto it=extras_.find(q);it!=extras_.end())for(auto k:it->second){
-            if(surveyOnly&&!nearby(k))continue;
-            copy.extras_[q].insert(k);
-            if(auto e=edits_.find(k);e!=edits_.end()){
-                copy.edits_.emplace(*e);
-                if(auto amount=lavaAmounts_.find(k);amount!=lavaAmounts_.end())copy.lavaAmounts_.emplace(*amount);
-                auto p=Decode(k);copy.TrackColumnTop(p);
+        auto& tile=input.tiles[(dz+1)*3+dx+1];
+        tile.pos={center.first+dx,center.second+dz};
+        tile.explored=explored_.contains(tile.pos);
+        if(auto it=extras_.find(tile.pos);it!=extras_.end()){
+            tile.extras.reserve(it->second.size());
+            for(auto key:it->second){
+                if(surveyOnly&&!nearby(key))continue;
+                tile.extras.push_back(key);
+                if(auto e=edits_.find(key);e!=edits_.end()){
+                    input.edits.push_back(*e);
+                    if(auto l=lavaAmounts_.find(key);l!=lavaAmounts_.end())input.lava.push_back(*l);
+                }
+                if(auto t=trees_.find(key);t!=trees_.end())input.trees.push_back(*t);
             }
-            if(auto t=trees_.find(k);t!=trees_.end())copy.trees_.emplace(*t);
         }
-        if(auto it=wet_.find(q);it!=wet_.end())for(auto k:it->second)if(nearby(k)){
-            copy.liquid_[k]=liquid_.at(k);auto p=Decode(k);
-            copy.TrackColumnTop(p);if(q==center)copy.wet_[q].insert(k);
+        if(auto it=wet_.find(tile.pos);it!=wet_.end()){
+            tile.water.reserve(it->second.size());
+            for(auto key:it->second)if(nearby(key))tile.water.emplace_back(key,liquid_.at(key));
+        }
+    }
+    return input;
+}
+VoxelWorld VoxelWorld::SceneryInput::Materialize() const{
+    // Workers rebuild the traversal indices from the immutable snapshot.
+    VoxelWorld copy(recipe,true,terrain);
+    copy.resident_[0]=tiles[4].pos;copy.beacon=beacon;
+    for(const auto& tile:tiles){
+        if(tile.explored)copy.explored_.insert(tile.pos);
+        if(!tile.extras.empty())copy.extras_[tile.pos].insert(tile.extras.begin(),tile.extras.end());
+        if(tile.water.empty())continue;
+        auto& wet=copy.wet_[tile.pos];
+        for(auto [key,amount]:tile.water){
+            wet.emplace_hint(wet.end(),key);
+            copy.liquid_.emplace(key,amount);
+            copy.TrackColumnTop(Decode(key));
+        }
+    }
+    copy.edits_.insert(edits.begin(),edits.end());
+    for(const auto& entry:edits)copy.TrackColumnTop(Decode(entry.first));
+    copy.lavaAmounts_.insert(lava.begin(),lava.end());
+    copy.trees_.insert(trees.begin(),trees.end());
+    return copy;
+}
+VoxelWorld VoxelWorld::ScenerySnapshot(ChunkPos center,bool surveyOnly) const{
+    return CaptureScenery(center,surveyOnly).Materialize();
+}
+VoxelWorld VoxelWorld::HorizonSnapshot(int cx,int cz,int span) const{
+    VoxelWorld copy(recipe,true,terrain_);
+    copy.beacon=beacon;
+    const int step=std::max(4,span*Chunk/8);
+    std::set<ChunkPos> areas;
+    const int sample=step>=8?step/2:step;
+    for(int z=-step;z<span*Chunk+step;z+=sample)for(int x=-step;x<span*Chunk+step;x+=sample)
+        areas.insert(chunkAt(cx*Chunk+x+sample/2,cz*Chunk+z+sample/2));
+    for(auto pos:areas){
+        if(explored_.contains(pos))copy.explored_.insert(pos);
+        if(auto it=extras_.find(pos);it!=extras_.end()){
+            copy.extras_[pos]=it->second;
+            for(auto k:it->second){
+                if(auto e=edits_.find(k);e!=edits_.end())copy.edits_.insert(*e);
+                if(auto t=trees_.find(k);t!=trees_.end())copy.trees_.insert(*t);
+            }
+        }
+        if(auto it=wet_.find(pos);it!=wet_.end()){
+            copy.wet_[pos]=it->second;
+            for(auto k:it->second)copy.liquid_.emplace(k,liquid_.at(k));
         }
     }
     return copy;
+}
+std::shared_ptr<LodChunk> VoxelWorld::MakeLodChunk(){
+    auto result=std::make_shared<LodChunk>();
+    GenerateScenery();
+    const Cell origin=ChunkOrigin(0);
+    const auto& terrain=NativeChunk(origin.x,origin.z);
+    std::vector<Block> cells=terrain.blocks;
+    if(cells.empty()){
+        cells.resize(384*256,Block::Air);
+        for(int y=-64;y<=-61;++y)std::fill_n(cells.begin()+(y+64)*256,256,terrain.At(0,y,0));
+    }
+    auto index=[&](KeyType key){
+        auto p=Decode(key);
+        if(p.x<origin.x||p.x>=origin.x+16||p.z<origin.z||p.z>=origin.z+16||p.y< -64||p.y>319)return -1;
+        return (p.y+64)*256+(p.z-origin.z)*16+p.x-origin.x;
+    };
+    for(auto [key,b]:trees_)if(auto n=index(key);n>=0)cells[n]=b;
+    for(auto [key,b]:edits_)if(auto n=index(key);n>=0)cells[n]=b;
+    for(auto [key,amount]:liquid_)if(auto n=index(key);n>=0){
+        if(amount>0)cells[n]=Block::Water;
+        else if(cells[n]==Block::Water)cells[n]=Block::Air;
+    }
+    for(int j=0;j<4;++j)for(int i=0;i<4;++i){
+        auto& col=result->columns[j*4+i];
+        int first=j*64+i*4;
+        col.habitat=terrain.columns[first+34].habitat;
+        // Reduce sixteen full-resolution columns together. A thin veneer on a
+        // slope keeps its material even when the underlying rock is the majority.
+        for(int y=-64;y<=319;++y){
+            const auto* slice=cells.data()+(y+64)*256+first;
+            std::array<Block,16> palette;
+            std::array<int,16> weights{};
+            int used=0,occupied=0;
+            for(int row=0;row<4;++row)for(int x=0;x<4;++x){
+                int at=row*16+x;
+                Block b=slice[at];
+                if(b==Block::Air||IsPlant(b)||b==StoneFragments)continue;
+                ++occupied;
+                int p=0;while(p<used&&palette[p]!=b)++p;
+                if(p==used)palette[used++]=b;
+                weights[p]+=y==319||slice[at+256]==Block::Air?4:1;
+            }
+            if(occupied<6)continue;
+            Block b=palette[std::max_element(weights.begin(),weights.begin()+used)-weights.begin()];
+            if(!col.spans.empty()&&col.spans.back().high==y&&col.spans.back().material==b)
+                col.spans.back().high=short(y+1);
+            else col.spans.push_back({short(y),short(y+1),b});
+        }
+    }
+    return result;
 }
 void VoxelWorld::GenerateScenery(){
     auto q=resident_[0];int ox=q.first*Chunk,oz=q.second*Chunk;
@@ -690,9 +812,17 @@ bool VoxelWorld::HasCactusSeed(int x,int z,const Column& c)const{
 }
 bool VoxelWorld::HasTreeSeed(int x,int z,const Column& c)const{
     if(recipe.terrain==TerrainPreset::Superflat||c.habitat==Habitat::Desert||c.habitat==Habitat::Barren||
-       c.habitat==Habitat::Beach||c.habitat==Habitat::Ocean||c.habitat==Habitat::River||Water(x,c.height+1,z))return false;
-    Block base=Get(x,c.height,z);
-    if(base!=Block::Soil&&base!=Block::Grass&&!(base==Block::Mud&&c.habitat==Habitat::Marsh))return false;
+       c.habitat==Habitat::Beach||c.habitat==Habitat::Ocean||c.habitat==Habitat::River)return false;
+    if(recipe.landscape>=2&&Modern()&&c.biomeName){
+        const std::string_view biome=c.biomeName;
+        if((biome=="Mistwood isles"||biome=="Sky pine groves"||biome=="Hanging gardens")&&c.height<TopY()-16){
+            // Stable spacing across chunk borders lets an island tree grow through a seam.
+            const int gx=int(std::floor(x/9.)),gz=int(std::floor(z/9.));
+            const unsigned tree=Hash(gx,gz,uint32_t(recipe.seed)^0x16fdab79u);
+            return x==gx*9+2+int((tree>>8)%5)&&z==gz*9+2+int((tree>>16)%5)&&
+                   tree%4<=unsigned(recipe.plants)&&Get(x,c.height,z)==Block::Grass&&!Water(x,c.height+1,z);
+        }
+    }
     bool initial=x>=0&&x<Side&&z>=0&&z<Side;
     if((initial&&(x<3||x>=Side-3||z<3||z>=Side-3))||c.region==Region::Alpine||c.region==Region::Shore||
        std::hypot(x-80.f,z-104.f)<11||(z>70&&z<104&&std::abs(x-(72.f+(z-72)*.25f))<4.5f)||
@@ -704,9 +834,11 @@ bool VoxelWorld::HasTreeSeed(int x,int z,const Column& c)const{
     if(roll>unsigned(recipe.plants)&&!(forest&&roll>=4&&roll<=4+unsigned(recipe.plants)))return false;
     const bool wooded=c.habitat==Habitat::Forest||c.habitat==Habitat::Taiga||c.habitat==Habitat::Jungle;
     const unsigned keepPercent=wooded?29:15;
-    return Hash(x,z,uint32_t(recipe.seed)^0x6d597a13u)%100<keepPercent&&!CaveAir(x,c.height,z);
+    if(Hash(x,z,uint32_t(recipe.seed)^0x6d597a13u)%100>=keepPercent||Water(x,c.height+1,z))return false;
+    const Block base=Get(x,c.height,z);
+    return (base==Block::Soil||base==Block::Grass||(base==Block::Mud&&c.habitat==Habitat::Marsh))&&!CaveAir(x,c.height,z);
 }
-void VoxelWorld::Populate(int x,int z,bool original){
+void VoxelWorld::Populate(int x,int z,bool original,std::set<ChunkPos>* changedSurveys){
     auto put=[&](Cell p,Block b){
         if(!Inside(p.x,p.y,p.z)||p.y>TopY()||p.y<=At(p.x,p.z).height)return false;
         if(Water(p.x,p.y,p.z))return false;
@@ -727,7 +859,11 @@ void VoxelWorld::Populate(int x,int z,bool original){
         if(scenery_){
             if(chunkAt(p.x,p.z)==resident_[0])extras_[resident_[0]].insert(Key(p.x,p.y,p.z));
         }else PutExtra(p);
-        if(!original&&!restoringRegions_){Dirty(p,dirty);TouchSurvey(chunkAt(p.x,p.z));}
+        if(!original&&!restoringRegions_){
+            Dirty(p,dirty);
+            const auto q=chunkAt(p.x,p.z);
+            if(changedSurveys)changedSurveys->insert(q);else TouchSurvey(q);
+        }
         return true;
     };
         auto c=At(x,z);int h=c.height;uint32_t n=c.decoration;
@@ -1084,7 +1220,7 @@ Block VoxelWorld::MapSurface(int x,int z,int& height) const{
     const auto& c=At(x,z);
     if(!Modern()&&!scenery_&&!Explored(x,z)&&c.height<RiverCellY){height=RiverCellY;return Block::Water;}
     int top=std::max(int(c.height)+16,SeaCell()+2);
-    if(recipe.terrain==TerrainPreset::FloatingIslands)top=std::max<int>(top,NativeChunk(x,z).rainTop[(z&15)*16+(x&15)]);
+    if(Modern())top=std::max<int>(top,NativeChunk(x,z).rainTop[(z&15)*16+(x&15)]);
     auto it=editTops_.find({x,z});if(it!=editTops_.end())top=std::max(top,it->second);
     for(int y=top;y>=FloorY();--y){
         Block block=Get(x,y,z);
@@ -1093,6 +1229,27 @@ Block VoxelWorld::MapSurface(int x,int z,int& height) const{
     }
     height=FloorY();return recipe.terrain==TerrainPreset::FloatingIslands?Block::Air:Block::Bedrock;
 }
+bool VoxelWorld::SceneryHasSkyIslands()const{
+    const auto origin=ChunkOrigin(0);
+    return Modern()&&NativeChunk(origin.x,origin.z).floating;
+}
+int VoxelWorld::MainlandHeight(int x,int z)const{
+    if(Modern()&&recipe.terrain!=TerrainPreset::FloatingIslands){
+        const auto& chunk=NativeChunk(x,z);
+        if(chunk.floating)return chunk.mainland[(z&15)*16+(x&15)];
+    }
+    return At(x,z).height;
+}
+std::array<SurveyColumn,81> VoxelWorld::Horizon(int x,int z,int step)const{
+    if(Modern())return terrain_->Horizon(x,z,step);
+    std::array<SurveyColumn,81> result{};
+    for(int j=0;j<9;++j)for(int i=0;i<9;++i){
+        auto c=SampleColumn(x+i*step,z+j*step);
+        const bool water=c.height<SeaCell();
+        result[j*9+i]={short(std::max(int(c.height),SeaCell())),c.height,water?Block::Water:c.region==Region::Alpine?Block::Snow:Block::Grass,c.region,c.habitat};
+    }
+    return result;
+}
 SurfaceSheet VoxelWorld::SurveySurface(ChunkPos q) const{
     SurfaceSheet data{};
     const int west=q.first*Chunk-SurveyHalo,north=q.second*Chunk-SurveyHalo;
@@ -1100,7 +1257,7 @@ SurfaceSheet VoxelWorld::SurveySurface(ChunkPos q) const{
         int xx=west+x,zz=north+z;const auto c=At(xx,zz);int h=c.height;
         Block top=Get(xx,h,zz);
         while(!IsSolid(top)&&h>FloorY())top=Get(xx,--h,zz);
-        const int waterTop=recipe.terrain==TerrainPreset::FloatingIslands?NativeChunk(xx,zz).rainTop[(zz&15)*16+(xx&15)]:SeaCell();
+        const int waterTop=Modern()?NativeChunk(xx,zz).rainTop[(zz&15)*16+(xx&15)]:SeaCell();
         if(Modern()&&h<waterTop){
             for(int y=waterTop;y>h;--y)if(Water(xx,y,zz)){top=Block::Water;h=y;break;}
         }
@@ -1161,7 +1318,7 @@ Block VoxelWorld::PlantAt(int x,int y,int z) const{
 std::array<float,3> VoxelWorld::Current(int x,int y,int z) const{
     auto it=currents_.find(Key(x,y,z));
     if(it!=currents_.end())return it->second;
-    if(recipe.terrain==TerrainPreset::FloatingIslands&&Water(x,y,z)){
+    if(Modern()&&Water(x,y,z)){
         const auto& streams=NativeChunk(x,z).streams;
         const int col=(z&15)*16+(x&15);
         auto span=std::lower_bound(streams.begin(),streams.end(),col,[](const auto& stream,int i){return stream.column<i;});
@@ -1570,6 +1727,7 @@ bool VoxelWorld::SetCell(Cell p,Block b) {
     }
     auto key=Key(p.x,p.y,p.z);
     if(upperOfGrass)Set(below,Block::Air);
+    if(IsTrunk(previous))stumpCells_.erase(key);
     if(IsSolid(previous)){
         const Cell above{p.x,p.y+1,p.z};
         const Block plant=Get(above.x,above.y,above.z);
@@ -1724,11 +1882,17 @@ void VoxelWorld::FlowLava(){
 }
 void VoxelWorld::SetWater(Cell p,int n) {
     auto k=Key(p.x,p.y,p.z);auto& wet=wet_[chunkAt(p.x,p.z)];
-    bool surfaceChanged=(n!=0)!=(Water(p.x,p.y,p.z)>0);
+    const bool surfaceChanged=(n!=0)!=(Water(p.x,p.y,p.z)>0);
+    // Water can change generated plants and exposed stone fragments. Rebuild
+    // opaque terrain only when one of the affected block types actually changes.
+    const Block previous=surfaceChanged?Get(p.x,p.y,p.z):Block::Air;
+    const bool checkBelow=surfaceChanged&&p.y==At(p.x,p.z).height+2;
+    const Block below=checkBelow?Get(p.x,p.y-1,p.z):Block::Air;
     if(n&&torches_.contains(k)&&Set(p,Block::Air))Drop(p,TorchItem);
     if(n||(Modern()&&NativeChunk(p.x,p.z).At(p.x,p.y,p.z)==Block::Water)){liquid_[k]=n;wet.insert(k);if(n&&p.y>At(p.x,p.z).height)TrackColumnTop(p);}else{liquid_.erase(k);wet.erase(k);}
     if(surfaceChanged){
-        TouchSurvey(chunkAt(p.x,p.z));Dirty(p,dirty);
+        TouchSurvey(chunkAt(p.x,p.z));
+        if(previous!=Get(p.x,p.y,p.z)||(checkBelow&&below!=Get(p.x,p.y-1,p.z)))Dirty(p,dirty);
         auto changed=edits_.find(k);
         if(changed!=edits_.end()&&IsPlant(changed->second)&&!PlantSubstrate(changed->second,Get(p.x,p.y-1,p.z),n>0)){
             Block plant=changed->second;if(Set(p,Block::Air))Drop(p,plant);
@@ -1784,14 +1948,59 @@ void VoxelWorld::DropMined(Cell p,Block b,Block tool){
     if(i==CoalIndex&&toolSpeed(tool,ToolKind::Pickaxe)>1.f)recovery=100;
     Drop(p,roll%100<recovery?RawMineral(i):MineralChip(i));
 }
+void VoxelWorld::ActivateWater(int slot){
+    const auto pos=resident_[slot];
+    waterReady_[slot]=true;
+    const auto& native=NativeChunk(pos.first*Chunk,pos.second*Chunk);
+    for(auto p:native.openWater)active_.insert(Key(p.x,p.y,p.z));
+    for(auto p:native.springs)active_.insert(Key(p.x,p.y,p.z));
+    // Reconcile both sides when the second half of a seam becomes resident.
+    constexpr std::array<Cell,4> dirs{{{-1,0,0},{1,0,0},{0,0,-1},{0,0,1}}};
+    auto seam=[&](const auto& faces,Cell d){
+        for(auto p:faces){
+            Cell q{p.x+d.x,p.y,p.z+d.z};
+            int level=Water(p.x,p.y,p.z);
+            if(level>Water(q.x,q.y,q.z)+1&&!IsSolid(Get(q.x,q.y,q.z)))
+                active_.insert(Key(p.x,p.y,p.z));
+        }
+    };
+    for(int face=0;face<4;++face){
+        auto d=dirs[face];ChunkPos other{pos.first+d.x,pos.second+d.z};
+        int n=slotOf(other);
+        if(resident_[n]!=other||!waterReady_[n])continue;
+        seam(native.edgeWater[face],d);
+        seam(NativeChunk(other.first*Chunk,other.second*Chunk).edgeWater[face^1],dirs[face^1]);
+    }
+    // Restored digs can open a face which was solid at generation time.
+    for(auto key:Extras(pos))if(edits_.contains(key))Wake(Decode(key));
+}
 void VoxelWorld::Flow() {
-    std::set<KeyType> work;currents_.clear();work.swap(active_);++tick_;
+    ++tick_;
+    if(Modern()){
+        const auto center=chunkAt(int(std::floor(player.x)),int(std::floor(player.z)));
+        std::array<std::pair<int,int>,Grid*Grid> pending;
+        int count=0;
+        for(int slot=0;slot<Grid*Grid;++slot)if(!waterReady_[slot]){
+            const auto [x,z]=resident_[slot];
+            const int64_t dx=x-center.first,dz=z-center.second;
+            pending[count++]={int(std::min<int64_t>(INT_MAX,dx*dx+dz*dz)),slot};
+        }
+        const int limit=std::min(count,4);
+        std::partial_sort(pending.begin(),pending.begin()+limit,pending.begin()+count);
+        for(int i=0;i<limit;++i)ActivateWater(pending[i].second);
+    }
+    std::vector<KeyType> work;currents_.clear();
+    for(size_t i=0,count=std::min<size_t>(512,active_.size());i<count;++i){
+        auto it=active_.upper_bound(lastWater_);
+        if(it==active_.end())it=active_.begin();
+        lastWater_=*it;work.push_back(*it);active_.erase(it);
+    }
     if(tick_%4==0)FlowLava();
     DecayGrass();
     for(auto key:work){Cell p=Decode(key);int left=Water(p.x,p.y,p.z);
         bool source=false;
-        if(recipe.terrain==TerrainPreset::FloatingIslands){
-            if(p.y==FloorY()){if(left)SetWater(p,0);continue;}
+        if(Modern()){
+            if(recipe.terrain==TerrainPreset::FloatingIslands&&p.y==FloorY()){if(left)SetWater(p,0);continue;}
             const auto& springs=NativeChunk(p.x,p.z).springs;
             source=std::find(springs.begin(),springs.end(),p)!=springs.end()&&!IsSolid(Get(p.x,p.y,p.z))&&!Lava(p);
             if(source&&left<Full){SetWater(p,Full);left=Full;}
@@ -1960,8 +2169,9 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
     if(!Ready())return false;
     std::error_code ec;std::filesystem::create_directories(file.parent_path(),ec);if(ec)return false;
     auto tmp=file;tmp+=".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
-    out<<(Modern()?"ASHEN_WORLD_5\n":"ASHEN_WORLD_4\n")<<std::quoted(recipe.name)<<' '<<int(recipe.mode)<<' '<<recipe.seed<<' '<<recipe.relief<<' '<<recipe.plants;
+    out<<"ASHEN_WORLD_"<<(Modern()?5+recipe.landscape:4)<<'\n'<<std::quoted(recipe.name)<<' '<<int(recipe.mode)<<' '<<recipe.seed<<' '<<recipe.relief<<' '<<recipe.plants;
     if(Modern())out<<' '<<int(recipe.terrain);
+    if(Modern()&&recipe.landscape)out<<' '<<recipe.landscape;
     out<<'\n';
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)<<player.x<<' '<<player.y<<' '<<player.z<<' '<<player.yaw<<' '<<player.pitch<<' '<<player.Count()<<' '<<player.health<<' '<<player.beacon<<'\n';
     out<<edits_.size()<<' '<<liquid_.size()<<' '<<tick_<<' '<<player.selected;
@@ -1970,6 +2180,7 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
     out<<'\n';
     for(auto [k,b]:edits_)out<<k<<' '<<int(b)<<'\n';for(auto [k,n]:liquid_)out<<k<<' '<<n<<'\n';
     if(explored_.size()>Grid*Grid){out<<"regions "<<explored_.size()<<'\n';for(auto [cx,cz]:explored_)out<<cx<<' '<<cz<<'\n';}
+    if(!player.health)out<<"deathCause "<<int(player.deathCause)<<'\n';
     out<<"thermal "<<player.bodyTemperature<<' '<<player.thermalDamage<<'\n';
     if(!lavaAmounts_.empty()){
         out<<"lavaAmounts "<<lavaAmounts_.size()<<'\n';
@@ -1989,12 +2200,16 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
     out<<"calendarDay "<<calendarDay<<'\n';
     if(clockDuration>0)out<<"clockAdvance "<<clockDistance<<' '<<clockDuration<<' '<<clockElapsed<<'\n';
     SaveFish(out);
+    if(!stumpCells_.empty()){
+        out<<"stumpCells "<<stumpCells_.size()<<'\n';
+        for(auto key:stumpCells_)out<<key<<'\n';
+    }
     if(!fallingTrees.empty()){
-        out<<"fallingTrees2 "<<fallingTrees.size()<<'\n';
+        out<<"fallingTrees3 "<<fallingTrees.size()<<'\n';
         for(const auto& tree:fallingTrees){
             out<<tree.pivot.x<<' '<<tree.pivot.y<<' '<<tree.pivot.z<<' '<<tree.dx<<' '<<tree.dz<<' '<<tree.angle<<' '<<tree.spin<<' '
                <<tree.lift<<' '<<tree.verticalSpeed<<' '<<tree.release<<' '<<tree.lever<<' '<<tree.landed<<' '<<tree.hit<<' '
-               <<tree.heavy<<' '<<tree.first<<' '<<tree.cells.size()<<' '<<tree.slide<<' '<<tree.slideSpeed<<'\n';
+               <<tree.heavy<<' '<<tree.first<<' '<<tree.cells.size()<<' '<<tree.slide<<' '<<tree.slideSpeed<<' '<<tree.dropsOnly<<'\n';
             for(auto [p,b]:tree.cells)out<<p.x<<' '<<p.y<<' '<<p.z<<' '<<int(b)<<'\n';
         }
     }
@@ -2062,9 +2277,10 @@ bool VoxelWorld::Save(const std::filesystem::path& file) const {
     out.close();if(!out)return false;std::filesystem::rename(tmp,file,ec);return !ec;
 }
 bool VoxelWorld::Restore(const std::filesystem::path& file) {
+    auto savedItem=[](int id){return KnownItem(id)||RetiredDragonEgg(id);};
     std::ifstream in(file,std::ios::binary);Recipe read;Traveler t;int version=0;int64_t inventory=0;
     if(!header(in,read,&version)||!(in>>t.x>>t.y>>t.z>>t.yaw>>t.pitch>>inventory>>t.health>>t.beacon))return false;
-    if(!(std::abs(t.x)<8388607&&std::abs(t.z)<8388607&&t.y>=(version==5?-64:Bottom)&&atmosphere::validAltitude(t.y)&&std::isfinite(t.yaw)&&std::abs(t.pitch)<=1.56f&&inventory>=0&&t.health>=0&&t.health<=100))return false;
+    if(!(std::abs(t.x)<8388607&&std::abs(t.z)<8388607&&t.y>=(version>=5?-64:Bottom)&&atmosphere::validAltitude(t.y)&&std::isfinite(t.yaw)&&std::abs(t.pitch)<=1.56f&&inventory>=0&&t.health>=0&&t.health<=100))return false;
     int edits,wet;unsigned tick;if(!(in>>edits>>wet>>tick)||edits<0||wet<0||edits>Side*Side*(Ceiling-Bottom+1)||wet>Side*Side*(Ceiling-Bottom+1))return false;
     double clock=100.;
     if(version==1){if(inventory>std::numeric_limits<int>::max())return false;if(inventory)t.belt[0]={Block::Stone,int(inventory)};}
@@ -2074,8 +2290,9 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
         for(int i=0;i<(version>=3?TotalSlots:BeltSlots);++i){
             auto& slot=t.Slot(i);
             int type,count;
-            if(!(in>>type>>count)||!KnownItem(type)||type==int(Block::Shrine)||count<0||(type==0)!=(count==0))return false;
-            slot={Block(type),count};total+=count;
+            if(!(in>>type>>count)||!savedItem(type)||type==int(Block::Shrine)||count<0||(type==0)!=(count==0))return false;
+            if(!RetiredDragonEgg(type))slot={Block(type),count};
+            total+=count;
         }
         if(total!=inventory)return false;
     }
@@ -2116,9 +2333,9 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             Cell a=Decode(k);Block b=next.Get(a.x,a.y,a.z);
             if(!StationPart(b)||StationIndex(b)!=0||(tag=="kiln1")!=KilnPart(b)||(tag=="anvil1")!=AnvilPart(b))return false;
             for(auto& s:grid->slots){
-                int id;if(!(in>>id>>s.amount>>s.wear)||!KnownItem(id)||s.amount<0||(id==0)!=(s.amount==0)||
+                int id;if(!(in>>id>>s.amount>>s.wear)||!savedItem(id)||s.amount<0||(id==0)!=(s.amount==0)||
                     s.amount>MaxStackFor(Block(id))||s.wear<0||(s.wear&&s.wear>=Durability(Block(id))))return false;
-                s.type=Block(id);
+                if(RetiredDragonEgg(id))s={};else s.type=Block(id);
             }
             if(KilnPart(b)){
                 grid->steel=SteelPart(b);int inputs=grid->InputCount();
@@ -2128,8 +2345,8 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
                 }
             }
             if(grid->remaining>0&&!grid->slots.back().amount)return false;
-            for(int i=0;i<consumed;++i){int id,n;if(!(in>>id>>n)||id<=0||!KnownItem(id)||n<1||n>StackLimit)return false;
-                grid->consumed.push_back({Block(id),n});}
+            for(int i=0;i<consumed;++i){int id,n;if(!(in>>id>>n)||id<=0||!savedItem(id)||n<1||n>StackLimit)return false;
+                if(!RetiredDragonEgg(id))grid->consumed.push_back({Block(id),n});}
             if(AnvilPart(b)){
                 if((grid->slots[0].amount&&(grid->slots[0].type!=ForgePlan||grid->slots[0].amount!=1))||
                    (grid->pattern>=0&&(grid->hits>=grid->Blows()||!consumed||grid->slots.back().amount)))return false;
@@ -2152,6 +2369,7 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             }
             continue;
         }
+        if(tag=="deathCause"){int cause;if(!(in>>cause)||cause<0||cause>int(Traveler::Cause::TreeImpact))return false;next.player.deathCause=Traveler::Cause(cause);continue;}
         if(tag=="thermal"){
             if(!(in>>next.player.bodyTemperature>>next.player.thermalDamage)||
                !(next.player.bodyTemperature>=24&&next.player.bodyTemperature<=48)||
@@ -2202,8 +2420,18 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             if(std::abs(sum-1.f)>.001f)return false;
             continue;
         }
-        if(tag=="fallingTrees"||tag=="fallingTrees2"){
-            const bool moving=tag=="fallingTrees2";
+        if(tag=="stumpCells"){
+            if(!(in>>count)||count>10000000)return false;
+            for(size_t i=0;i<count;++i){
+                KeyType key;
+                if(!(in>>key)||key<0)return false;
+                const auto p=Decode(key);
+                if(!Inside(p.x,p.y,p.z)||Key(p.x,p.y,p.z)!=key||!next.stumpCells_.insert(key).second)return false;
+            }
+            continue;
+        }
+        if(tag=="fallingTrees"||tag=="fallingTrees2"||tag=="fallingTrees3"){
+            const bool moving=tag!="fallingTrees";
             size_t trees;
             if(!(in>>trees)||trees>100000||!next.fallingTrees.empty())return false;
             for(size_t i=0;i<trees;++i){
@@ -2213,6 +2441,7 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
                    !std::isfinite(t.spin+t.lift+t.verticalSpeed+t.release)||!(std::abs(std::hypot(t.dx,t.dz)-1)<.001f)||
                    !(t.angle>=0&&t.angle<=(moving?3.13f:2.21f))||!(t.lever>=1&&t.lever<=65)||pieces>4096||t.first>=pieces)return false;
                 if(moving&&(!(in>>t.slide>>t.slideSpeed)||!std::isfinite(t.slide+t.slideSpeed)))return false;
+                if(tag=="fallingTrees3"&&!(in>>t.dropsOnly))return false;
                 for(size_t j=0;j<pieces;++j){
                     Cell p;int id;
                     if(!(in>>p.x>>p.y>>p.z>>id)||!Inside(p.x,p.y,p.z)||!KnownBlock(id)||
@@ -2250,8 +2479,8 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
         }
         if(tag=="offhand"){
             int id,amount;
-            if(!(in>>id>>amount)||id<=0||!KnownItem(id)||id==int(Block::Shrine)||amount<1||amount>MaxStackFor(Block(id)))return false;
-            next.player.Slot(OffhandSlot)={Block(id),amount};
+            if(!(in>>id>>amount)||id<=0||!savedItem(id)||id==int(Block::Shrine)||amount<1||amount>MaxStackFor(Block(id)))return false;
+            if(!RetiredDragonEgg(id))next.player.Slot(OffhandSlot)={Block(id),amount};
             continue;
         }
         if(tag=="equipment"){
@@ -2259,9 +2488,9 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             if(!(in>>owner.craftRemaining)||!std::isfinite(owner.craftRemaining)||owner.craftRemaining<0)return false;
             for(int i=TotalSlots;i<OffhandSlot;++i){
                 int id,amount;
-                if(!(in>>id>>amount)||!KnownItem(id)||id==int(Block::Shrine)||(id==0)!=(amount==0)||amount<0)return false;
+                if(!(in>>id>>amount)||!savedItem(id)||id==int(Block::Shrine)||(id==0)!=(amount==0)||amount<0)return false;
                 if(i<CraftStart&&amount&&(amount!=1||Block(id)!=GearItem(WornKinds[i-TotalSlots])))return false;
-                owner.Slot(i)={Block(id),amount};
+                if(!RetiredDragonEgg(id))owner.Slot(i)={Block(id),amount};
             }
             if(owner.craftRemaining>0&&!owner.Slot(CraftOutput).amount)return false;
             continue;
@@ -2329,12 +2558,12 @@ bool VoxelWorld::Restore(const std::filesystem::path& file) {
             if(!(in>>count)||count>1000000)return false;
             for(size_t i=0;i<count;++i){
                 int type;LooseBlock d{};
-                if(!(in>>type>>d.x>>d.y>>d.z>>d.vx>>d.vy>>d.vz>>d.age)||type<=0||!KnownItem(type)||type==int(Block::Shrine)||
+                if(!(in>>type>>d.x>>d.y>>d.z>>d.vx>>d.vy>>d.vz>>d.age)||type<=0||!savedItem(type)||type==int(Block::Shrine)||
                    !std::isfinite(d.x+d.y+d.z+d.vx+d.vy+d.vz+d.age)||std::abs(d.x)>8388608||std::abs(d.z)>8388608||d.y<Bottom||!atmosphere::validAltitude(d.y))return false;
                 if(tag!="drops" && (!(in>>d.amount>>d.pickupAt)||d.amount<1||!std::isfinite(d.pickupAt)||d.pickupAt<0))return false;
                 d.kind=Block(type);
                 if(tag=="wornDrops"&&(!(in>>d.wear)||d.wear<0||(d.wear&&(d.amount!=1||d.wear>=Durability(d.kind)))))return false;
-                if(d.age>=DropLifetime)continue;
+                if(d.age>=DropLifetime||RetiredDragonEgg(type))continue;
                 int copies=MaxStackFor(InventoryItem(d.kind))==1?d.amount:1;
                 if(next.drops.size()+size_t(copies)>1000000)return false;
                 if(copies>1)d.amount=1;

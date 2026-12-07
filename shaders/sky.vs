@@ -4,5 +4,6 @@ uniform mat4 mvp;
 out vec3 rayDirection;
 void main() {
     rayDirection = normalize(vertexPosition);
-    gl_Position = mvp*vec4(vertexPosition, 1.0);
+    vec4 clip = mvp*vec4(vertexPosition, 1.0);
+    gl_Position = clip.xyww;
 }

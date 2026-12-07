@@ -4,6 +4,8 @@ in vec3 eyeOffset;
 flat in float basinLayer;
 out vec4 finalColor;
 uniform sampler2D opaqueScene,opaqueDepth,mirrorScene,waves,shadowNear,shadowFar;
+uniform sampler2D landscapeShadow;
+uniform mat4 landscapeVP;
 uniform float lightVisibility;
 uniform mat4 mirrorVP,viewVP,inverseVP,lightNear,lightFar;
 uniform vec3 eye,toLight;
@@ -61,21 +63,25 @@ float waterCoverage(){
 
 }
 uniform vec3 fogColor,skyPigment;
+uniform float terrainReveal;
+uniform int horizontalFog;
 uniform float fogNear,fogFar,overcast,lightning,stormDark;
 uniform int submerged,hasDepth;
 uniform vec4 flames[11];
 #include "shadow.glsl"
+#include "terrain_edge.glsl"
 #include "caustics.glsl"
 #include "cloud_density.glsl"
-float viewDepth(float depth){return 10./(1000.-depth*999.99);}
+uniform vec2 cameraClip;
+float viewDepth(float depth){return cameraClip.x*cameraClip.y/(cameraClip.y-depth*(cameraClip.y-cameraClip.x));}
 vec2 ripple(vec2 uv){return texture(waves,uv).rg*2.-1.;}
 float sunlight(vec3 offset,vec3 faceNormal){
     if(shadowsEnabled==0)return 1.;
     vec3 q=(mat3(lightNear)*offset+(lightNear*vec4(eye,1.)).xyz)*.5+.5;
-    if(all(greaterThan(q,vec3(.003)))&&all(lessThan(q,vec3(.997))))return directVisibility(directionalShadow(shadowNear,lightNear,q,faceNormal));
+    if(all(greaterThan(q,vec3(.003)))&&all(lessThan(q,vec3(.997))))return directVisibility(directionalShadow(shadowNear,lightNear,q,faceNormal,pcfRadius));
     q=(mat3(lightFar)*offset+(lightFar*vec4(eye,1.)).xyz)*.5+.5;
-    if(any(lessThan(q,vec3(0.)))||any(greaterThan(q,vec3(1.))))return 1.;
-    return directVisibility(directionalShadow(shadowFar,lightFar,q,faceNormal));
+    vec3 wide=(mat3(landscapeVP)*offset+(landscapeVP*vec4(eye,1.)).xyz)*.5+.5;
+    return directVisibility(landscapeVisibility(shadowFar,lightFar,q,landscapeShadow,landscapeVP,wide,faceNormal));
 }
 vec3 reflectionSample(sampler2D source,vec2 uv){
     float clarity=film!=0?puddleSharpness:(surfaceTile>=64&&surfaceTile<=66?1.:waterSharpness);
@@ -131,9 +137,16 @@ vec3 reflectedScene(vec3 R,vec2 slope,vec3 sky){
     }
     return sky;
 }
+uniform float lodDissolve;
 void main(){
+    if(lodDissolve!=0.){
+        float threshold=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
+        if((lodDissolve>0. && threshold<lodDissolve)||(lodDissolve<0. && threshold>=1.+lodDissolve))discard;
+    }
     float coverage=film!=0?waterCoverage():1.;
     if(coverage<=.002)discard;
+    float fogDistance=horizontalFog!=0?length(eyeOffset.xz):length(eyeOffset);
+    float edge=terrainEdge(terrainReveal,length(eyeOffset.xz));
     vec3 V=normalize(-eyeOffset);
     vec3 geometric=normalize(normal);
     bool top=abs(geometric.y)>.5;
@@ -167,7 +180,7 @@ void main(){
         ice+=cloudLight*sunlight(eyeOffset,geometric)*lightVisibility*daylight*pow(max(dot(reflect(-toLight,N),V),0.),145.)*vec3(1.6,1.77,1.85)*(1.-overcast);
         ice+=vec3(.68,.87,1.)*(.014+.12*rim)*(.18+daylight+lightning);
         ice+=.24*plasmaRadiance(pos,N,V,3.);
-        finalColor=vec4(mix(ice,fogColor,smoothstep(fogNear,fogFar,distance(eye,pos))),1.);
+        finalColor=vec4(mix(ice,fogColor,max(edge,smoothstep(fogNear,fogFar,fogDistance))),1.);
         return;
     }
     vec2 a=ripple(surfaceUV*.155+time*vec2(.019,-.011));
@@ -242,7 +255,7 @@ void main(){
     }
     lit=mix(lit,vec3(.59,.78,.80)*(.18+.82*daylight)*(1.-.62*stormDark),spray*.66);
     lit+=.16*plasmaRadiance(pos,N,V,5.);
-    if(submerged==0)lit=mix(lit,fogColor,smoothstep(fogNear,max(fogNear+.1,fogFar),distance(eye,pos)));
+    if(submerged==0)lit=mix(lit,fogColor,max(edge,smoothstep(fogNear,max(fogNear+.1,fogFar),fogDistance)));
     if(film!=0)lit=mix(texture(opaqueScene,uv).rgb,lit,coverage);
     finalColor=vec4(lit,1.);
 }

@@ -1,3 +1,4 @@
+#include "render/ItemContact.h"
 #include "render/FishRenderer.h"
 #include "render/GoblinRenderer.h"
 #include "raymath.h"
@@ -53,7 +54,7 @@ void FishRenderer::Release(){
     if(skin_.maps)MemFree(skin_.maps);
     egg_={};skin_={};
 }
-void FishRenderer::Draw(const Fish& f,Material terrain) const{
+std::array<Matrix,32> FishRenderer::Pose(const Fish& f) const{
     const auto& species=species_[f.species];
     float frame=f.phase*(Frames/(2*PI));
     int a=int(frame)%Frames,b=(a+1)%Frames;
@@ -61,11 +62,6 @@ void FishRenderer::Draw(const Fish& f,Material terrain) const{
     Matrix orientation=MatrixMultiply(MatrixRotateX(f.pitch),MatrixRotateY(-f.yaw));
     Matrix base=MatrixMultiply(MatrixMultiply(MatrixScale(scale,scale,scale),orientation),MatrixTranslate(f.x,f.y,f.z));
     std::array<Matrix,32> transforms;
-    Material mat=skin_;mat.shader=terrain.shader;
-    mat.maps[MATERIAL_MAP_DIFFUSE].texture=species.colors[f.variant];
-    mat.maps[MATERIAL_MAP_DIFFUSE].color=WHITE;
-    surface(mat.shader,0);
-    int cutout=1;SetShaderValue(mat.shader,GetShaderLocation(mat.shader,"playerCutout"),&cutout,SHADER_UNIFORM_INT);
     for(size_t i=0;i<species.bones.size();++i){
         const auto& joint=species.bones[i];
         auto sample=[&](int clip){return Vector3Lerp(joint.motion[clip][a],joint.motion[clip][b],t);};
@@ -80,8 +76,23 @@ void FishRenderer::Draw(const Fish& f,Material terrain) const{
         if(angles.z!=0)rotation=MatrixMultiply(rotation,MatrixRotate(joint.hinge,angles.z));
         Matrix local=MatrixMultiply(MatrixMultiply(MatrixTranslate(-p.x,-p.y,-p.z),rotation),MatrixTranslate(p.x,p.y,p.z));
         transforms[i]=MatrixMultiply(local,joint.parent<0?base:transforms[joint.parent]);
-        if(joint.mesh.vertexCount)DrawMesh(joint.mesh,mat,transforms[i]);
     }
+    return transforms;
+}
+bool FishRenderer::Touches(const Fish& fish,const ItemContact& item) const{
+    const auto pose=Pose(fish);const auto& bones=species_[fish.species].bones;
+    for(size_t i=0;i<bones.size();++i)if(item.Touches(bones[i].mesh,pose[i]))return true;
+    return false;
+}
+void FishRenderer::Draw(const Fish& f,Material terrain) const{
+    const auto& species=species_[f.species];auto transforms=Pose(f);
+    Material mat=skin_;mat.shader=terrain.shader;
+    mat.maps[MATERIAL_MAP_DIFFUSE].texture=species.colors[f.variant];
+    mat.maps[MATERIAL_MAP_DIFFUSE].color=WHITE;
+    surface(mat.shader,0);
+    int cutout=1;SetShaderValue(mat.shader,GetShaderLocation(mat.shader,"playerCutout"),&cutout,SHADER_UNIFORM_INT);
+    for(size_t i=0;i<species.bones.size();++i)
+        if(species.bones[i].mesh.vertexCount)DrawMesh(species.bones[i].mesh,mat,transforms[i]);
     cutout=0;SetShaderValue(mat.shader,GetShaderLocation(mat.shader,"playerCutout"),&cutout,SHADER_UNIFORM_INT);
     surface(mat.shader,1);
 }

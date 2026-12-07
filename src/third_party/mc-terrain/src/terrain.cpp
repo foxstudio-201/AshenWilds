@@ -161,6 +161,9 @@ void cpu_chunk_biomes(TerrainSeed& ts, VolumeEvaluator& eval, int cx, int cz, ui
         buf[k].resize(static_cast<size_t>(v.size()));
         eval.sample(ir.root(roots[k]), v, buf[k].data());
     }
+    unsigned region[16]{};
+    if(!ts.tm.placements.empty())for(int z=0;z<4;++z)for(int x=0;x<4;++x)
+        region[z*4+x]=ts.tm.regionRoll(cx*16+x*4,cz*16+z*4,ts.seed);
     int last = -1;   // R-tree candidate, reset per chunk
     for (int sy = 0; sy < qh / 4; ++sy)
         for (int x = 0; x < 4; ++x)
@@ -172,7 +175,7 @@ void cpu_chunk_biomes(TerrainSeed& ts, VolumeEvaluator& eval, int cx, int cz, ui
                     for (int k = 0; k < 6; ++k) target[k] = quantize_coord(buf[k][static_cast<size_t>(idx)]);
                     target[6] = 0;
                     last = ts.tree.search(target, last);
-                    out[(qy * 4 + z) * 4 + x] = static_cast<uint8_t>(ts.tree.leaf_biome(last));
+                    out[(qy * 4 + z) * 4 + x] = static_cast<uint8_t>(ts.tm.regionalBiome(ts.tree.leaf_biome(last),target,region[z*4+x]));
                 }
 }
 
@@ -645,6 +648,10 @@ private:
                        by_ + (c.add_stone_depth ? stone_above_ : 0) >= water_height_ + c.offset + surface_depth_ * c.surface_depth_multiplier;
             case CondType::Temperature:
                 return !(temperature(biome(), bx_, by_, bz_) >= 0.15f);
+            case CondType::Slope: {
+                int gradient=std::max(std::abs(grad_x_),std::abs(grad_z_));
+                return gradient>=c.min&&gradient<=c.max;
+            }
             case CondType::Steep:
                 return grad_x_ <= -4 || grad_z_ >= 4;
             case CondType::Not:

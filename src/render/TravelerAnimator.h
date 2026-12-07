@@ -4,7 +4,7 @@
 #include <string_view>
 #include <vector>
 
-enum class BlockGesture { None, Break, Place };
+enum class BlockGesture { None, Break, Place, SlashRight, SlashLeft };
 
 // raylib exposes global joint transforms. Blend the corresponding local rotations
 // before rebuilding the hierarchy, so wrists and held items stay on their arms.
@@ -13,7 +13,7 @@ public:
     void Bind(const Model& model, ModelAnimation* animations, const std::vector<int>& valid);
     void Reset();
 
-    void Update(std::string_view motion, BlockGesture gesture, float dt, std::vector<Transform>& pose,bool rightHeld=false,bool leftHeld=false);
+    void Update(std::string_view motion, BlockGesture gesture, float dt, std::vector<Transform>& pose,bool rightHeld=false,bool leftHeld=false,float attackRate=0,const char* upperPose=nullptr);
 private:
     struct Clip {
         const ModelAnimation* animation;
@@ -28,6 +28,8 @@ private:
     std::vector<int> gripSide_;
     std::vector<Transform> ridingPose_;
     std::vector<bool> ridingLimb_;
+    float actionRate_=1.f;
+    bool breakSide_=false,placeSide_=false;
     float ridingWeight_=0;
     std::array<float,2> gripWeight_{};
     std::vector<Transform> base_, start_, displayed_, gestureStart_;

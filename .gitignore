@@ -9,6 +9,7 @@
 *.o
 *.exe
 *.dll
+!assets/worldgen/streams/win64/ashenstreams.dll
 *.lib
 *.a
 *.so

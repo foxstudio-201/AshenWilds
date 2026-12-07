@@ -13,8 +13,9 @@ struct RenderQuality {
 
 struct GraphicsSettings : RenderQuality {
     int aspect=0, frameCap=1, vsync=1, borderless=0, windowWidth=1280, windowHeight=720;
-    static constexpr std::array<int,10> ViewChunks{2,3,4,5,8,12,16,20,24,32};
-    int viewDistance=2,clouds=1;
+    static constexpr std::array<int,11> LegacyViewChunks{2,3,4,5,8,12,16,20,24,32,40};
+    static constexpr int BaseViewChunks=1024, MaximumViewChunks=4096;
+    int viewDistance=4,clouds=1,treeFelling=0;
     int dlss=0,rayShadows=0,bodyView=0;
     int sharpness=1, exposure=1, cameraMotion=1, cursorLook=1, showFps=0;
     static constexpr std::array<int,6> FrameCaps{30,60,90,120,144,0};

@@ -7,17 +7,17 @@
 
 const PartMenu& OptionsFor(Part part) {
     static const PartMenu menus[]={
-        {"Hair",{"Shaven","Original fringe","Side part","Swept fringe","Short braid","High knot","Short crop","Long layers","High ponytail","Twin tails","Angular fringe","Bob cut","Short layers","Side braid","Long straight fringe","Long swept layers","Half-up cascade","Twin braids"},1},
-        {"Complexion",{"Natural","Freckles","Waymark","Cheek scar"},0},
-        {"Eyes",{"Classic","Deep set","Wide"},18}, {"Nose",{"Classic","Button","Aquiline"},0},
-        {"Top",{"Bare","Ranger tunic","Court doublet","Wayfarer coat"},9},
-        {"Legwear",{"Travel shorts","Field trousers","Riding breeches"},12},
-        {"Footwear",{"Bare feet","Trail boots","High greaves"},2},
-        {"Eyewear",{"None","Reading frames","Brass goggles","Monocle"},5},
+        {"Hair",{"Default"},1},
+        {"Complexion",{"Default"},0},
+        {"Eyes",{"Default"},18}, {"Nose",{"Default"},0},
+        {"Top",{"Default"},9},
+        {"Legwear",{"Default"},12},
+        {"Footwear",{"Default"},2},
+        {"Eyewear",{"Default"},5},
         {"Cloak",{"None","Short mantle","Pilgrim cloak","Split-tail cloak"},7},
-        {"Ears",{"Human","Elf points","Long elf","Demon points","Swept horns"},0},
-        {"Mouth",{"Soft smile","Straight","Grin","Frown","Open"},0},
-        {"Brows",{"Natural","Fine","Strong","Arched"},0}
+        {"Ears",{"Default"},0},
+        {"Mouth",{"Default"},0},
+        {"Brows",{"Default"},0}
     };
     return menus[static_cast<int>(part)];
 }
@@ -41,7 +41,7 @@ const std::vector<Dye>& PaletteFor(Part p) {
     return p==Part::Face || p==Part::Ears ? skin : p==Part::Nose ? nose : dyes;
 }
 Appearance::Appearance() {
-    parts[static_cast<int>(Part::Hair)].style=1;
+
     for(int i=0;i<PartCount;++i) parts[i].dye=OptionsFor(static_cast<Part>(i)).defaultDye;
 }
 Color Appearance::ColorFor(Part p) const {
@@ -64,7 +64,8 @@ bool Appearance::Read(std::istream& in) {
         auto p=static_cast<Part>(i);
         auto& c=parsed[p];
         if(!(in>>c.style>>c.dye) || c.style<0 || c.dye<0 ||
-           c.style>=static_cast<int>(OptionsFor(p).styles.size()) || c.dye>=static_cast<int>(PaletteFor(p).size())) return false;
+           (p==Part::Cape && c.style>=static_cast<int>(OptionsFor(p).styles.size())) || c.dye>=static_cast<int>(PaletteFor(p).size())) return false;
+        if(p!=Part::Cape)c.style=0;
     }
     if(version>=2) {
         for(int i=0;i<storedParts;++i) if(!(in>>parsed.parts[i].rgb) || parsed.parts[i].rgb< -1 || parsed.parts[i].rgb>0xffffff) return false;

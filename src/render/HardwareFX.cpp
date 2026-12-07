@@ -42,6 +42,8 @@ auto quality(int mode){return mode==1?NVSDK_NGX_PerfQuality_Value_MaxQuality:mod
 }
 struct HardwareFX::Device {
     bool rasterOwns=false;
+    std::string adapterName="Unknown GPU";
+    uint64_t dedicatedMemory=0;
     ComPtr<IDXGIAdapter3> memoryAdapter;
 
     ComPtr<ID3D12Device> device;
@@ -83,6 +85,13 @@ struct HardwareFX::Device {
         device=raster.device;
         queue=raster.queue;
         raster.adapter.As(&memoryAdapter);
+        DXGI_ADAPTER_DESC desc{};
+        if(SUCCEEDED(raster.adapter->GetDesc(&desc))){
+            char name[256]{};
+            WideCharToMultiByte(CP_UTF8,0,desc.Description,-1,name,int(sizeof(name)),nullptr,nullptr);
+            adapterName=name;
+            dedicatedMemory=desc.DedicatedVideoMemory;
+        }
         check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator)),"allocator");
         check(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&cmd)),"list");
         check(cmd->Close(),"initialize list");
@@ -255,6 +264,13 @@ void HardwareFX::Initialize(){try{device_=std::make_unique<Device>();device_->cr
 void HardwareFX::Shutdown(){device_.reset();}
 bool HardwareFX::Dlss() const{return device_&&device_->dlss;}
 bool HardwareFX::Rays() const{return device_&&device_->rays;}
+std::string HardwareFX::AdapterName() const{return device_?device_->adapterName:"Unknown GPU";}
+int HardwareFX::MaxViewChunks() const{
+    const uint64_t gib=uint64_t(1)<<30;
+    if(device_&&device_->dedicatedMemory>=20*gib)return 4096;
+    if(device_&&device_->dedicatedMemory>=12*gib)return 2048;
+    return 1024;
+}
 bool HardwareFX::VideoMemory(uint64_t& used,uint64_t& budget) const{
     DXGI_QUERY_VIDEO_MEMORY_INFO info{};
     if(!device_||!device_->memoryAdapter||FAILED(device_->memoryAdapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)))return false;
@@ -294,6 +310,8 @@ unsigned HardwareFX::Execute(const float* inv,const float* sun,float x,float y,f
 struct HardwareFX::Device {};
 HardwareFX::HardwareFX()=default;HardwareFX::~HardwareFX()=default;void HardwareFX::Initialize(){}void HardwareFX::Shutdown(){}
 bool HardwareFX::Dlss()const{return false;}bool HardwareFX::Rays()const{return false;}
+std::string HardwareFX::AdapterName()const{return "OpenGL";}
+int HardwareFX::MaxViewChunks()const{return 1024;}
 bool HardwareFX::VideoMemory(uint64_t&,uint64_t&) const{return false;}
 std::array<int,2> HardwareFX::Resolution(int,int w,int h){return {w,h};}
 HardwareFX::Targets HardwareFX::Prepare(int,int,int,int,int,bool){return {};}

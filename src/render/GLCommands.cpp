@@ -12,7 +12,7 @@ void ClearDepthRegion(int x,int y,int width,int height){
 Fence* InsertFence(){return reinterpret_cast<Fence*>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0));}
 bool Ready(Fence* fence){return glClientWaitSync(reinterpret_cast<GLsync>(fence),0,0)!=GL_TIMEOUT_EXPIRED;}
 void Release(Fence* fence){glDeleteSync(reinterpret_cast<GLsync>(fence));}
-void Ranges(std::span<const int> starts,std::span<const int> counts,bool indexed){
+void Ranges(std::span<const int> starts,std::span<const int> counts,bool indexed,bool){
     if(!indexed){glMultiDrawArrays(GL_TRIANGLES,starts.data(),counts.data(),GLsizei(counts.size()));return;}
     thread_local std::vector<const void*> offsets;
     offsets.clear();

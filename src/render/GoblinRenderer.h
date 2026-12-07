@@ -5,6 +5,7 @@
 #include <array>
 
 namespace wilds {
+class ItemContact;
 BlockModel LoadItemMesh(const std::filesystem::path& path,int atlasTile);
 void PaintMobItems(Image& atlas);
 // Tile 127 keeps its last cell for riding equipment. The unused bottom rows
@@ -21,6 +22,7 @@ public:
     void Load();
     void Release();
     std::optional<MobView> Eyes(const Goblin& g) const;
+    bool Touches(const Goblin& mob,const ItemContact& item) const;
     void Draw(const Goblin& g,Material terrain,const Mesh* held) const;
     void DrawOrb(const ExperienceOrb& orb,Material terrain) const;
     void GatherCorpseContacts(GoblinRagdoll::Contacts& contacts) const{

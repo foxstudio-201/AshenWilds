@@ -27,7 +27,7 @@ Shader TitleScene::LoadWorldShader(const char* vertexPath,const char* fragmentPa
         return std::string(std::istreambuf_iterator<char>(file),{});
     };
     auto fragment=read(fragmentPath);
-    for(std::string name:{"shadow.glsl","cutout.glsl","cloud.glsl","cloud_density.glsl","minerals.glsl","caustics.glsl","orbit.glsl"}){
+    for(std::string name:{"shadow.glsl","cutout.glsl","cloud.glsl","cloud_density.glsl","minerals.glsl","caustics.glsl","orbit.glsl","beam_visibility.glsl"}){
         auto token="#include \""+name+"\"";auto at=fragment.find(token);
         if(at!=std::string::npos)fragment.replace(at,token.size(),read(("shaders/"+name).c_str()));
     }
@@ -102,6 +102,7 @@ RenderTexture2D CreateHdrTarget(int width, int height, bool* sampleDepth = nullp
         target.texture = {rlLoadTexture(nullptr, width, height, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1),
                           width, height, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16};
         target.depth.id = rlLoadTextureDepth(width, height, !sampleDepth);
+        target.depth.width=width;target.depth.height=height;target.depth.mipmaps=1;
         rlFramebufferAttach(target.id, target.texture.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
         rlFramebufferAttach(target.id, target.depth.id, RL_ATTACHMENT_DEPTH, sampleDepth ? RL_ATTACHMENT_TEXTURE2D : RL_ATTACHMENT_RENDERBUFFER, 0);
         const bool complete = rlFramebufferComplete(target.id);
@@ -169,6 +170,7 @@ void TitleScene::Initialize(int width, int height, const ModRegistry& mods) {
     hardware_.Initialize();actorMotion_.Initialize();
     temporal_=LoadShader(nullptr,"shaders/temporal.fs");
     sceneShader_ = LoadWorldShader("shaders/terrain.vs", "shaders/terrain.fs");
+    titleBackdropShader_=LoadWorldShader(nullptr,"shaders/title_backdrop.fs");
     depthShader_ = LoadWorldShader("shaders/depth.vs", "shaders/depth.fs");
     waterShader_=LoadWorldShader("shaders/river.vs","shaders/river.fs");
     std::array<unsigned char,128*128*2> slopes{};
@@ -181,6 +183,7 @@ void TitleScene::Initialize(int width, int height, const ModRegistry& mods) {
     SetTextureWrap(waveNormals_,TEXTURE_WRAP_REPEAT);SetTextureFilter(waveNormals_,TEXTURE_FILTER_TRILINEAR);
     skyShader_ = LoadWorldShader("shaders/sky.vs", "shaders/sky.fs");
     flameShader_ = LoadShader(nullptr, "shaders/fire.fs");
+    shaftShader_=LoadWorldShader(nullptr,"shaders/shafts.fs");
     radianceShader_=LoadShader(nullptr,"shaders/radiance.fs");
     bloomShader_ = LoadShader(nullptr, "shaders/bloom.fs");
     compositeShader_ = LoadWorldShader(nullptr, "shaders/composite.fs");
@@ -215,6 +218,7 @@ void TitleScene::Initialize(int width, int height, const ModRegistry& mods) {
     shadowFarCamera_.projection = CAMERA_ORTHOGRAPHIC;
 
     cube_ = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
+    shadowReceiver_ = LoadModelFromMesh(GenMeshPlane(9.0f, 9.0f, 1, 1));
     sphere_ = LoadModelFromMesh(GenMeshSphere(1.0f, 12, 8));
     skyDome_ = LoadModelFromMesh(GenMeshSphere(850.0f, 32, 20));
     auto& cloudField=skyDome_.materials[0].maps[MATERIAL_MAP_ALBEDO].texture;
@@ -449,13 +453,6 @@ void TitleScene::BuildPlayer() {
                 if (animations_[i].frameCount < 1 || !IsModelAnimationValid(importedPlayer_, animations_[i])) continue;
                 clipIndices_.push_back(i);
             }
-            // Keep the existing motion library in order, then show water and block actions together.
-            constexpr std::array<std::string_view,6> extra{"TreadWater","SwimSlow","SwimFast","DiveDown","BreakBlock","PlaceBlock"};
-            auto group=[&](int index){
-                auto it=std::find(extra.begin(),extra.end(),animations_[index].name);
-                return it==extra.end()?0:int(it-extra.begin())+1;
-            };
-            std::stable_sort(clipIndices_.begin(),clipIndices_.end(),[&](int a,int b){return group(a)<group(b);});
             for(int i:clipIndices_)clipNames_.emplace_back(animations_[i].name);
             for(int i=0;i<importedPlayer_.boneCount;++i){
                 if(std::strcmp(importedPlayer_.bones[i].name,"head")==0)headBone_=i;
@@ -552,6 +549,8 @@ void TitleScene::ResizeTargets(int width, int height) {
     height = std::max(height, 1);
     if (targetWidth_ == width && targetHeight_ == height) return;
     if (sceneTarget_.id > 0) UnloadRenderTexture(sceneTarget_);
+    if (titleShadowTarget_.id) UnloadRenderTexture(titleShadowTarget_);
+    titleShadowTarget_={};
     for(auto& level:bloomLevels_) if(level.id) UnloadRenderTexture(level);
     if(radianceTarget_.id) UnloadRenderTexture(radianceTarget_);
     targetWidth_ = width;
@@ -559,7 +558,7 @@ void TitleScene::ResizeTargets(int width, int height) {
     sceneTarget_ = CreateHdrTarget(width, height, &hasSceneDepth_);
     SetTextureWrap(sceneTarget_.texture,TEXTURE_WRAP_CLAMP);
     if(hasSceneDepth_)SetTextureWrap(sceneTarget_.depth,TEXTURE_WRAP_CLAMP);
-    for(auto* target:{&opaqueCopy_,&waterMirrors_[0],&waterMirrors_[1],&smokeTarget_}){if(target->id)UnloadRenderTexture(*target);*target={};}
+    for(auto* target:{&opaqueCopy_,&waterMirrors_[0],&waterMirrors_[1],&smokeTarget_,&shaftTarget_,&cloudTarget_}){if(target->id)UnloadRenderTexture(*target);*target={};}
     const float bloomScale=std::min(.5f,360.f/height);
     int bw=std::max(1,static_cast<int>(std::round(width*bloomScale)));
     int bh=std::max(1,static_cast<int>(std::round(height*bloomScale)));
@@ -601,11 +600,15 @@ void TitleScene::UpdateQuality(const GraphicsSettings& settings) {
     if(shadowPixels_!=resolution) {
         DestroyDepthTarget(shadowNear_);
         DestroyDepthTarget(shadowFar_);
+        DestroyDepthTarget(shadowLandscape_);
+        landscapeShadowSpan_=0;cascadeFrames_={};
         shadowPixels_=resolution;
         TraceLog(LOG_INFO,"RENDER: shadow cascade resolution %d",resolution);
         if(resolution) {
             shadowNear_=CreateDepthTarget(resolution,resolution);
             shadowFar_=CreateDepthTarget(resolution,resolution);
+            const int wide=std::clamp(resolution,512,2048);
+            shadowLandscape_=CreateDepthTarget(wide,wide);
         }
     }
 }
@@ -661,9 +664,9 @@ void TitleScene::UpdatePose(float timeSeconds, Rectangle view, bool cursorLook) 
     wardrobe_.Update(rig_.SkinMatrices(),dt,timeSeconds,clipNames_[clip_],-footOffset_/playerScale_,kPlayerYaw+previewTurn_);
 }
 
-void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float yaw,float headYaw,float pitch,bool rightHeld,bool leftHeld,const wilds::VoxelWorld* ground,const Vector3* forgeHand){
+void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float yaw,float headYaw,float pitch,bool rightHeld,bool leftHeld,const wilds::VoxelWorld* ground,const Vector3* forgeHand,float attackRate,const char* upperPose){
     if(clipIndices_.empty())return;
-    travelerAnimator_.Update(motion,gesture,dt,pose_,rightHeld,leftHeld);
+    travelerAnimator_.Update(motion,gesture,dt,pose_,rightHeld,leftHeld,attackRate,upperPose);
     float floor=-footOffset_/playerScale_;
     if(ground){
         auto& p=ground->player;
@@ -686,7 +689,7 @@ void TitleScene::PoseTraveler(const char* motion,BlockGesture gesture,float time
         rig_.Skin(importedPlayer_,pose_);
         return;
     }
-    rig_.Face(pose_,time,dt,{0,0});
+    rig_.Face(pose_,time,dt,{std::clamp(-headYaw/.75f,-1.f,1.f),std::clamp(-pitch/.72f,-1.f,1.f)});
     if(canDress_) wardrobe_.SetMouthFrame(rig_.MouthFrame());
     Vector3 pivot=pose_[headBone_].translation;
     // Let the gaze continue downward after the chin reaches the collar.
@@ -714,6 +717,19 @@ Vector3 TitleScene::RiderHipOffset() const{
     auto p=Vector3Scale(Vector3Transform(pose_[hipBone_].translation,importedPlayer_.transform),playerScale_);
     return {-p.x,p.y+footOffset_-.055f,-p.z};
 }
+Matrix TitleScene::SwordTransform(Vector3 feet,float yaw,bool left) const{
+    const int joint=left?leftHandBone_:rightHandBone_;
+    if(joint<0||joint>=int(pose_.size()))return MatrixIdentity();
+    // Mesh-local to hand-bone matrices from the two sockets in Player_Sword.blend.
+    const Matrix socket=left?Matrix{.9977f,-.0657f,.0175f,-.0058f,-.0206f,-.0473f,.9987f,.1047f,-.0648f,-.9967f,-.0485f,-.0019f,0,0,0,1}:
+        Matrix{.9973f,.0561f,-.0479f,-.0030f,.0507f,-.0479f,.9976f,.1050f,.0537f,-.9973f,-.0506f,-.0002f,0,0,0,1};
+    const auto& hand=pose_[joint];
+    Matrix bone=QuaternionToMatrix(hand.rotation);
+    bone.m12=hand.translation.x;bone.m13=hand.translation.y;bone.m14=hand.translation.z;
+    auto model=MatrixMultiply(MatrixScale(playerScale_,playerScale_,playerScale_),MatrixRotateY(PI-yaw));
+    return MatrixMultiply(MatrixMultiply(MatrixMultiply(socket,bone),model),MatrixTranslate(feet.x,feet.y+footOffset_,feet.z));
+}
+
 bool TitleScene::TravelerGrip(Vector3 feet,float yaw,Matrix& grip,bool left) const{
     int joint=left?leftHandBone_:rightHandBone_;
     if(joint<0||joint>=int(pose_.size()))return false;
@@ -776,8 +792,8 @@ void TitleScene::SetSceneUniforms(float timeSeconds, const GraphicsSettings& set
     if(cycle)fogColor=Vector3Lerp({.014f,.023f,.043f},{.54f,.68f,.83f},daylight);
     
     SetShaderValue(sceneShader_, uniformLocations_[2], &fogColor, SHADER_UNIFORM_VEC3);
-    const float fogNear = submerged?1400.f:settings.fog ? 6.0f : 1400.0f;
-    const float fogFar = submerged?1800.f:settings.fog ? (cycle?std::max(248.f,GraphicsSettings::ViewChunks[settings.viewDistance]*16.f*1.13f):248.f) : 1800.0f;
+    const float fogFar = submerged?1800.f:cycle?std::max(96.f,settings.viewDistance*16.f*.92f):settings.fog?248.f:1800.f;
+    const float fogNear = submerged?1400.f:settings.fog ? 6.0f : fogFar*.9f;
     const int shadowsEnabled = settings.shadows;
     SetShaderValue(sceneShader_, GetShaderLocation(sceneShader_, "shadowsEnabled"), &shadowsEnabled, SHADER_UNIFORM_INT);
     SetShaderValue(sceneShader_, uniformLocations_[3], &fogNear, SHADER_UNIFORM_FLOAT);
@@ -791,6 +807,10 @@ void TitleScene::SetSceneUniforms(float timeSeconds, const GraphicsSettings& set
         rlEnableTexture(i == 0 ? shadowNear_.depth.id : shadowFar_.depth.id);
     }
     rlActiveTextureSlot(0);
+    constexpr int landscapeSlot=6;
+    SetShaderValueMatrix(sceneShader_,GetShaderLocation(sceneShader_,"landscapeVP"),lightMatrices_[2]);
+    SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"landscapeShadow"),&landscapeSlot,SHADER_UNIFORM_INT);
+    rlActiveTextureSlot(landscapeSlot);rlEnableTexture(shadowLandscape_.depth.id);rlActiveTextureSlot(0);
     const int pointSlot=10,pointPixels=pointAtlas_.texture.width/6;
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"pointShadowAtlas"),&pointSlot,SHADER_UNIFORM_INT);
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"pointShadowPixels"),&pointPixels,SHADER_UNIFORM_INT);
@@ -815,7 +835,7 @@ void TitleScene::DrawWorld(bool depthOnly, float timeSeconds) {
 
     const int leafLocation=GetShaderLocation(active,"foliage");
     SetShaderValue(active,GetShaderLocation(active,"windTime"),&timeSeconds,SHADER_UNIFORM_FLOAT);
-    for(auto& batch:world_) {
+    if(!titleBackdrop_.id)for(auto& batch:world_) {
         const int leafy=worldMaterials_[batch.material].foliage;
         SetShaderValue(active,leafLocation,&leafy,SHADER_UNIFORM_INT);
         if(leafy) rlDisableBackfaceCulling();
@@ -841,15 +861,28 @@ void TitleScene::DrawWorld(bool depthOnly, float timeSeconds) {
     }
     const float floor=playerPosition_.y, px=playerPosition_.x, pz=playerPosition_.z;
     if (playerVisible_ && hasImportedPlayer_) {
+        const int titleAvatarLighting=titleBackdrop_.id?1:0;
+        const float titleActorRoughness=titleBackdrop_.id?.74f:0.f;
+        if(!depthOnly){
+            SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"travelerSkin"),&titleAvatarLighting,SHADER_UNIFORM_INT);
+            SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"titleAvatarLighting"),&titleAvatarLighting,SHADER_UNIFORM_INT);
+            SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"actorRoughness"),&titleActorRoughness,SHADER_UNIFORM_FLOAT);
+        }
         DrawPlayerModel(importedPlayer_,active,{px,floor+footOffset_,pz},kPlayerYaw+previewTurn_,playerScale_);
         Matrix world=MatrixMultiply(MatrixMultiply(MatrixScale(playerScale_,playerScale_,playerScale_),
                         MatrixRotateY((kPlayerYaw+previewTurn_)*DEG2RAD)),MatrixTranslate(px,floor+footOffset_,pz));
         CaptureBody(world);wardrobe_.Draw(active,world,false,capturingMotion_?&moving_:nullptr);
+        if(!depthOnly){
+            const int off=0;const float defaultRoughness=0.f;
+            SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"travelerSkin"),&off,SHADER_UNIFORM_INT);
+            SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"titleAvatarLighting"),&off,SHADER_UNIFORM_INT);
+            SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"actorRoughness"),&defaultRoughness,SHADER_UNIFORM_FLOAT);
+        }
     } else if(playerVisible_) {
         DrawWarrior(timeSeconds);
     }
 
-    if (!depthOnly) {
+    if (!depthOnly && !titleBackdrop_.id) {
         for(float dx:kBrazierOffsets)DrawFire(camera_,{px+dx,floor+.95f,pz-2.25f},timeSeconds,1.f);
         SetModelShader(sphere_, sceneShader_);
         const Vector3 spark{1.8f,.58f,.105f};
@@ -925,8 +958,10 @@ void TitleScene::DrawBloom() {
         pass(bloomLevels_[i].texture,bloomLevels_[i-1],2);
 }
 
-void TitleScene::BeginFrame(float timeSeconds, const GraphicsSettings& settings) {
+void TitleScene::BeginFrame(float timeSeconds, const GraphicsSettings& settings,Texture2D titleBackdrop) {
     if (!initialized_) return;
+    titleBackdrop_=titleBackdrop;
+    titleShadowEnabled_=settings.shadows!=0;
     const Rectangle view=settings.Viewport();
     const float sway = settings.cameraMotion ? std::sin(timeSeconds * .12f) * .10f : 0.0f;
     camera_.position = Vector3Add(playerPosition_, { .60f + sway, 1.21f, 3.85f });
@@ -941,7 +976,7 @@ void TitleScene::BeginFrame(float timeSeconds, const GraphicsSettings& settings)
     previewTurn_+=std::remainder(turnGoal_-previewTurn_,360.f)*(1.f-std::exp(-16.f*rotationDt));
     UpdatePose(timeSeconds,view,settings.cursorLook!=0 && !fitting_);
     RefreshPortrait();
-    if(settings.rayShadows&&hardware_.NeedsGeometry(1)){
+    if(!titleBackdrop_.id&&settings.rayShadows&&hardware_.NeedsGeometry(1)){
         std::vector<float> triangles;
         for(const auto& batch:world_){
             if(worldMaterials_[batch.material].foliage)continue;
@@ -952,8 +987,9 @@ void TitleScene::BeginFrame(float timeSeconds, const GraphicsSettings& settings)
         }
         hardware_.Geometry(1,triangles);
     }
+    const Vector3 noFire{0,-5000,0};
     RenderView(timeSeconds,settings,camera_,playerPosition_,{0,16,-54},
-        Vector3Add(playerPosition_,{kBrazierOffsets[0],1.19f,-2.25f}),Vector3Add(playerPosition_,{kBrazierOffsets[1],1.19f,-2.25f}),
+        titleBackdrop_.id?noFire:Vector3Add(playerPosition_,{kBrazierOffsets[0],1.19f,-2.25f}),titleBackdrop_.id?noFire:Vector3Add(playerPosition_,{kBrazierOffsets[1],1.19f,-2.25f}),
         [this,timeSeconds](Shader,Pass pass){DrawWorld(pass==Pass::Shadow||pass==Pass::PointShadow,timeSeconds);});
 }
 
@@ -1012,10 +1048,13 @@ void TitleScene::DrawPointShadows(const LocalLights& lights,Vector3 eye,int qual
     EndTextureMode();
 }
 void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,const Camera3D& viewCamera,
-                           Vector3 focusNear,Vector3 focusFar,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase,float immersion,const WaterGeometry& water,const wilds::ReflectionAreas& reflectionWeights,LocalLights lights,uint64_t casterRevision,const wilds::WeatherLook& weather,const std::function<void(Texture2D)>& particles,const wilds::WeatherEffects* pools,bool inLava,const std::function<void()>& bloomOnly,const std::function<void(bool)>& kilnSmoke) {
+                           Vector3 focusNear,Vector3 focusFar,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase,float immersion,const WaterGeometry& water,const wilds::ReflectionAreas& reflectionWeights,LocalLights lights,uint64_t casterRevision,const wilds::WeatherLook& weather,const std::function<void(Texture2D)>& particles,const wilds::WeatherEffects* pools,bool inLava,const std::function<void()>& bloomOnly,const std::function<void(bool)>& kilnSmoke,float terrainReveal) {
     const bool submerged=immersion>0||inLava;
     const bool cycle=phase>=0;
+    const Rectangle view=settings.Viewport();
     Vector3 sun{1,0,0},moonlight=Vector3Negate(Vector3Normalize(kLightDirection));
+    std::array<Vector3,4> titleLanternDirections{};
+    const std::array<Vector3,4> titleLanternColors{{{.40f,.20f,.06f},{.22f,.11f,.035f},{.12f,.06f,.02f},{.16f,.075f,.022f}}};
     float lightVisibility=1.f,lunarFill=1.f;
     bool solarKey=false;
     if(cycle){
@@ -1041,6 +1080,37 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         SetShaderValueV(skyShader_,GetShaderLocation(skyShader_,"stellarBodies"),sky.stars.data(),SHADER_UNIFORM_VEC4,2);
         SetShaderValueV(skyShader_,GetShaderLocation(skyShader_,"systemPlanets"),sky.planetsFromEye.data(),SHADER_UNIFORM_VEC4,int(sky.planetsFromEye.size()));
     }
+    if(!cycle&&titleBackdrop_.id&&view.width>0&&view.height>0){
+        const float imageAspect=float(titleBackdrop_.width)/std::max(1,titleBackdrop_.height);
+        const float viewAspect=view.width/view.height;
+        float cropLeft=0,cropTop=0,cropWidth=1,cropHeight=1;
+        if(imageAspect>viewAspect){cropWidth=viewAspect/imageAspect;cropLeft=(1.f-cropWidth)*.5f;}
+        else {cropHeight=imageAspect/viewAspect;cropTop=(1.f-cropHeight)*.5f;}
+        auto sourcePoint=[&](Vector2 uv){
+            return Vector2{(uv.x-cropLeft)/cropWidth*view.width,(uv.y-cropTop)/cropHeight*view.height};
+        };
+        const Vector2 head=GetWorldToScreenEx(Vector3Add(focusNear,{0,1.62f,0}),viewCamera,int(view.width),int(view.height));
+        const Vector2 moon=sourcePoint({.752f,.107f});
+        const float horizontalOffset=(moon.x-head.x)/view.width;
+        const float verticalOffset=(head.y-moon.y)/view.height;
+        const Vector3 forward=Vector3Normalize(Vector3Subtract(viewCamera.target,viewCamera.position));
+        const Vector3 right=Vector3Normalize(Vector3CrossProduct(forward,viewCamera.up));
+        const Vector3 worldUp{0,1,0};
+        const Vector3 towardMoon=Vector3Normalize(Vector3Add(Vector3Scale(right,horizontalOffset>=0?1.f:-1.f),Vector3Scale(forward,.55f)));
+        const float elevation=std::clamp(.53f+std::max(0.f,verticalOffset)*.75f,.53f,.68f);
+        moonlight=Vector3Normalize(Vector3Add(Vector3Scale(towardMoon,std::sqrt(1.f-elevation*elevation)),Vector3Scale(worldUp,elevation)));
+        auto lightDirection=[&](Vector2 uv,float sceneDepth){
+            const Vector2 point=sourcePoint(uv);
+            const float dx=std::clamp((point.x-head.x)/(view.width*.20f),-1.2f,1.2f);
+            const float dy=(head.y-point.y)/view.height;
+            const Vector3 side=Vector3Scale(right,dx);
+            const Vector3 depth=Vector3Scale(forward,sceneDepth*.48f);
+            const Vector3 above=Vector3{0,.22f+std::clamp(dy,-.2f,.2f)*.2f,0};
+            return Vector3Normalize(Vector3Add(Vector3Add(side,depth),above));
+        };
+        titleLanternDirections={lightDirection({.871f,.520f},-1.f),lightDirection({.146f,.309f},1.f),
+                                lightDirection({.249f,.238f},1.f),lightDirection({.639f,.211f},1.f)};
+    }
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"lunarDir"),&moonlight,SHADER_UNIFORM_VEC3);
     const Vector3 toLight=solarKey?sun:moonlight;
     const Vector3 direction=Vector3Negate(toLight);
@@ -1048,13 +1118,22 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     const float blend=std::clamp((sun.y+.13f)/.36f,0.f,1.f);
     const float daylight=cycle?blend*blend*(3-2*blend):-1.f;
     sceneDaylight_=daylight;
-    const Rectangle view=settings.Viewport();
     const float scale=GraphicsSettings::ScalePercent[settings.renderScale]*.01f;
     int mode=hardware_.Dlss()?settings.dlss:0;
     auto size=mode?hardware_.Resolution(mode,int(view.width),int(view.height)):
         std::array{int(std::round(view.width*scale)),int(std::round(view.height*scale))};
     bool resize=size[0]!=targetWidth_||size[1]!=targetHeight_;
     ResizeTargets(size[0],size[1]);
+    const bool titlePhotoPass=!cycle&&titleBackdrop_.id&&hasSceneDepth_;
+    if(titlePhotoPass&&settings.shadows&&!titleShadowTarget_.id){
+        titleShadowTarget_=CreateHdrTarget(targetWidth_,targetHeight_);
+        if(titleShadowTarget_.id){
+            SetTextureFilter(titleShadowTarget_.texture,TEXTURE_FILTER_BILINEAR);
+            SetTextureWrap(titleShadowTarget_.texture,TEXTURE_WRAP_CLAMP);
+        }
+    }
+    const bool titleShadowMaskEnabled=titlePhotoPass&&settings.shadows&&titleShadowTarget_.id&&
+        shadowReceiver_.meshCount&&playerVisible_&&hasImportedPlayer_;
     auto targets=hardware_.Prepare(targetWidth_,targetHeight_,int(view.width),int(view.height),mode,settings.rayShadows!=0);
     auto halton=[](int n,int base){float x=0,f=1.f/base;while(n){x+=f*(n%base);n/=base;f/=base;}return x-.5f;};
     int seq=(sample_++%16)+1;
@@ -1075,7 +1154,7 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     const int skyOnlyClouds=!hasSceneDepth_;
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"mirrorClouds"),&skyOnlyClouds,SHADER_UNIFORM_INT);
     SetShaderValue(skyShader_,GetShaderLocation(skyShader_,"mirrorEye"),&viewCamera.position,SHADER_UNIFORM_VEC3);
-    for(auto shader:{skyShader_,compositeShader_,sceneShader_,waterShader_}){
+    for(auto shader:{skyShader_,compositeShader_,sceneShader_,waterShader_,shaftShader_}){
         SetShaderValue(shader,GetShaderLocation(shader,"cloudShadowQuality"),&settings.cloudShadowQuality,SHADER_UNIFORM_INT);
         SetShaderValue(shader,GetShaderLocation(shader,"cloudShadows"),&settings.cloudShadows,SHADER_UNIFORM_INT);
         SetShaderValue(shader,GetShaderLocation(shader,"cloudMode"),&cloudMode,SHADER_UNIFORM_INT);
@@ -1118,6 +1197,14 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     // Two directional shadow cascades: crisp local detail and broad silhouettes across the valley.
     for (int cascade = 0; shadowPixels_>0 && cascade < 2; ++cascade) {
         const bool nearCascade = cascade == 0;
+        auto& cached=cascadeFrames_[cascade];
+        const double wall=GetTime();
+        const auto center=nearCascade?focusNear:focusFar;
+        const double interval=nearCascade?1./120.:.06;
+        const float tolerance=nearCascade?.0625f:9.f;
+        if(cycle&&cached.time>=0&&wall-cached.time<interval&&cached.revision==casterRevision&&
+           Vector3DistanceSqr(center,cached.center)<tolerance&&Vector3DotProduct(direction,cached.direction)>.9999f)continue;
+        cached={cycle?wall:-1.,center,direction,casterRevision};
         const Camera3D& lightCamera = nearCascade ? shadowNearCamera_ : shadowFarCamera_;
         RenderTexture2D& target = nearCascade ? shadowNear_ : shadowFar_;
         BeginTextureMode(target);
@@ -1125,12 +1212,38 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         rlSetClipPlanes(.05,nearCascade?190.:480.);
         BeginMode3D(lightCamera);
         lightMatrices_[cascade] = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
-        draw(depthShader_,Pass::Shadow);
+        draw(depthShader_,cycle&&!nearCascade?Pass::MidShadow:Pass::Shadow);
         EndMode3D();
         EndTextureMode();
     }
 
-    const float reach=cycle?float(GraphicsSettings::ViewChunks[settings.viewDistance]*wilds::Chunk+12):240.f;
+    const float reach=cycle?float(settings.viewDistance*wilds::Chunk+12):240.f;
+    if(settings.shadows&&shadowPixels_>0){
+        // The outer cascade covers the whole visible disk, including overhead terrain.
+        // Its cached projection must always travel with the depth texture it produced.
+        const float halfWidth=std::hypot(reach+24.f,cycle?384.f:96.f);
+        const float span=halfWidth*2.15f;
+        const Vector3 anchor=cycle?Vector3{viewCamera.position.x,std::clamp(viewCamera.position.y,-64.f,319.f),viewCamera.position.z}:focusFar;
+        const double wall=GetTime(),age=wall-landscapeShadowTime_;
+        const bool moved=Vector3DistanceSqr(anchor,landscapeShadowCenter_)>std::pow(std::max(4.f,.02f*reach),2.f);
+        if(span!=landscapeShadowSpan_||age>.65||moved||Vector3DotProduct(direction,landscapeShadowDirection_)<.9997f){
+            const float texel=span/std::max(1,shadowLandscape_.depth.width);
+            auto center=anchor;
+            auto right=Vector3Normalize(Vector3CrossProduct(direction,shadowUp));
+            for(auto axis:{right,Vector3CrossProduct(right,direction)}){
+                float u=Vector3DotProduct(center,axis);
+                center=Vector3Add(center,Vector3Scale(axis,std::round(u/texel)*texel-u));
+            }
+            Camera3D light{Vector3Subtract(center,Vector3Scale(direction,span)),center,shadowUp,span,CAMERA_ORTHOGRAPHIC};
+            rlActiveTextureSlot(6);rlDisableTexture();rlActiveTextureSlot(0);
+            BeginTextureMode(shadowLandscape_);ClearBackground(WHITE);
+            rlSetClipPlanes(.1,2.05*span);BeginMode3D(light);
+            lightMatrices_[2]=MatrixMultiply(rlGetMatrixModelview(),rlGetMatrixProjection());
+            draw(depthShader_,cycle?Pass::LandscapeShadow:Pass::Shadow);
+            EndMode3D();EndTextureMode();
+            landscapeShadowTime_=wall;landscapeShadowSpan_=span;landscapeShadowCenter_=anchor;landscapeShadowDirection_=direction;
+        }
+    }
     for(int slot:{9,10}){
         auto& fire=slot==9?fireLeft:fireRight;
         if(Vector3DistanceSqr(viewCamera.position,fire)<=reach*reach)
@@ -1151,10 +1264,15 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     const int pointQuality=settings.localShadows?std::max(1,settings.shadows):
         (shadowLights[11].w>0?settings.shadows:0);
     DrawPointShadows(shadowLights,viewCamera.position,pointQuality,timeSeconds,casterRevision,draw);
-    rlSetClipPlanes(.01,1000.);
+    rlSetClipPlanes(.01,std::max(1000.,cycle?settings.viewDistance*wilds::Chunk*1.05+128.:1000.));
+    const Vector2 cameraClip{float(rlGetCullDistanceNear()),float(rlGetCullDistanceFar())};
+    for(auto shader:{compositeShader_,waterShader_})
+        SetShaderValue(shader,GetShaderLocation(shader,"cameraClip"),&cameraClip,SHADER_UNIFORM_VEC2);
     const float noClip=-10000.f;
     SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"clipBelow"),&noClip,SHADER_UNIFORM_FLOAT);
     SetSceneUniforms(timeSeconds,settings,viewCamera.position,fireLeft,fireRight,direction,sun,daylight,cycle,submerged);
+    SetShaderValueV(sceneShader_,GetShaderLocation(sceneShader_,"titleLanternDirections"),titleLanternDirections.data(),SHADER_UNIFORM_VEC3,int(titleLanternDirections.size()));
+    SetShaderValueV(sceneShader_,GetShaderLocation(sceneShader_,"titleLanternColors"),titleLanternColors.data(),SHADER_UNIFORM_VEC3,int(titleLanternColors.size()));
     float postFogFar=1800.f;
     if(cycle&&!submerged){
         Vector3 clear=Vector3Multiply(Vector3Lerp({.014f,.023f,.043f},{.54f,.68f,.83f},daylight),weather.pigment);
@@ -1162,12 +1280,13 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         storm=Vector3Scale(storm,1.f-.54f*weather.storm);
         Vector3 fog=Vector3Lerp(clear,storm,weather.cloud);
         fog=Vector3Add(fog,Vector3Scale({.44f,.44f,.44f},weather.flash));
-        float clearFar=settings.fog?std::max(248.f,GraphicsSettings::ViewChunks[settings.viewDistance]*18.f):1800.f;
-        float nearFog=std::lerp(settings.fog?6.f:1400.f,1.5f,std::min(1.f,weather.cloud*1.9f));
-        float farFog=1.f/std::lerp(1.f/clearFar,1.f/(77.f-30.f*weather.storm),weather.cloud*weather.cloud);
-        nearFog=std::min(nearFog,farFog*.85f);
-        nearFog=std::lerp(nearFog,1400.f,orbitalView.y);
-        farFog=std::lerp(farFog,1800.f,orbitalView.y);
+        const float clearFar=settings.viewDistance*float(wilds::Chunk);
+        float nearFog=clearFar*.90f,farFog=clearFar;
+        if(settings.fog){
+            const float haze=weather.cloud*weather.cloud*(1.f-orbitalView.y);
+            nearFog=clearFar*std::lerp(std::lerp(.55f,.78f,orbitalView.y),.035f,haze);
+            farFog=clearFar*std::lerp(1.f,std::lerp(.58f,.18f,weather.storm),haze);
+        }
         postFogFar=farFog;atmosphere_=fog;fogRange_={nearFog,farFog};
         for(auto shader:{sceneShader_,waterShader_}){
             SetShaderValue(shader,GetShaderLocation(shader,"fogColor"),&fog,SHADER_UNIFORM_VEC3);
@@ -1175,14 +1294,48 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
             SetShaderValue(shader,GetShaderLocation(shader,"fogFar"),&farFog,SHADER_UNIFORM_FLOAT);
         }
     }
+    const int horizontalFog=cycle&&!submerged;
+    for(auto shader:{sceneShader_,waterShader_}){
+        SetShaderValue(shader,GetShaderLocation(shader,"terrainReveal"),&terrainReveal,SHADER_UNIFORM_FLOAT);
+        SetShaderValue(shader,GetShaderLocation(shader,"horizontalFog"),&horizontalFog,SHADER_UNIFORM_INT);
+    }
+    if(titleShadowMaskEnabled){
+        const int shadowOnly=1,skinOff=0,surface=1;
+        const int softFilter=std::max(3,settings.shadowFilter);
+        SetModelShader(shadowReceiver_,sceneShader_);
+        SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"titleShadowOnly"),&shadowOnly,SHADER_UNIFORM_INT);
+        SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"travelerSkin"),&skinOff,SHADER_UNIFORM_INT);
+        SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"titleAvatarLighting"),&skinOff,SHADER_UNIFORM_INT);
+        SetShaderValue(sceneShader_,worldSurfaceLocation_,&surface,SHADER_UNIFORM_INT);
+        SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"pcfRadius"),&softFilter,SHADER_UNIFORM_INT);
+        BeginTextureMode(titleShadowTarget_);ClearBackground(BLACK);
+        BeginMode3D(viewCamera);JitterProjection();
+        DrawModel(shadowReceiver_,{focusNear.x,focusNear.y+footOffset_-.012f,focusNear.z},1.f,WHITE);
+        EndMode3D();EndTextureMode();
+        SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"pcfRadius"),&settings.shadowFilter,SHADER_UNIFORM_INT);
+        SetShaderValue(sceneShader_,GetShaderLocation(sceneShader_,"titleShadowOnly"),&off,SHADER_UNIFORM_INT);
+        SetShaderValue(sceneShader_,worldSurfaceLocation_,&off,SHADER_UNIFORM_INT);
+    }
     BeginTextureMode(sceneTarget_);
     ClearBackground({ 16, 19, 31, 255 });
+    if(!cycle&&titleBackdrop_.id){
+        float sourceWidth=static_cast<float>(titleBackdrop_.width),sourceHeight=static_cast<float>(titleBackdrop_.height);
+        const float imageAspect=sourceWidth/sourceHeight,viewAspect=static_cast<float>(targetWidth_)/targetHeight_;
+        Rectangle source{0,0,sourceWidth,sourceHeight};
+        if(imageAspect>viewAspect){source.width=sourceHeight*viewAspect;source.x=(titleBackdrop_.width-source.width)*.5f;}
+        else {source.height=sourceWidth/viewAspect;source.y=(titleBackdrop_.height-source.height)*.5f;}
+        BeginShaderMode(titleBackdropShader_);
+        DrawTexturePro(titleBackdrop_,source,{0,0,static_cast<float>(targetWidth_),static_cast<float>(targetHeight_)},{},0,WHITE);
+        EndShaderMode();
+    }
     BeginMode3D(viewCamera);JitterProjection();
     Matrix vp=MatrixMultiply(rlGetMatrixModelview(),rlGetMatrixProjection());
-    skyDome_.materials[0].shader=skyShader_;
-    rlDisableBackfaceCulling();
-    DrawModel(skyDome_,viewCamera.position,1.f,WHITE);
-    rlEnableBackfaceCulling();
+    if(cycle||!titleBackdrop_.id){
+        skyDome_.materials[0].shader=skyShader_;
+        rlDisableBackfaceCulling();
+        DrawModel(skyDome_,viewCamera.position,1.f,WHITE);
+        rlEnableBackfaceCulling();
+    }
     moving_.clear();capturingMotion_=targets.output!=0;
     draw(sceneShader_,Pass::Opaque);capturingMotion_=false;
     EndMode3D();
@@ -1260,6 +1413,46 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
         if(id)reconstructed.id=id;
         hasHistory_=id!=0;oldVP_=vp;oldJitter_=jitter_;oldEye_=viewCamera.position;oldCycle_=cycle;previousFrameTime_=timeSeconds;
     }else hasHistory_=false;
+    const Vector2 projectionScale{ static_cast<float>(targetWidth_)/targetHeight_ * std::tan(viewCamera.fovy*DEG2RAD*.5f), std::tan(viewCamera.fovy*DEG2RAD*.5f) };
+    const int raySteps[]={0,22,40,64};
+    const int raySamples=hasSceneDepth_ && settings.fog && orbitalView.y<1.f ? raySteps[settings.rays] : 0;
+    const float atmosphereDensity=1.f-orbitalView.y;
+    const bool volumeClouds=hasSceneDepth_&&!submerged&&cloudMode>=2;
+    if(raySamples||volumeClouds){
+        auto uniform=[&](const char* name,const void* value,int type){SetShaderValue(shaftShader_,GetShaderLocation(shaftShader_,name),value,type);};
+        const int underwater=submerged?1:0;
+        uniform("immersed",&underwater,SHADER_UNIFORM_INT);
+        uniform("raySamples",&raySamples,SHADER_UNIFORM_INT);
+        uniform("hasBeamShadows",&settings.shadows,SHADER_UNIFORM_INT);
+        uniform("cameraClip",&cameraClip,SHADER_UNIFORM_VEC2);
+        uniform("projectionScale",&projectionScale,SHADER_UNIFORM_VEC2);
+        uniform("moonDirection",&toLight,SHADER_UNIFORM_VEC3);
+        uniform("windTime",&timeSeconds,SHADER_UNIFORM_FLOAT);
+        uniform("overcast",&weather.cloud,SHADER_UNIFORM_FLOAT);
+        uniform("stormDark",&stormDark,SHADER_UNIFORM_FLOAT);
+        uniform("lightning",&weather.flash,SHADER_UNIFORM_FLOAT);
+        uniform("lightVisibility",&lightVisibility,SHADER_UNIFORM_FLOAT);
+        uniform("skyPigment",&weather.pigment,SHADER_UNIFORM_VEC3);
+        uniform("daylight",&daylight,SHADER_UNIFORM_FLOAT);
+        uniform("atmosphereDensity",&atmosphereDensity,SHADER_UNIFORM_FLOAT);
+        SetShaderValueMatrix(shaftShader_,GetShaderLocation(shaftShader_,"inverseView"),MatrixInvert(GetCameraMatrix(viewCamera)));
+        SetShaderValueMatrix(shaftShader_,GetShaderLocation(shaftShader_,"moonNearVP"),lightMatrices_[0]);
+        SetShaderValueMatrix(shaftShader_,GetShaderLocation(shaftShader_,"moonVP"),lightMatrices_[1]);
+        const int nearSlot=12,farSlot=13;
+        uniform("moonNearShadow",&nearSlot,SHADER_UNIFORM_INT);uniform("moonShadow",&farSlot,SHADER_UNIFORM_INT);
+        rlActiveTextureSlot(nearSlot);rlEnableTexture(shadowNear_.depth.id);
+        rlActiveTextureSlot(farSlot);rlEnableTexture(shadowFar_.depth.id);rlActiveTextureSlot(0);
+        auto drawField=[&](RenderTexture2D& target,int cloud){
+            if(!target.id)target=CreateHdrTarget(std::max(1,(targetWidth_+1)/2),std::max(1,(targetHeight_+1)/2));
+            BeginTextureMode(target);rlDisableColorBlend();BeginShaderMode(shaftShader_);
+            uniform("cloudPass",&cloud,SHADER_UNIFORM_INT);
+            DrawTexturePro(sceneTarget_.depth,{0,0,float(targetWidth_),-float(targetHeight_)},
+                           {0,0,float(target.texture.width),float(target.texture.height)},{},0,WHITE);
+            EndShaderMode();rlEnableColorBlend();EndTextureMode();
+        };
+        if(raySamples)drawField(shaftTarget_,0);
+        if(volumeClouds)drawField(cloudTarget_,1);
+    }
     BeginDrawing();
     ClearBackground(BLACK);
     const int sceneTextureLocation = GetShaderLocation(compositeShader_, "sceneTexture");
@@ -1292,17 +1485,13 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     SetShaderValueV(compositeShader_,GetShaderLocation(compositeShader_,"lensDrops[0]"),weather.lens.data(),SHADER_UNIFORM_VEC4,int(weather.lens.size()));
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"airFogFar"),&postFogFar,SHADER_UNIFORM_FLOAT);
     SetShaderValueTexture(compositeShader_, sceneTextureLocation, reconstructed);
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"spawnWave"),&spawnWave_,SHADER_UNIFORM_VEC4);spawnWave_={};
     const int aoEnabled = settings.contactShading && hasSceneDepth_;
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_, "aoEnabled"), &aoEnabled, SHADER_UNIFORM_INT);
-    const Vector2 projectionScale{ static_cast<float>(targetWidth_)/targetHeight_ * std::tan(viewCamera.fovy*DEG2RAD*.5f), std::tan(viewCamera.fovy*DEG2RAD*.5f) };
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_, "projectionScale"), &projectionScale, SHADER_UNIFORM_VEC2);
     if(hasSceneDepth_ && settings.bounce)
         SetShaderValueTexture(compositeShader_,GetShaderLocation(compositeShader_,"diffuseRadiance"),radianceTarget_.texture);
     const int giSamples=hasSceneDepth_ ? 6*settings.bounce : 0;
-    const int raySteps[]={0,22,40,64};
-    const int raySamples=hasSceneDepth_ && settings.fog && orbitalView.y<1.f ? raySteps[settings.rays] : 0;
-    const float atmosphereDensity=1.f-orbitalView.y;
-    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"atmosphereDensity"),&atmosphereDensity,SHADER_UNIFORM_FLOAT);
     Vector3 mist{mistStrength,weather.mistBounds.x,weather.mistBounds.y};
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"mist"),&mist,SHADER_UNIFORM_VEC3);
     if(mistStrength>.001f){
@@ -1311,6 +1500,14 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     }
     SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"windTime"),&timeSeconds,SHADER_UNIFORM_FLOAT);
     const int immersed=inLava?2:int(submerged),depthReadable=hasSceneDepth_;
+    const int titleBackdropPass=titlePhotoPass;
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"titleBackdrop"),&titleBackdropPass,SHADER_UNIFORM_INT);
+    const int shadowMaskEnabled=titleShadowMaskEnabled?1:0,shadowMaskSlot=4;
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"titleShadowMaskEnabled"),&shadowMaskEnabled,SHADER_UNIFORM_INT);
+    SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"titleShadowMask"),&shadowMaskSlot,SHADER_UNIFORM_INT);
+    rlActiveTextureSlot(shadowMaskSlot);
+    rlEnableTexture(titleShadowTarget_.id?titleShadowTarget_.texture.id:reconstructed.id);
+    rlActiveTextureSlot(0);
     if(immersed==1&&depthReadable){
         const int bedSlot=8,waveSlot=10;
         const bool hasBed=water&&copyHasDepth_;
@@ -1352,7 +1549,17 @@ void TitleScene::RenderView(float timeSeconds,const GraphicsSettings& settings,c
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"raySamples"), &raySamples, SHADER_UNIFORM_INT);
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"sharpness"), &sharpness, SHADER_UNIFORM_FLOAT);
     SetShaderValue(compositeShader_, GetShaderLocation(compositeShader_,"edgeFilter"), &settings.antialias, SHADER_UNIFORM_INT);
-    if (hasSceneDepth_ && (aoEnabled || raySamples || giSamples || submerged || needsVolume)) SetShaderValueTexture(compositeShader_, GetShaderLocation(compositeShader_, "sceneDepth"), sceneTarget_.depth);
+    if (hasSceneDepth_ && (titleBackdropPass || aoEnabled || raySamples || giSamples || submerged || needsVolume)) SetShaderValueTexture(compositeShader_, GetShaderLocation(compositeShader_, "sceneDepth"), sceneTarget_.depth);
+    if(raySamples){
+        const int slot=5;
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"shaftField"),&slot,SHADER_UNIFORM_INT);
+        rlActiveTextureSlot(slot);rlEnableTexture(shaftTarget_.texture.id);rlActiveTextureSlot(0);
+    }
+    if(volumeClouds){
+        const int slot=9;
+        SetShaderValue(compositeShader_,GetShaderLocation(compositeShader_,"cloudField"),&slot,SHADER_UNIFORM_INT);
+        rlActiveTextureSlot(slot);rlEnableTexture(cloudTarget_.texture.id);rlActiveTextureSlot(0);
+    }
     const Texture2D glow=bloomLevels_.front().texture;
     DrawTexturePro(glow, {0,0,static_cast<float>(glow.width),-static_cast<float>(glow.height)},
                    view,
@@ -1439,6 +1646,8 @@ void TitleScene::RenderWater(float time,float daylight,bool submerged,const wild
     bind("secondMirror",11,scores[1]>0?waterMirrors_[1].texture:opaqueCopy_.texture);
     bind("waves",10,waveNormals_);
     bind("shadowNear",12,shadows?shadowNear_.depth:opaqueCopy_.texture);bind("shadowFar",13,shadows?shadowFar_.depth:opaqueCopy_.texture);
+    bind("landscapeShadow",6,shadows?shadowLandscape_.depth:opaqueCopy_.texture);
+    SetShaderValueMatrix(shader,GetShaderLocation(shader,"landscapeVP"),lightMatrices_[2]);
     bind("pointShadowAtlas",14,pointAtlas_.depth.id?pointAtlas_.depth:opaqueCopy_.texture);
     const int pixels=pointAtlas_.texture.width/6;
     uniform("pointShadowPixels",&pixels,SHADER_UNIFORM_INT);
@@ -1517,6 +1726,7 @@ void TitleScene::Shutdown() {
     UnloadShader(waterShader_);UnloadTexture(waveNormals_);
     ReleasePlayer();
     ReleaseGeneratedModel(cube_);
+    ReleaseGeneratedModel(shadowReceiver_);
     ReleaseGeneratedModel(sphere_);
     UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_ALBEDO].texture);
     UnloadTexture(skyDome_.materials[0].maps[MATERIAL_MAP_METALNESS].texture);
@@ -1526,15 +1736,21 @@ void TitleScene::Shutdown() {
     ReleaseGeneratedModel(skyDome_);
     for(auto tile:worldTiles_) if(tile.id) UnloadTexture(tile);
     if (sceneTarget_.id > 0) UnloadRenderTexture(sceneTarget_);
+    if (titleShadowTarget_.id) UnloadRenderTexture(titleShadowTarget_);
     for(auto& level:bloomLevels_) if(level.id) UnloadRenderTexture(level);
     if(radianceTarget_.id) UnloadRenderTexture(radianceTarget_);
     DestroyDepthTarget(shadowNear_);
     DestroyDepthTarget(shadowFar_);
+    DestroyDepthTarget(shadowLandscape_);
     DestroyDepthTarget(pointAtlas_);
     UnloadShader(sceneShader_);
+    UnloadShader(titleBackdropShader_);
     UnloadShader(depthShader_);
     UnloadShader(skyShader_);
     UnloadShader(flameShader_);
+    if(shaftTarget_.id)UnloadRenderTexture(shaftTarget_);
+    if(cloudTarget_.id)UnloadRenderTexture(cloudTarget_);
+    UnloadShader(shaftShader_);
     UnloadShader(bloomShader_);
     UnloadShader(radianceShader_);
     UnloadShader(compositeShader_);

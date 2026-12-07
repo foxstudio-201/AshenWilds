@@ -100,6 +100,7 @@ Near	Gần
 Wide	Rộng
 Renderer	Bộ kết xuất
 Unavailable	Chưa hỗ trợ
+Graphics card	Card đồ hoạ
 Hardware ray tracing	Dò tia phần cứng
 World creation is in development.	Chức năng tạo thế giới đang được phát triển.
 World loading is in development.	Chức năng tải thế giới đang được phát triển.
@@ -1090,3 +1091,23 @@ Loading a world	Đang tải thế giới
 At a workshop	Đang sử dụng xưởng chế tác
 At the main menu	Ở menu chính
 Paused	Đang tạm dừng
+
+Tree felling	Chặt cây
+Single block	Từng block
+Falling tree	Cây đổ
+Gradual drops	Rơi vật phẩm dần
+Iron short sword	Kiếm ngắn sắt
+%.2f kg · %.1f hits/s · Reach %.2f m	%.2f kg · %.1f đòn/s · Tầm %.2f m
+You have died.	Bạn đã chết.
+You fell to your death.	Bạn đã chết do ngã từ trên cao.
+You drowned.	Bạn đã chết đuối.
+Lava consumed you.	Bạn đã chết trong dung nham.
+You froze to death.	Bạn đã chết cóng.
+You died of heatstroke.	Bạn đã chết do sốc nhiệt.
+A goblin struck you down.	Bạn đã bị goblin hạ gục.
+A dragon struck you down.	Bạn đã bị rồng hạ gục.
+Dragon plasma consumed you.	Bạn đã trúng đạn plasma của rồng.
+You died in a dragon crash.	Bạn đã chết do va chạm khi cưỡi rồng.
+A falling tree crushed you.	Bạn đã bị cây đổ đè trúng.
+Respawn	Hồi sinh
+You died striking a tree bare-handed.	Bạn đã chết khi đấm thân cây bằng tay trần.

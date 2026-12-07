@@ -107,11 +107,14 @@ std::array<Color,Chunk*Chunk> paint(const SurfaceSheet& sheet,Key q,uint32_t see
     return pixels;
 }
 }
-void RealmView::RememberSurvey(const VoxelWorld& w,Key q,const SurfaceSheet& sheet){
+RealmView::MapPixels RealmView::PaintSurvey(const SurfaceSheet& sheet,Key q,uint32_t seed,float phase) const{
+    return paint(sheet,q,seed,phase,SeasonPigment(phase),mapColors_);
+}
+void RealmView::RememberSurvey(const VoxelWorld& w,Key q,const MapPixels& pixels){
     if(!w.unpainted.contains(q))return;
-    float phase=w.SeasonPhase();
     ++w.mapRevision;
-    storePainting(w,q,paint(sheet,q,uint32_t(w.recipe.seed),phase,SeasonPigment(phase),mapColors_));
+    storePainting(w,q,pixels);
+    if(auto it=mapPages_.find(pageAt(q));it!=mapPages_.end())it->second.needsUpload=true;
 }
 float RealmView::MapSpan(const VoxelWorld& w,int zoom){
     if(w.player.y>=eaturm::chartAltitude)return 16000.f*std::pow(1.55f,float(std::clamp(zoom,0,18)));
@@ -196,7 +199,7 @@ void RealmView::PrepareMap(const VoxelWorld& w,Rectangle box,Vector2 focus,float
 
     std::vector<Key> wantedPages;
     const Key first=pageAt({bounds[0],bounds[1]}),last=pageAt({bounds[2],bounds[3]});
-    const int prefetch=span<Chunk*PageChunks*20.f?1:0;
+    const int prefetch=fullMap&&span<Chunk*PageChunks*20.f?1:0;
     const int pageZMin=first.second-prefetch,pageZMax=last.second+prefetch;
     for(int pageX=first.first-prefetch;pageX<=last.first+prefetch;++pageX){
         auto page=w.chartPages.lower_bound({pageX,pageZMin});
@@ -221,11 +224,21 @@ void RealmView::PrepareMap(const VoxelWorld& w,Rectangle box,Vector2 focus,float
             SetTextureWrap(page.texture,TEXTURE_WRAP_CLAMP);
             page.used=mapTick_;
         }
+        page.used=mapTick_;
+        // Coverage at a page edge also depends on its neighbours. Survey stamps
+        // are globally increasing; the newest one identifies this neighborhood.
+        uint64_t revision=0;
+        for(int z=-1;z<=1;++z)for(int x=-1;x<=1;++x)
+            revision=std::max(revision,w.SurveyStamp(3,{key.first+x,key.second+z}));
+        if(!page.needsUpload&&page.surveyRevision==revision&&page.day==w.calendarDay)return page;
+        page.needsUpload=false;
+        page.surveyRevision=revision;page.day=w.calendarDay;page.painted=true;
         for(int z=0;z<PageChunks;++z)for(int x=0;x<PageChunks;++x){
             Key q{key.first*PageChunks+x,key.second*PageChunks+z};
             if(!w.charted.contains(q))continue;
             auto saved=w.chartTiles.find(q);
-            if(saved==w.chartTiles.end())continue;
+            if(saved==w.chartTiles.end()){page.painted=false;continue;}
+            if(saved->second.revision!=w.SurveyStamp(0,q)||saved->second.day!=w.calendarDay)page.painted=false;
             const auto stamp=signature(w,q);
             const int index=slot(key,q);
             if(page.stamps[index]==stamp)continue;
@@ -236,7 +249,6 @@ void RealmView::PrepareMap(const VoxelWorld& w,Rectangle box,Vector2 focus,float
             page.stamps[index]=stamp;
             mipPending_.insert(key);
         }
-        page.used=mapTick_;
         return page;
     };
 
@@ -266,7 +278,7 @@ void RealmView::PrepareMap(const VoxelWorld& w,Rectangle box,Vector2 focus,float
         for(Key q:w.charted)request(q);
         mapAllRequestsQueued_=true;
     }else{
-        for(Key page:wantedPages)
+        for(Key page:wantedPages)if(!mapPages_.at(page).painted)
             for(int z=0;z<PageChunks;++z)for(int x=0;x<PageChunks;++x)
                 request({page.first*PageChunks+x,page.second*PageChunks+z});
     }
@@ -289,16 +301,8 @@ void RealmView::PrepareMap(const VoxelWorld& w,Rectangle box,Vector2 focus,float
             storePainting(w,q,pixels);
             ++mapBuilds_;
             const Key page=pageAt(q);
-            if(wanted.contains(page)){
-                auto& gpu=ensurePage(page);
-                const auto stamp=signature(w,q);
-                const int index=slot(page,q);
-                chartPixels(w.chartTiles.at(q),unsigned(stamp&511),pixels.data(),Chunk);
-                UpdateTextureRec(gpu.texture,
-                    {float(index%PageChunks*Chunk),float(index/PageChunks*Chunk),Chunk,Chunk},pixels.data());
-                gpu.stamps[index]=stamp;
-                mipPending_.insert(page);
-            }
+            if(auto found=mapPages_.find(page);found!=mapPages_.end())found->second.needsUpload=true;
+            if(wanted.contains(page))ensurePage(page);
         }
         queuedMapTiles_.erase(q);
         it=mapJobs_.erase(it);
@@ -325,10 +329,11 @@ void RealmView::PrepareMap(const VoxelWorld& w,Rectangle box,Vector2 focus,float
             mapJobs_.push_back({q,stamp,std::async(std::launch::async,
                 [sheet=patch->second.survey,colorize]{return colorize(*sheet);})});
         }else{
-            auto snapshot=w.ScenerySnapshot(q,true);
+            auto snapshot=w.CaptureScenery(q,true);
             queuedMapTiles_.insert(q);
             mapJobs_.push_back({q,stamp,std::async(std::launch::async,
-                [s=std::move(snapshot),q,colorize]()mutable{
+                [input=std::move(snapshot),q,colorize]{
+                    auto s=input.Materialize();
                     s.GenerateScenery();
                     return colorize(s.SurveySurface(q));
                 })});

@@ -25,7 +25,7 @@ target_compile_definitions(raylib PRIVATE SUPPORT_FILEFORMAT_JPG=1 SUPPORT_FILEF
 
 set(mc_core src/third_party/mc-terrain)
 add_library(overworld_263 STATIC
-    src/world/Overworld263.cpp src/world/Carvers263.cpp src/world/SkyIslands.cpp
+    src/world/Overworld263.cpp src/world/StreamPlanner.cpp src/world/Carvers263.cpp src/world/SkyIslands.cpp src/world/Landscape.cpp
     ${mc_core}/src/terrain.cpp ${mc_core}/src/terrain_model.cpp
     ${mc_core}/src/ir.cpp ${mc_core}/src/seed_tables.cpp
     ${mc_core}/src/rng.cpp ${mc_core}/src/volume_eval.cpp ${mc_core}/src/biome.cpp)
@@ -93,7 +93,10 @@ add_executable(AshenWilds
 target_compile_definitions(AshenWilds PRIVATE ASHEN_VERSION="${PROJECT_VERSION}")
 target_include_directories(AshenWilds PRIVATE src ${raylib_SOURCE_DIR}/src/external)
 target_link_libraries(AshenWilds PRIVATE raylib overworld_263)
+target_sources(AshenWilds PRIVATE src/world/Dragons.cpp src/render/DragonRenderer.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp src/render/PlasmaEffects.cpp src/render/ForgeEffects.cpp)
+target_sources(AshenWilds PRIVATE src/world/Fish.cpp src/render/FishRenderer.cpp)
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_world.cpp")
 add_executable(check_turn_physics EXCLUDE_FROM_ALL tests/check_turn_physics.cpp tests/check_worn_contacts.cpp src/render/Wardrobe.cpp
     src/render/Cloak.cpp src/render/CapePrint.cpp src/core/Appearance.cpp src/core/ImageFile.cpp)
 target_include_directories(check_turn_physics PRIVATE src ${raylib_SOURCE_DIR}/src/external)
@@ -107,10 +110,8 @@ target_include_directories(check_traveler_animation PRIVATE src)
 target_link_libraries(check_traveler_animation PRIVATE raylib)
 
 add_executable(check_world EXCLUDE_FROM_ALL tests/check_world.cpp tests/check_goblins.cpp src/render/FootEffects.cpp src/render/WeatherEffects.cpp src/world/Caves.cpp src/world/VoxelWorld.cpp src/world/TreeFelling.cpp src/world/Desert.cpp src/world/Goblins.cpp src/world/Weather.cpp src/world/RealmChat.cpp src/world/PlayerMotion.cpp)
-target_sources(AshenWilds PRIVATE src/world/Dragons.cpp src/render/DragonRenderer.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp src/render/PlasmaEffects.cpp src/render/ForgeEffects.cpp)
 target_sources(check_world PRIVATE tests/check_sky_islands.cpp tests/check_dragons.cpp src/world/Dragons.cpp src/render/DragonTail.cpp src/render/DragonClearance.cpp tests/check_goblin_ragdoll.cpp src/render/GoblinRagdoll.cpp)
 target_include_directories(check_world PRIVATE src)
-target_sources(AshenWilds PRIVATE src/world/Fish.cpp src/render/FishRenderer.cpp)
 target_sources(check_world PRIVATE src/world/Fish.cpp)
 target_sources(check_world PRIVATE src/render/HeldPoseProfile.cpp src/world/ModelCollision.cpp)
 target_link_libraries(check_world PRIVATE raylib overworld_263)
@@ -121,6 +122,7 @@ target_include_directories(check_voxel_lighting PRIVATE src)
 add_executable(check_ik EXCLUDE_FROM_ALL tests/check_ik.cpp src/render/PlayerRig.cpp)
 target_include_directories(check_ik PRIVATE src)
 target_link_libraries(check_ik PRIVATE raylib)
+endif()
 
 if(WIN32)
     target_sources(AshenWilds PRIVATE src/windows/GameWindowIcon.cpp)
@@ -183,10 +185,12 @@ else()
     target_compile_options(AshenWilds PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_spatial_audio.cpp")
 add_executable(check_spatial_audio EXCLUDE_FROM_ALL
     tests/check_spatial_audio.cpp src/core/SpatialAudio.cpp src/core/SurroundDevice.cpp)
 target_include_directories(check_spatial_audio PRIVATE src)
 target_link_libraries(check_spatial_audio PRIVATE raylib)
+endif()
 
 # Keep optional test programs out of the game distribution.
 get_property(build_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

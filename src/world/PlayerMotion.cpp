@@ -216,14 +216,14 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
         float lo=0,hi=1;for(int i=0;i<11;++i){float mid=(lo+hi)*.5f;if(blockedY(p.y+delta*mid))hi=mid;else lo=mid;}
         p.y+=lo*delta;grounded_=delta<0;
         if(grounded_){
-            if(!inFluid&&!p.flying&&w.recipe.mode==Mode::Survival)p.Hit(std::max(0,int(std::ceil(fallPeak_-p.y-3.05f)))*5);
+            if(!inFluid&&!p.flying&&w.recipe.mode==Mode::Survival)p.Hit(std::max(0,int(std::ceil(fallPeak_-p.y-3.05f)))*5,Traveler::Cause::Fall);
             fallPeak_=p.y;if(p.flying&&in.sneak)p.flying=false;
         }
         vy_=0;
     }else if(p.flying||p.forging)grounded_=solid(w,p.x,p.y-.003f,p.z,p.Height());
     if(inFluid||p.flying)fallPeak_=p.y;else fallPeak_=std::max(fallPeak_,p.y);
     if(headInFluid && w.recipe.mode!=Mode::Creative){
-        p.air=std::max(0.f,p.air-dt);if(p.air==0){drownClock_+=dt;if(drownClock_>=1){p.health-=10;drownClock_-=1;}}
+        p.air=std::max(0.f,p.air-dt);if(p.air==0){drownClock_+=dt;if(drownClock_>=1){p.health-=10;if(p.health<=0)p.deathCause=Traveler::Cause::Drowning;drownClock_-=1;}}
     }else{p.air=std::min(15.f,p.air+dt*4);drownClock_=0;}
     speed=std::hypot(vx_,vz_);stride+=speed*dt*(inFluid?1.45f:2.65f);
     if(costs){
@@ -247,7 +247,7 @@ void PlayerMotion::Step(VoxelWorld& w,const MoveInput& in,float dt){
 void PlayerMotion::Respawn(VoxelWorld& w){
         *this={};
         auto& p=w.player;
-        p.flying=false;p.pitch=0;p.driftVelocity={};
+        p.deathCause=Traveler::Cause::Unknown;p.flying=false;p.pitch=0;p.driftVelocity={};
         p.x=w.spawn.x+.5f;p.z=w.spawn.z+.5f;p.y=float(w.spawn.y)+.002f;p.stance=Stance::Standing;
         while(p.y<w.TopY()&&solid(w,p.x,p.y,p.z,p.Height()))p.y+=.5f;
         while(p.y>w.FloorY()+1&&!solid(w,p.x,p.y-.02f,p.z,p.Height())&&w.Water(cell(p.x),cell(p.y),cell(p.z))==0)p.y-=.5f;

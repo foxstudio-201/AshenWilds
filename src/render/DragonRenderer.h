@@ -9,8 +9,10 @@
 #include <vector>
 
 namespace wilds {
+class ItemContact;
 class DragonRenderer {
 public:
+    bool Touches(const Dragon& dragon,const ItemContact& item) const;
     std::optional<RayCollision> Intersect(const Dragon& dragon,Ray ray) const;
     void Draw(const Dragon& dragon, Material terrain,const VoxelWorld& world);
     void DrawWingTrails(const VoxelWorld& world,Camera3D camera) const;

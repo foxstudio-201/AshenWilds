@@ -16,18 +16,22 @@
 #include "render/GraphicsSettings.h"
 #include "raylib.h"
 #include <array>
+#include <atomic>
 #include <optional>
 #include <future>
 #include <memory>
 #include <unordered_map>
+#include <tuple>
 
 class TitleScene;
 namespace gfx { struct Fence; }
 namespace wilds {
 struct SceneryGeometry;
+enum class TerrainDetail { Full, Surface, Horizon, DistantCanopy };
 struct SurfaceArea {int ice=0,water=0;};
 using ReflectiveSurfaces=std::map<float,SurfaceArea>;
 class TerrainBaker;
+class HorizonColumns;
 struct SceneryProp {Block type;Cell pos;};
 struct CanopyCell {Cell pos;Block type;Color tint;unsigned char exposed,turn;};
 struct TerrainRange {BoundingBox bounds;int first,count;};
@@ -42,16 +46,23 @@ struct Aim {
 };
 class RealmView {
 public:
+    ~RealmView();
+    void SetHorizonStorage(const std::filesystem::path& worldFile){horizonStorage_=worldFile.parent_path()/".terrain-lod";}
     void Initialize(const BlockModel& leaf,const std::array<BlockModel,PlantCount>& plants,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,2>& torches,const std::array<BlockModel,3>& cacti,const DesertModels& desert,const std::filesystem::path& catalog={});
     void Reset();
     void UpdateWeather(const VoxelWorld& w,float dt,int radius,bool mist){weather_.Step(w,Follow(w),dt,radius,mist);}
     const WeatherEffects& Weather()const{return weather_;}
     void Release();
-    int Build(VoxelWorld& world,int budget);
+    int Build(VoxelWorld& world,int budget,bool streaming=false);
+    bool TerrainSettled() const {
+        return farChunks_>0&&sceneryQueue_.empty()&&sceneryJobs_.empty()&&residentJobs_.empty()&&horizonQueue_.empty()&&horizonJobs_.empty();
+    }
+    void TraceTerrainCoverage(const VoxelWorld& world) const;
+    int ActiveViewDistance() const {return horizonRange_;}
     void BeginFrame(Rectangle view,const GraphicsSettings& graphics);
     void Present(Rectangle view);
     void Cosmos(float time,uint32_t seed,bool returning);
-    void Landscape(TitleScene& renderer,const VoxelWorld& world,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage=0,float age=0,bool showSelection=true,Block benchPreview=Block::Air,bool placeFirst=false);
+    void Landscape(TitleScene& renderer,VoxelWorld& world,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage=0,float age=0,bool showSelection=true,Block benchPreview=Block::Air,bool placeFirst=false);
     Texture2D DragonPortrait(int slot,const Dragon& dragon,bool head,double time){return dragonRenderer_.Portrait(slot,dragon,head,time);}
     std::optional<MobView> GoblinEyes(const Goblin& g) const{return goblinRenderer_.Eyes(g);}
     std::optional<MobView> DragonEyes(const Dragon& d,bool second)const{return dragonRenderer_.Eyes(d,second);}
@@ -75,7 +86,7 @@ public:
     void Look(Traveler& player,Vector2 delta,bool change,bool orbit,float dt);
     void HammerImpact(bool perfect){hammerKickAge_=0;hammerKickStrength_=perfect?1.f:.72f;}
     void StepTraveler(TitleScene& renderer,VoxelWorld& world,const PlayerMotion& motion,const MoveInput& input,
-                      BlockGesture gesture,Block usedItem,float dt);
+                      BlockGesture gesture,Block usedItem,float dt,bool guard);
     const auto& Contacts() const{return footsteps_.Contacts();}
     bool Orbiting() const {return third_&&orbiting_;}
     std::optional<CreatureAim> AimedCreature(const VoxelWorld& world,float reach,bool includeAnimals=false) const;
@@ -124,6 +135,10 @@ private:
         MineralGlowTexture oreGlow;
         Mesh mesh{},water{},glass{};BoundingBox bounds{};
         ReflectiveSurfaces surfaceAreas;
+        bool visible=true;
+        double entered=0,leaving=0;
+        uint64_t surveyStamp=0;
+        TerrainDetail detail=TerrainDetail::Full;
         uint64_t lightVersion=0;
         std::shared_ptr<SurfaceSheet> survey;
         PlantInstances plants;
@@ -131,26 +146,52 @@ private:
         std::vector<TerrainRange> ranges;
         std::map<Block,std::vector<Matrix>> trees;
     };
-    struct TerrainJob{VoxelWorld::ChunkPos pos;uint64_t lightVersion;std::future<std::shared_ptr<SceneryGeometry>> result;};
-    struct TerrainRequest{VoxelWorld::ChunkPos pos;float priority;};
+    struct ResidentJob{
+        int slot;Cell origin;bool land,water;uint64_t lightVersion;
+        std::future<std::shared_ptr<SceneryGeometry>> result;
+    };
+    std::vector<ResidentJob> residentJobs_;
+    int StreamMeshes(VoxelWorld& world,int budget);
+    void RelocateLand(const VoxelWorld& world,int chunk);
+    struct TerrainJob{VoxelWorld::ChunkPos pos;uint64_t lightVersion;TerrainDetail detail;std::future<std::shared_ptr<SceneryGeometry>> result;};
+    struct TerrainRequest{VoxelWorld::ChunkPos pos;float priority;TerrainDetail detail;};
     std::vector<TerrainRequest> sceneryQueue_;
-    std::set<VoxelWorld::ChunkPos> sceneryWanted_;
     std::vector<TerrainJob> sceneryJobs_;
     std::array<ReflectiveSurfaces,Grid*Grid> surfaceAreas_{};
     std::array<Cell,Grid*Grid> meshOrigins_{},waterOrigins_{};
     std::array<uint64_t,Grid*Grid> meshLightVersions_{};
     uint64_t farLightRevision_=0;
+    bool farOutdoors_=false;
+    int horizonChunks_=0;
     uint64_t residentRevision_=1,farResidentRevision_=0;
     unsigned fullUploads_=0;
     double slowestUpload_=0;
     gfx::Fence* terrainFence_=nullptr;
     bool uploadedTerrain_=false;
     void ClearScenery();
+    void RestartViewDistance(int chunks);
+    std::vector<DistantPatch> fadingScenery_;
+    float publishedRadius_=2.f,revealRadius_=2.f;
+    double revealTime_=0,nextCoverageCheck_=0,nextHorizonRevisionCheck_=0;
+    uint64_t horizonRevision_=0;
     std::map<VoxelWorld::ChunkPos,DistantPatch> distant_;
     int farCenterX_=0,farCenterZ_=0,farChunks_=-1;
     std::shared_ptr<TerrainBaker> terrainBaker_;
     std::vector<VoxelWorld::ChunkPos> retiringScenery_;
-    void UpdateDistance(const VoxelWorld& world,int chunks);
+    void UpdateDistance(const VoxelWorld& world,int chunks,int horizon);
+    using HorizonKey=std::tuple<int,int,int>;
+    std::filesystem::path horizonStorage_;
+    Vector2 horizonForward_{};
+    std::shared_ptr<HorizonColumns> horizonColumns_;
+    struct HorizonJob{HorizonKey key;uint64_t stamp;std::shared_ptr<std::atomic_bool> cancelled;std::future<std::shared_ptr<SceneryGeometry>> result;};
+    std::map<HorizonKey,DistantPatch> horizon_;
+    std::vector<HorizonKey> horizonQueue_;
+    std::vector<HorizonJob> horizonJobs_;
+    int horizonCenterX_=0,horizonCenterZ_=0,horizonRange_=-1;
+    Vector3 queueDirection_{};
+    float cameraCone_=1.f;
+    std::shared_ptr<HorizonColumns> ColumnCache(const VoxelWorld& world);
+    void UpdateHorizon(const VoxelWorld& world,int chunks);
     std::array<Mesh,Grid*Grid> land_{},water_{},glass_{};
     std::array<MineralGlowTexture,Grid*Grid> oreGlow_{};
     MineralGlowTexture dropGlow_;
@@ -158,6 +199,12 @@ private:
     uint64_t dropGlowRevision_=0;
     uint64_t rayRevision_=2;
     bool third_=false,orbiting_=false;
+    float swingRemaining_=0;
+    bool swingLeft_=false,hitThisSwing_=false;
+    Block swingItem_=Block::Air;
+    bool ItemTouchesMob(const TitleScene& renderer,VoxelWorld& world,Block item,bool left) const;
+    bool airborne_=false,lastRunning_=false,leftFootAhead_=false;
+    int runJump_=0;
     float distance_=0,orbitYaw_=0,orbitPitch_=0,bodyYaw_=0,poseTime_=0;
     static constexpr float normalFov=67.f;
     float viewFov_=normalFov,releaseTime_=0,idleTime_=0;
@@ -213,7 +260,9 @@ private:
     struct MapPage {
         Texture2D texture{};
         std::array<uint64_t,64> stamps{};
-        uint64_t used=0;
+        uint64_t used=0,surveyRevision=0;
+        unsigned day=0;
+        bool painted=false,needsUpload=true;
     };
     using MapPixels=std::array<Color,Chunk*Chunk>;
     struct MapJob {VoxelWorld::ChunkPos pos;uint64_t stamp;std::future<MapPixels> result;};
@@ -228,7 +277,8 @@ private:
     bool mapFullActive_=false,mapAllRequestsQueued_=false;
     Vector2 lastMapFocus_{};
     void ClearMapCache();
-    void RememberSurvey(const VoxelWorld& world,VoxelWorld::ChunkPos pos,const SurfaceSheet& sheet);
+    MapPixels PaintSurvey(const SurfaceSheet& sheet,VoxelWorld::ChunkPos pos,uint32_t seed,float phase) const;
+    void RememberSurvey(const VoxelWorld& world,VoxelWorld::ChunkPos pos,const MapPixels& pixels);
     RenderTexture2D mapBackdrop_{},mapResolve_{},mapBlurPass_{};
     Shader backdropBlur_{};
     int blurStep_=-1;
@@ -237,7 +287,7 @@ private:
     StarSystem system_;
     Material terrain_{};
     Shader cosmic_{};
-    std::array<std::vector<std::pair<Mesh,int>>,2> viewArms_;
+    Texture2D descentArt_{};
     Texture2D gearIcons_{};
     DragonSpear dragonSpear_;
     std::array<Mesh,int(LastItem)+1> held_{};
@@ -251,13 +301,12 @@ private:
     void DrawSelection(const VoxelWorld& world,const Camera3D& camera,Cell cell)const;
     Shader handShader_{};
     void DrawViewArm(const Model& player,Shader shader,Matrix transform,int side) const;
-    unsigned armRevision_=0;
-    void BuildViewArm(const TitleScene& scene,int side);
-    void BindViewArm(const TitleScene& scene);
+
     Material handMaterial_{};
     void FirstPerson(const TitleScene& scene,const VoxelWorld& world,const GraphicsSettings& settings,float time,Vector4 motion,const std::array<Vector4,2>& plasma);
     Texture2D starlight_{},wounds_{};
     std::array<BoundingBox,Grid*Grid> landBounds_{},waterBounds_{};
+    std::array<std::vector<float>,Grid*Grid> raySurfaces_;
 public:
     void BreakParticles(Cell block,Block item);
     void Placed(Cell p,Block b,Block previous=Block::Air);

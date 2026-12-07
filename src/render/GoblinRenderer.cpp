@@ -1,3 +1,4 @@
+#include "render/ItemContact.h"
 #include "render/GoblinRenderer.h"
 #include "render/HeldItemPose.h"
 #include "raymath.h"
@@ -118,8 +119,15 @@ void PaintMobItems(Image& atlas){
     for(auto name:{"stone_axe.png","wooden_club.png"}){
         Image image=LoadImage((folder/name).string().c_str());
         if(image.width!=64||image.height!=64)throw std::runtime_error("Invalid goblin weapon texture");
-        ImageResizeNN(&image,128,128);
-        ImageDraw(&atlas,image,{0,0,128,128},{float(id%4*128),float(id/4*128),128,128},WHITE);
+        float width=id==125?64.f:128.f;
+        ImageResizeNN(&image,int(width),128);
+        ImageDraw(&atlas,image,{0,0,width,128},{float(id%4*128),float(id/4*128),width,128},WHITE);
+        if(id==125){
+            auto sword=LoadImage("assets/models/items/iron_short_sword.png");
+            ImageResizeNN(&sword,64,128);
+            ImageDraw(&atlas,sword,{0,0,64,128},{192,3968,64,128},WHITE);
+            UnloadImage(sword);
+        }
         UnloadImage(image);++id;
     }
 }
@@ -262,6 +270,11 @@ void GoblinRenderer::DrawPose(const GoblinPose& pose,Vector4 eye,Material terrai
     uniform(mat.shader,"playerCutout",0);
     uniform(mat.shader,"tileAtlas",1);
     uniform(mat.shader,"worldSurface",1);
+}
+bool GoblinRenderer::Touches(const Goblin& g,const ItemContact& item) const{
+    Vector4 eye;Evaluate(g,eye,scratchPose_);
+    for(const auto& part:parts_)if(item.Touches(part.mesh,scratchPose_[part.joint]))return true;
+    return false;
 }
 void GoblinRenderer::Draw(const Goblin& g,Material terrain,const Mesh* held) const{
     Vector4 eye;

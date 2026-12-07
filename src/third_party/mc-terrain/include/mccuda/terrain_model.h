@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -10,7 +11,7 @@ namespace mcc {
 
 enum class RuleType : uint8_t { Block, Sequence, Condition, Bandlands, OreVein };
 enum class CondType : uint8_t {
-    Biome, NoiseThreshold, VerticalGradient, YAbove, Water, Temperature, Steep, Not, Hole, AbovePreliminarySurface, StoneDepth,
+    Biome, NoiseThreshold, VerticalGradient, YAbove, Water, Temperature, Steep, Slope, Not, Hole, AbovePreliminarySurface, StoneDepth,
 };
 
 struct Condition {
@@ -70,9 +71,16 @@ struct TerrainModel {
     int root_rule = -1;
     int biome_eroded_badlands = -1, biome_frozen_ocean = -1, biome_deep_frozen_ocean = -1;
 
+    struct Placement {
+        int biome, weight;
+        std::vector<std::array<int,3>> bounds;
+    };
+    std::vector<std::vector<Placement>> placements;
+    unsigned regionRoll(int x,int z,int64_t seed) const;
+    int regionalBiome(int base,const int64_t* climate,unsigned roll) const;
     int block(const std::string& name) const;
 };
 
-TerrainModel load_terrain_model(const std::string& path);
+TerrainModel load_terrain_model(const std::string& path,const std::string& regions = {});
 
 }  // namespace mcc

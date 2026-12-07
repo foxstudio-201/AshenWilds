@@ -7,6 +7,7 @@ uniform float phase,day,power,flash,grade;
 uniform int waterspout;
 uniform vec3 fogColor;
 uniform vec2 fogRange;
+uniform vec2 cameraClip;
 float air(float d){return smoothstep(fogRange.x,fogRange.y,d);}
 uniform sampler2D terrainDepth;
 out vec4 finalColor;
@@ -30,7 +31,8 @@ vec4 funnelLight(){
     float near=max(0.,max(lo.x,max(lo.y,lo.z))),far=min(hi.x,min(hi.y,hi.z));
     if(readDepth!=0){
         float depth=texelFetch(terrainDepth,ivec2(gl_FragCoord.xy),0).r;
-        far=min(far,10./((1000.-999.99*depth)*max(dot(dir,forward),.01)));
+        float distance=cameraClip.x*cameraClip.y/(cameraClip.y-depth*(cameraClip.y-cameraClip.x));
+        far=min(far,distance/max(dot(dir,forward),.01));
     }
     if(far<=near)discard;
     float stepSize=(far-near)/48.,trans=1.;

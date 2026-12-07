@@ -1,7 +1,10 @@
+#include "render/ItemContact.h"
+#include "config.h"
 #include "world/Weather.h"
 #include "world/Atmosphere.h"
 #include "world/Ecology.h"
 #include "render/RealmView.h"
+#include "render/HorizonData.h"
 #include "render/HeldItemPose.h"
 #include "render/CutoutTexture.h"
 #include "render/TitleScene.h"
@@ -12,10 +15,12 @@
 #include "rlgl.h"
 #include "render/GraphicsCommands.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <span>
+#include <limits>
 #include <condition_variable>
 #include <deque>
 #include <thread>
@@ -145,6 +150,32 @@ FirstPersonPose firstPersonPose(Block type,float aspect,float time,Vector4 motio
     return {arm,authored?HeldItemPose(type,palm,PI,HeldView::FirstPerson):
         HeldItemPose(type,palm,PI,HeldView::FirstPerson,{MatrixIdentity(),false})};
 }
+constexpr float carriedBlockScale=.46f;
+Matrix carriedBlock(const TitleScene& renderer,Vector3 feet,float yaw,float scale=carriedBlockScale){
+    Matrix right{},left{};
+    renderer.TravelerGrip(feet,yaw,right,false);
+    renderer.TravelerGrip(feet,yaw,left,true);
+    Vector3 middle{(right.m12+left.m12)*.5f,(right.m13+left.m13)*.5f,(right.m14+left.m14)*.5f};
+    const auto centered=MatrixMultiply(MatrixTranslate(-.5f,-.68f,-.24f),MatrixScale(scale,scale,scale));
+    return MatrixMultiply(MatrixMultiply(centered,MatrixRotateY(PI-yaw)),MatrixTranslate(middle.x,middle.y,middle.z));
+}
+FirstPersonPose animatedHand(const TitleScene& renderer,Block item,bool left){
+    // Frame the same skinned arm and socket below the camera centre.
+    const float side=left?-1.f:1.f;
+    const float size=renderer.PlayerScale();
+    // A fixed camera-space framing per hand preserves the authored movement.
+    Matrix framing=MatrixMultiply(MatrixTranslate(-side*.34f,-.84f,0),
+        MatrixMultiply(MatrixRotateZ(-side*108.f*DEG2RAD),MatrixRotateX(28.f*DEG2RAD)));
+    framing=MatrixMultiply(framing,MatrixTranslate(side*.54f,-.26f,-.96f));
+    Matrix palm{};
+    renderer.TravelerGrip({},0,palm,left);
+    const Matrix blockFrame=MatrixMultiply(MatrixScale(.48f,.48f,.48f),MatrixTranslate(0,-1.145f,-1.28f));
+    Matrix model=MatrixMultiply(MatrixScale(size,size,size),MatrixRotateY(PI));
+    Matrix arm=MatrixMultiply(MatrixMultiply(model,MatrixTranslate(0,renderer.FootOffset(),0)),framing);
+    Matrix held=CarryBlock(item)?MatrixMultiply(carriedBlock(renderer,{},0,1.f),blockFrame):
+        MatrixMultiply(item==IronShortSword?renderer.SwordTransform({},0,left):HeldItemPose(item,palm,PI),framing);
+    return {arm,held};
+}
 float flameSize(Matrix pose){
     return .38f*Vector3Length({pose.m4,pose.m5,pose.m6});
 }
@@ -242,6 +273,24 @@ struct Batch {
             color.push_back(tint);tangent.push_back({0,0,0,1});
         }
     }
+    // Add a middle span so bending a two-triangle blade changes its silhouette.
+    static BlockModel bendableMesh(const BlockModel& mesh){
+        BlockModel result;
+        result.reserve(mesh.size()*4);
+        auto midpoint=[](BlockVertex a,BlockVertex b){
+            return BlockVertex{Vector3Lerp(a.position,b.position,.5f),
+                Vector3Normalize(Vector3Add(a.normal,b.normal)),Vector2Lerp(a.uv,b.uv,.5f)};
+        };
+        for(const auto& tri:mesh){
+            const auto& [a,b,c]=tri.vertices;
+            const auto ab=midpoint(a,b),bc=midpoint(b,c),ca=midpoint(c,a);
+            result.push_back({{a,ab,ca},tri.face,tri.material});
+            result.push_back({{ab,b,bc},tri.face,tri.material});
+            result.push_back({{ca,bc,c},tri.face,tri.material});
+            result.push_back({{ab,bc,ca},tri.face,tri.material});
+        }
+        return result;
+    }
     void FoliageCard(const BlockModel& card,int tile,bool leaf=false){
         if(card.empty())return;
         std::vector<Vector3> cardPoints;
@@ -256,7 +305,13 @@ struct Batch {
         const Vector3 origin{.5f,0,.5f};
         auto hinge=Vector3Add(origin,Vector3Scale(Vector3Add(cardPoints.front(),cardPoints[std::min<size_t>(1,cardPoints.size()-1)]),.5f));
         size_t start=tangent.size();
-        Plant(card,origin,tile,WHITE);
+        Plant(bendableMesh(card),origin,tile,WHITE);
+        // Distance from the attachment edge gives both root vertices zero bend.
+        const Vector3 axis=Vector3Normalize(Vector3Subtract(cardPoints[std::min<size_t>(1,cardPoints.size()-1)],cardPoints[0]));
+        auto reach=[&](Vector3 p){return Vector3Length(Vector3CrossProduct(Vector3Subtract(p,hinge),axis));};
+        float span=.001f;
+        for(size_t i=start;i<positions.size();++i)span=std::max(span,reach(positions[i]));
+        for(size_t i=start;i<positions.size();++i)color[i].a=static_cast<unsigned char>(255*reach(positions[i])/span);
         std::fill(tangent.begin()+start,tangent.end(),Vector4{hinge.x,hinge.y,hinge.z,-.5f});
     }
     void Timber(const BlockModel& mesh,Cell p,bool cap=true,bool base=true,Block log=Block::Wood){
@@ -274,6 +329,18 @@ struct Batch {
     Mesh Upload(){Mesh m{};if(positions.empty())return m;m.vertexCount=int(positions.size());m.triangleCount=m.vertexCount/3;
         m.vertices=static_cast<float*>(copy(positions));m.normals=static_cast<float*>(copy(normals));m.texcoords=static_cast<float*>(copy(tex));
         m.colors=static_cast<unsigned char*>(copy(color));m.tangents=static_cast<float*>(copy(tangent));UploadMesh(&m,false);return m;}
+    std::vector<float> RaySurface()const{
+        std::vector<float> triangles;
+        for(size_t i=0;i+2<positions.size();i+=3){
+            int tile=int(tex[i].x*4)+4*int(tex[i].y*32);
+            if(tangent[i].w<0||(tile>=7&&tile<=11)||tile==23||tile==24||(tile>=26&&tile<=36))continue;
+            for(size_t j=i;j<i+3;++j){
+                const auto p=positions[j];
+                triangles.insert(triangles.end(),{p.x,p.y,p.z});
+            }
+        }
+        return triangles;
+    }
     std::vector<TerrainRange> SurfaceRanges()const{
         std::vector<TerrainRange> ranges;
         if(positions.size()<192)return ranges;
@@ -321,9 +388,13 @@ struct MiningAssets {
         }
         for(const auto& tool:Tools){
             if(tool.id==DragonStaff||tool.id==KnappingHammer||tool.id==SmithingHammer)continue;
-            if(tool.id==StoneAxe||tool.id==WoodenClub){
+            if(tool.id==IronShortSword){
+                items[tool.id]=LoadItemMesh("assets/models/items/iron_short_sword.mesh",125);
+                for(auto& tri:items[tool.id])for(auto& v:tri.vertices)v.uv.x=(64.f+63.f*v.uv.x)/127.f;
+            }else if(tool.id==StoneAxe||tool.id==WoodenClub){
                 auto file=std::filesystem::path("assets/models/mobs/goblin")/(std::string(tool.model)+".mesh");
                 items[tool.id]=LoadItemMesh(file,tool.id==StoneAxe?124:125);
+                if(tool.id==WoodenClub)for(auto& tri:items[tool.id])for(auto& v:tri.vertices)v.uv.x*=63.f/127.f;
             }else items[tool.id]=load(tool.model);
         }
         {
@@ -610,23 +681,28 @@ float directLight(const VoxelWorld& w,const CaveLightField& field,Vector3 vertex
     }
     return total;
 }
-std::array<float,4> faceAmbientOcclusion(const VoxelWorld& w,Cell p,int face){
+template<class Occupied>
+float cornerOcclusion(Cell p,int face,int i,const Occupied& occupied){
     Cell a{},b{};
     if(face<2){a={1,0,0};b={0,0,1};}
     else if(face<4){a={1,0,0};b={0,1,0};}
     else {a={0,1,0};b={0,0,1};}
     const Cell normal=outward[face];
-    auto occupied=[&](Cell q){return VoxelWorld::Inside(q.x,q.y,q.z)&&BlocksLight(w.Get(q.x,q.y,q.z));};
+    auto c=cube[corners[face][i]];
+    int sa=(face<4?c.x:c.y)>.5f?1:-1,sb=(face<2?c.z:face<4?c.y:c.z)>.5f?1:-1;
+    Cell sideA{p.x+normal.x+a.x*sa,p.y+normal.y+a.y*sa,p.z+normal.z+a.z*sa};
+    Cell sideB{p.x+normal.x+b.x*sb,p.y+normal.y+b.y*sb,p.z+normal.z+b.z*sb};
+    Cell corner{sideA.x+b.x*sb,sideA.y+b.y*sb,sideA.z+b.z*sb};
+    int oa=occupied(sideA),ob=occupied(sideB),oc=occupied(corner);
+    int value=oa&&ob?0:3-oa-ob-oc;
+    return .76f+.24f*value/3.f;
+}
+float worldCornerOcclusion(const VoxelWorld& w,Cell p,int face,int corner){
+    return cornerOcclusion(p,face,corner,[&](Cell q){return VoxelWorld::Inside(q.x,q.y,q.z)&&BlocksLight(w.Get(q.x,q.y,q.z));});
+}
+std::array<float,4> faceAmbientOcclusion(const VoxelWorld& w,Cell p,int face){
     std::array<float,4> result{};
-    for(int i=0;i<4;++i){auto c=cube[corners[face][i]];
-        int sa=(face<4?c.x:c.y)>.5f?1:-1,sb=(face<2?c.z:face<4?c.y:c.z)>.5f?1:-1;
-        Cell sideA{p.x+normal.x+a.x*sa,p.y+normal.y+a.y*sa,p.z+normal.z+a.z*sa};
-        Cell sideB{p.x+normal.x+b.x*sb,p.y+normal.y+b.y*sb,p.z+normal.z+b.z*sb};
-        Cell corner{sideA.x+b.x*sb,sideA.y+b.y*sb,sideA.z+b.z*sb};
-        int oa=occupied(sideA),ob=occupied(sideB),oc=occupied(corner);
-        int value=oa&&ob?0:3-oa-ob-oc;
-        result[i]=.76f+.24f*value/3.f;
-    }
+    for(int i=0;i<4;++i)result[i]=worldCornerOcclusion(w,p,face,i);
     return result;
 }
 void litFace(Batch& batch,const VoxelWorld& w,const CaveLightField& field,Cell p,int face,int tile,bool local=false){
@@ -775,7 +851,12 @@ Matrix tumbleweedPose(const Tumbleweed& t){
     auto turn=MatrixRotate({VoxelWorld::WindZ,0,-VoxelWorld::WindX},t.roll);
     return MatrixMultiply(MatrixMultiply(MatrixTranslate(0,-.4f,0),turn),MatrixTranslate(t.x,t.y+.4f,t.z));
 }
-Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& oreGlow,std::vector<CanopyCell>& canopy,std::array<std::vector<Matrix>,PlantCount>& vegetation,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,3>& cacti,const DesertModels& desert,const std::optional<Cell>& shaking,std::vector<SceneryProp>* props=nullptr,Batch* moving=nullptr,std::span<const Cell> appearing={},std::map<Block,std::vector<Matrix>>* branches=nullptr){
+Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& oreGlow,std::vector<CanopyCell>& canopy,std::array<std::vector<Matrix>,PlantCount>& vegetation,const std::array<BlockModel,3+TreeLinkCount>& treeParts,const std::array<BlockModel,3>& cacti,const DesertModels& desert,const std::optional<Cell>& shaking,std::vector<SceneryProp>* props=nullptr,Batch* moving=nullptr,std::span<const Cell> appearing={},std::map<Block,std::vector<Matrix>>* branches=nullptr,TerrainDetail detail=TerrainDetail::Full){
+    const bool exterior=detail!=TerrainDetail::Full,horizon=detail>=TerrainDetail::Horizon;
+    const bool suspended=exterior&&w.recipe.terrain!=TerrainPreset::FloatingIslands&&w.SceneryHasSkyIslands();
+    // At long range, two-block leaf clusters approximate the original crown.
+    // Positions are aligned to world space, including at negative coordinates.
+    std::map<std::array<int,3>,Block> canopyClusters;
     for(auto& list:vegetation)list.clear();
     canopy.clear();
     std::unordered_map<VoxelWorld::KeyType,unsigned char> exposure;
@@ -789,7 +870,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
         }
         return it->second;
     };
-    Batch b;auto origin=w.ChunkOrigin(ch);int ox=origin.x,oz=origin.z;auto caveLight=caveLightField(w,ch);
+    Batch b;auto origin=w.ChunkOrigin(ch);int ox=origin.x,oz=origin.z;auto caveLight=exterior?CaveLightField{}:caveLightField(w,ch);
     constexpr int habitatSide=Chunk/4+2;
     std::array<Habitat,habitatSide*habitatSide> habitats;
     for(int z=0;z<habitatSide;++z)for(int x=0;x<habitatSide;++x)habitats[z*habitatSide+x]=w.At(ox+4*x,oz+4*z).habitat;
@@ -837,11 +918,25 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             return;
         }
         if(type==StoneFragments){
+            if(horizon)return;
             Vector3 pivot{p.x+.5f,float(p.y),p.z+.5f};
             bool cave=p.y<w.At(p.x,p.z).height;
             b.Fragments(FragmentForm(w.recipe.seed,p),p,cave?caveLightColor(caveLight,pivot):WHITE,cave);return;
         }
         auto hash=Hash(p.x,p.z,uint32_t(w.recipe.seed));float var=.94f+(hash%12)*.006f;
+        if(horizon&&(TreePart(type)||IsTrunk(type))){
+            for(int f=0;f<6;++f){
+                const auto d=outward[f];
+                const auto next=w.Get(p.x+d.x,p.y+d.y,p.z+d.z);
+                if(!TreePart(next)&&!IsTrunk(next)&&!IsCanopy(next))b.Face(p,f,tileFor(type,f),WHITE);
+            }
+            return;
+        }
+        if(horizon&&IsSlab(type)){
+            const Color tint=BuildingMaterial(type)==Block::Grass?biomeTint(pigment(p.x+.5f,p.z+.5f,false)):WHITE;
+            slabGeometry(b,type,p,tint,&w,appearing);
+            return;
+        }
         if(branches&&TreePart(type)){
             (*branches)[type].push_back(MatrixTranslate(float(p.x),float(p.y),float(p.z)));return;
         }
@@ -880,12 +975,17 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             return;
         }
         if(IsPlant(type)){
+            if(horizon)return;
             int kind=PlantIndex(type);
             auto transform=MatrixMultiply(MatrixTranslate(-.5f,0,-.5f),plantShape(type,hash));
             auto pose=MatrixMultiply(transform,MatrixTranslate(p.x+.5f,float(p.y),p.z+.5f));
             instanceTint(pose,pigment(p.x+.5f,p.z+.5f,false));vegetation[kind].push_back(pose);return;
         }
         if(IsCanopy(type)){
+            if(detail==TerrainDetail::DistantCanopy){
+                canopyClusters.try_emplace({p.x&~1,p.y&~1,p.z&~1},type);
+                return;
+            }
             const auto sides=exposedSides(p);
             if(!sides)return;
             const auto variation=Hash(p.x,p.z,uint32_t(p.y));
@@ -895,17 +995,18 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
                 return biomeTint(pigment(p.x+.5f,p.z+.5f,true),{(unsigned char)(value*.85f),(unsigned char)value,(unsigned char)(value*.84f),255});
             };
             const auto tint=tintFor(type);
-            canopy.push_back({p,type,tint,sides,static_cast<unsigned char>(variation&15)});
+            if(!horizon)canopy.push_back({p,type,tint,sides,static_cast<unsigned char>(variation&15)});
             for(int f=0;f<6;++f){
                 const bool outer=(sides&(1<<f))!=0;
                 auto d=outward[f];Cell q{p.x+d.x,p.y+d.y,p.z+d.z};
                 if(outer)b.Face(p,f,leafTile(type),tint);
                 else{
+                    if(horizon)continue;
                     auto inner=w.Get(q.x,q.y,q.z);
                     if(!IsCanopy(inner)||exposedSides(q))continue;
                     b.Face(q,f^1,leafTile(inner),tintFor(inner));
                 }
-                const Vector4 proxy{p.x+.5f,p.y+.5f,p.z+.5f,outer?-2.f:-3.f};
+                const Vector4 proxy{p.x+.5f,p.y+.5f,p.z+.5f,horizon?-4.f:outer?-2.f:-3.f};
                 std::fill(b.tangent.end()-6,b.tangent.end(),proxy);
             }
             return;
@@ -936,25 +1037,45 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             }}
     };
     const auto& extras=w.Extras(ch);
+    struct GroundTop {int height;Block material;};
+    std::array<GroundTop,Chunk*Chunk> tops{};
     for(int z=oz;z<oz+Chunk;++z)for(int x=ox;x<ox+Chunk;++x){
-        auto c=w.At(x,z);int low=c.height;
-        for(int f=2;f<6;++f){auto d=outward[f];int nx=x+d.x,nz=z+d.z;if(VoxelWorld::Inside(nx,0,nz))low=std::min(low,1+w.At(nx,nz).height);}
+        auto c=w.At(x,z);int low=suspended?w.MainlandHeight(x,z):c.height;
+        for(int f=2;f<6;++f){auto d=outward[f];int nx=x+d.x,nz=z+d.z;if(VoxelWorld::Inside(nx,0,nz))low=std::min(low,1+(suspended?w.MainlandHeight(nx,nz):w.At(nx,nz).height));}
+        // Beyond the foliage detail radius merge coplanar natural ground.
+        // Preserve cliffs, shoreline heights and the silhouettes of individual trees.
+        if(horizon){
+            const auto ground=w.Get(x,c.height,z),above=w.Get(x,c.height+1,z);
+            if((ground==Block::Grass||ground==Block::Stone||ground==Block::Sand||ground==Block::Soil||ground==Block::Snow)
+               &&low==c.height&&!IsSolid(above)&&!extras.contains(VoxelWorld::Key(x,c.height,z))){
+                // A top-only quad is valid only when all four sides are buried.
+                bool buried=true;
+                for(int f=2;f<6;++f){auto d=outward[f];if(!BlocksLight(w.Get(x+d.x,c.height,z+d.z))){buried=false;break;}}
+                if(buried){
+                    tops[(z-oz)*Chunk+x-ox]={c.height,ground};
+                    if(IsSlab(above)||IsPlant(above))block({x,c.height+1,z});
+                    continue;
+                }
+            }
+        }
         auto caveFace=[&](int y,int f){
             Cell faceCell{x,y,z};
-            if((shaking&&faceCell==*shaking)||y>=low||y<=Bottom||extras.contains(VoxelWorld::Key(x,y,z)))return;
+            if((exterior&&y<low-8)||(shaking&&faceCell==*shaking)||y>=low||y<=Bottom||extras.contains(VoxelWorld::Key(x,y,z)))return;
             Block material=meshedBlock(w,faceCell,appearing);if(!IsSolid(material)||BuildingMaterial(material)==CrystalIce)return;
             auto d=outward[f];if(BlocksLight(meshedBlock(w,{x+d.x,y+d.y,z+d.z},appearing)))return;
             litFace(b,w,caveLight,faceCell,f,tileFor(material,f));
             crystals(b,faceCell,material,f,true);
         };
         const auto& own=w.CavesAt(x,z);
+        const int caveBottom=exterior?low-8:Bottom;
         for(auto span:own){
+            if(span.top<caveBottom)continue;
             caveFace(span.bottom-1,0);caveFace(span.top+1,1);
             if(span.bottom<low&&!extras.contains(VoxelWorld::Key(x,span.bottom,z))&&w.Get(x,span.bottom,z)==StoneFragments)block({x,span.bottom,z});
         }
         for(int f=2;f<6;++f){auto d=outward[f];
             for(auto span:w.CavesAt(x+d.x,z+d.z)){
-                int y=span.bottom,end=std::min<int>(span.top,low-1);
+                int y=std::max<int>(span.bottom,caveBottom),end=std::min<int>(span.top,low-1);
                 for(auto hole:own){
                     if(y>end||hole.bottom>end)break;
                     for(;y<hole.bottom&&y<=end;++y)caveFace(y,f);
@@ -969,8 +1090,49 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
             if(IsPlant(above)||IsSlab(above)||above==StoneFragments)block({x,c.height+1,z});
         }
     }
+    if(horizon)for(int z=0;z<Chunk;++z)for(int x=0;x<Chunk;++x){
+        auto [height,material]=tops[z*Chunk+x];
+        if(material==Block::Air)continue;
+        auto same=[&](int i,int j){auto cell=tops[j*Chunk+i];return cell.height==height&&cell.material==material;};
+        int width=1,depth=1;
+        while(width<4&&x+width<Chunk&&same(x+width,z))++width;
+        while(depth<4&&z+depth<Chunk){
+            int i=0;while(i<width&&same(x+i,z+depth))++i;
+            if(i<width)break;
+            ++depth;
+        }
+        for(int j=0;j<depth;++j)for(int i=0;i<width;++i)tops[(z+j)*Chunk+x+i].material=Block::Air;
+        const float x0=float(ox+x),z0=float(oz+z),y=float(height+1);
+        std::array<Vector3,4> points{{{x0,y,z0},{x0,y,z0+depth},{x0+width,y,z0+depth},{x0+width,y,z0}}};
+        std::array<Color,4> colors;colors.fill(WHITE);
+        if(material==Block::Grass)for(size_t i=0;i<points.size();++i)colors[i]=biomeTint(pigment(points[i].x,points[i].z,false));
+        std::array<float,4> ao;
+        for(int k=0;k<4;++k){
+            const auto v=cube[corners[0][k]];
+            ao[k]=worldCornerOcclusion(w,{ox+x+(v.x?width-1:0),height,oz+z+(v.z?depth-1:0)},0,k);
+        }
+        b.QuadColored(points,tileFor(material,0),colors,false,ao);
+        if(width>1||depth>1)for(auto it=b.tangent.end()-6;it!=b.tangent.end();++it)*it={1.f-it->w,0,0,-6};
+    }
     for(auto k:extras)block(VoxelWorld::Decode(k));
+    for(const auto& [base,species]:canopyClusters){
+        const auto [x,y,z]=base;
+        const Color green=biomeTint(pigment(x+1.f,z+1.f,true),{179,211,177,255});
+        const Color tint=species==ForestPiece(TreeSpecies::Cherry,1)?Color{212,199,212,255}:green;
+        for(int f=0;f<6;++f){
+            const auto step=outward[f];
+            if(canopyClusters.contains({x+2*step.x,y+2*step.y,z+2*step.z}))continue;
+            std::array<Vector3,4> points;
+            for(int j=0;j<4;++j){
+                const auto corner=cube[corners[f][j]];
+                points[j]={x+2*corner.x,y+2*corner.y,z+2*corner.z};
+            }
+            b.Quad(points,leafTile(species),tint);
+            std::fill(b.tangent.end()-6,b.tangent.end(),Vector4{x+1.f,y+1.f,z+1.f,-4.f});
+        }
+    }
     for(Cell p:w.FluidFaces(ch,true)){
+        if(exterior&&p.y<w.MainlandHeight(p.x,p.z)-8)continue;
         float height=w.LavaHeight(p);if(height<=0)continue;
         for(int f:{0,2,3,4,5}){
             auto d=outward[f];Cell q{p.x+d.x,p.y+d.y,p.z+d.z};
@@ -1002,7 +1164,7 @@ Batch landGeometry(const VoxelWorld& w,int ch,Batch& glass,MineralGlowField& ore
     if(moving&&shaking)bakeRadiance(*moving,caveLight,{float(shaking->x),float(shaking->y),float(shaking->z)});
     return b;
 }
-Batch waterGeometry(const VoxelWorld& w,int ch,ReflectiveSurfaces* surfaceAreas=nullptr,std::span<const Cell> appearing={}){Batch b;
+Batch waterGeometry(const VoxelWorld& w,int ch,ReflectiveSurfaces* surfaceAreas=nullptr,std::span<const Cell> appearing={},bool exterior=false){Batch b;
     for(Cell p:w.ReflectiveIceCells(ch)){
         Block ice=meshedBlock(w,p,appearing);
         if(ice==Block::Air)continue;
@@ -1042,22 +1204,36 @@ Batch waterGeometry(const VoxelWorld& w,int ch,ReflectiveSurfaces* surfaceAreas=
             }
         }
     }
-    for(Cell p:w.FluidFaces(ch)){float h=w.WaterHeight(p.x,p.y,p.z);
+    // Water samples waves in world coordinates. Adjacent coplanar cells can
+    // share one quad without stretching the texture or losing a shoreline.
+    static_assert(Chunk<=32);
+    std::map<float,std::array<uint32_t,Chunk>> planes;
+    const Cell origin=w.ChunkOrigin(ch);
+    for(Cell p:w.FluidFaces(ch)){
+        if(exterior&&p.y<w.MainlandHeight(p.x,p.z)-8)continue;
+        float h=w.WaterHeight(p.x,p.y,p.z);
         const bool falls=w.recipe.terrain==TerrainPreset::FloatingIslands&&w.Current(p.x,p.y,p.z)[1]<-.5f;
         if(h>0&&!w.Water(p.x,p.y+1,p.z)&&!IsSolid(meshedBlock(w,{p.x,p.y+1,p.z},appearing))){
-            b.Face(p,0,16,WHITE,h,0.f,faceAmbientOcclusion(w,p,0));
+            planes[p.y+h][p.z-origin.z]|=1u<<(p.x-origin.x);
             if(surfaceAreas)(*surfaceAreas)[p.y+h].water+=4;
         }
         for(int f=2;f<6;++f){auto d=outward[f];float side=w.WaterHeight(p.x+d.x,p.y,p.z+d.z);
             if(side<h&&!IsSolid(meshedBlock(w,{p.x+d.x,p.y,p.z+d.z},appearing)))b.Face(p,f,falls?17:16,WHITE,h,side,faceAmbientOcclusion(w,p,f));}
-    }return b;
+    }
+    for(auto& [y,rows]:planes)for(int z=0;z<Chunk;++z)while(rows[z]){
+        const int x=std::countr_zero(rows[z]),width=std::countr_one(rows[z]>>x);
+        const uint32_t mask=(~0u>>(32-width))<<x;
+        int end=z+1;
+        while(end<Chunk&&(rows[end]&mask)==mask)++end;
+        for(int row=z;row<end;++row)rows[row]&=~mask;
+        const float x0=float(origin.x+x),x1=x0+width,z0=float(origin.z+z),z1=float(origin.z+end);
+        b.Quad({Vector3{x0,y,z0},{x0,y,z1},{x1,y,z1},{x1,y,z0}},16,WHITE);
+    }
+    return b;
 }
 void scalar(Shader s,const char* name,float n){SetShaderValue(s,GetShaderLocation(s,name),&n,SHADER_UNIFORM_FLOAT);}
 void integer(Shader s,const char* name,int n){SetShaderValue(s,GetShaderLocation(s,name),&n,SHADER_UNIFORM_INT);}
-void background(Shader s,int w,int h){
-    Vector2 size{float(w),float(h)};SetShaderValue(s,GetShaderLocation(s,"resolution"),&size,SHADER_UNIFORM_VEC2);
-    BeginShaderMode(s);DrawRectangle(0,0,w,h,WHITE);EndShaderMode();
-}
+
 }
 void RealmView::DrawItem(Block item,Rectangle box) const {
     if(IsGear(item)){DrawInventoryIcon(int(item)-512,box);return;}
@@ -1372,7 +1548,9 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
             int kind=PlantIndex(item);
             if(PlantModels[kind].authoredHeight>0){
                 for(const auto& card:foliageCards(plants[kind]))batch.FoliageCard(card,plantTile(item));
-            }else batch.Plant(plants[kind],{.5f,0,.5f},plantTile(item),WHITE);
+            }else if(item==Block::Flower||item==Block::Fern)
+                batch.Plant(Batch::bendableMesh(plants[kind]),{.5f,0,.5f},plantTile(item),WHITE);
+            else batch.Plant(plants[kind],{.5f,0,.5f},plantTile(item),WHITE);
         }
         else if(IsCanopy(item))batch.Plant(leafModel,{.5f,0,.5f},leafTile(item),WHITE);
         else for(int f=0;f<6;++f)batch.Face({},f,item==Block::Water?16:tileFor(item,f),WHITE,item==Block::Water?8.f/9.f:1.f);
@@ -1385,6 +1563,7 @@ void RealmView::Initialize(const BlockModel& leafModel,const std::array<BlockMod
     if(!catalog.empty())exportHeldCatalog(catalog,held_,dragonSpear_);
     cosmic_=LoadShader(nullptr,"shaders/genesis.fs");
     starlight_=starSprite();
+    descentArt_=LoadTexture("assets/ui/soul_descent.png");SetTextureFilter(descentArt_,TEXTURE_FILTER_BILINEAR);
     plasmaEffects_.Load();
     forgeEffects_.Load();
     weatherShader_=LoadShader("shaders/weather.vs","shaders/weather.fs");
@@ -1406,6 +1585,7 @@ void RealmView::Reset(){
     for(auto& ranges:landRanges_)ranges.clear();
     for(auto& field:oreGlow_)field.Clear();
     dropGlow_.Clear();dropGlowSources_.clear();
+    for(auto& triangles:raySurfaces_)triangles={};
     weather_.Reset();ClearMapCache();ClearScenery();if(miningMesh_.vaoId)UnloadMesh(miningMesh_);miningMesh_={};shaking_.reset();chips_.clear();placements_.clear();++rayRevision_;flowAge_=-1;waterBends_={};for(auto& group:vegetation_)for(auto& list:group)list.clear();for(auto* array:{&land_,&water_,&glass_})for(auto& m:*array){if(m.vaoId)UnloadMesh(m);m={};}}
 void RealmView::Release(){Reset();dragonRenderer_.Clear();plasmaEffects_.Release();forgeEffects_.Release();goblinRenderer_.Release();fishRenderer_.Release();if(frame_.id)UnloadRenderTexture(frame_);frame_={};if(!atlas_.id)return;
     for(auto& card:leafCards_)for(auto& mesh:card.species)UnloadMesh(mesh);
@@ -1420,7 +1600,6 @@ void RealmView::Release(){Reset();dragonRenderer_.Clear();plasmaEffects_.Release
     UnloadMesh(reinSegment_);reinSegment_={};
     dragonSpear_.Release();
     UnloadShader(weatherShader_);
-    for(auto& arm:viewArms_){for(auto& part:arm)UnloadMesh(part.first);arm.clear();}
 
     if(mapBlurPass_.id)UnloadRenderTexture(mapBlurPass_);mapBlurPass_={};
     if(backdropBlur_.id)UnloadShader(backdropBlur_);backdropBlur_={};
@@ -1428,8 +1607,9 @@ void RealmView::Release(){Reset();dragonRenderer_.Clear();plasmaEffects_.Release
     for(auto m:{kilnWood_,furnaceDoor_,furnaceGlass_})if(m.vaoId)UnloadMesh(m);
     kilnWood_=furnaceDoor_=furnaceGlass_={};if(tumbleweedMesh_.vaoId)UnloadMesh(tumbleweedMesh_);
     MemFree(handMaterial_.maps);UnloadShader(handShader_);
-    system_.Release();UnloadTexture(starlight_);UnloadTexture(wounds_);UnloadTexture(gearIcons_);UnloadTexture(atlas_);atlas_={};MemFree(terrain_.maps);UnloadShader(cosmic_);}
-int RealmView::Build(VoxelWorld& w,int budget){
+    system_.Release();UnloadTexture(descentArt_);UnloadTexture(starlight_);UnloadTexture(wounds_);UnloadTexture(gearIcons_);UnloadTexture(atlas_);atlas_={};MemFree(terrain_.maps);UnloadShader(cosmic_);}
+int RealmView::Build(VoxelWorld& w,int budget,bool streaming){
+    if(streaming)return StreamMeshes(w,budget);
     budget=std::max(budget,int(w.felledChunks.size()));
     for(int i=0;i<budget&&(!w.dirty.empty()||!w.waterDirty.empty());++i){
         bool wet=w.dirty.empty();auto& set=wet?w.waterDirty:w.dirty;int ch=*set.begin();
@@ -1445,6 +1625,22 @@ int RealmView::Build(VoxelWorld& w,int budget){
     }
     return int(w.dirty.size()+w.waterDirty.size());
 }
+void RealmView::RelocateLand(const VoxelWorld& w,int ch){
+    auto& m=land_[ch];
+    ++rayRevision_;
+    if(m.vaoId&&meshOrigins_[ch]!=w.ChunkOrigin(ch)&&farChunks_>0){
+        auto old=meshOrigins_[ch];auto& patch=distant_[{old.x/Chunk,old.z/Chunk}];
+        if(patch.mesh.vaoId)UnloadMesh(patch.mesh);if(patch.water.vaoId)UnloadMesh(patch.water);if(patch.glass.vaoId)UnloadMesh(patch.glass);
+        patch.oreGlow.Clear();patch={};patch.oreGlow=oreGlow_[ch];oreGlow_[ch]={};patch.bounds=landBounds_[ch];patch.bounds.max.y+=2;patch.mesh=m;m={};patch.glass=glass_[ch];glass_[ch]={};
+        patch.lightVersion=meshLightVersions_[ch];
+        patch.plants=std::move(vegetation_[ch]);
+        patch.canopy=std::move(canopies_[ch]);
+        patch.trees=std::move(branches_[ch]);
+        patch.ranges=std::move(landRanges_[ch]);
+        if(waterOrigins_[ch]==old){patch.water=water_[ch];water_[ch]={};patch.surfaceAreas=std::move(surfaceAreas_[ch]);}
+    }
+    if(!m.vaoId||meshOrigins_[ch]!=w.ChunkOrigin(ch)){++residentRevision_;meshOrigins_[ch]=w.ChunkOrigin(ch);}
+}
 void RealmView::BuildChunk(VoxelWorld& w,int ch,bool wet){
     (wet?w.waterDirty:w.dirty).erase(ch);
     if(!wet){w.lightingDirty.erase(ch);w.felledChunks.erase(ch);}
@@ -1459,19 +1655,7 @@ void RealmView::BuildChunk(VoxelWorld& w,int ch,bool wet){
     }
     if(wet)waterOrigins_[ch]=w.ChunkOrigin(ch);
     if(!wet){
-        ++rayRevision_;
-        if(m.vaoId&&meshOrigins_[ch]!=w.ChunkOrigin(ch)&&farChunks_>0){
-            auto old=meshOrigins_[ch];auto& patch=distant_[{old.x/Chunk,old.z/Chunk}];
-            if(patch.mesh.vaoId)UnloadMesh(patch.mesh);if(patch.water.vaoId)UnloadMesh(patch.water);if(patch.glass.vaoId)UnloadMesh(patch.glass);
-            patch.oreGlow.Clear();patch={};patch.oreGlow=oreGlow_[ch];oreGlow_[ch]={};patch.bounds=landBounds_[ch];patch.bounds.max.y+=2;patch.mesh=m;m={};patch.glass=glass_[ch];glass_[ch]={};
-            patch.lightVersion=meshLightVersions_[ch];
-            patch.plants=std::move(vegetation_[ch]);
-            patch.canopy=std::move(canopies_[ch]);
-            patch.trees=std::move(branches_[ch]);
-            patch.ranges=std::move(landRanges_[ch]);
-            if(waterOrigins_[ch]==old){patch.water=water_[ch];water_[ch]={};patch.surfaceAreas=std::move(surfaceAreas_[ch]);}
-        }
-        if(!m.vaoId||meshOrigins_[ch]!=w.ChunkOrigin(ch)){++residentRevision_;meshOrigins_[ch]=w.ChunkOrigin(ch);}
+        RelocateLand(w,ch);
     }
     if(m.vaoId)UnloadMesh(m);
     if(wet){
@@ -1484,7 +1668,7 @@ void RealmView::BuildChunk(VoxelWorld& w,int ch,bool wet){
         Batch moving,glass;MineralGlowField mineralLight;
         branches_[ch].clear();
         auto land=landGeometry(w,ch,glass,mineralLight,canopies_[ch],vegetation_[ch],treeParts_,cacti_,desert_,shaking_,nullptr,target?&moving:nullptr,appearing,&branches_[ch]);
-        landRanges_[ch]=land.SurfaceRanges();m=land.Upload();
+        landRanges_[ch]=land.SurfaceRanges();raySurfaces_[ch]=land.RaySurface();m=land.Upload();
         if(glass_[ch].vaoId)UnloadMesh(glass_[ch]);
         glass_[ch]=glass.Upload();oreGlow_[ch].Upload(mineralLight);
         if(target){
@@ -1528,6 +1712,7 @@ Camera3D RealmView::Camera(const Traveler& p) const{
     return {eye,Vector3Add(eye,Vector3Scale(dir,64.f)),Vector3RotateByAxisAngle(up,dir,-cameraBank_),viewFov_,CAMERA_PERSPECTIVE};
 }
 void RealmView::EnterView(float yaw){
+    swingRemaining_=0;airborne_=lastRunning_=false;runJump_=0;
     hammerKickAge_=1.f;
     footsteps_.Reset();third_=orbiting_=false;distance_=orbitYaw_=orbitPitch_=poseTime_=0;bodyYaw_=yaw;
     eyeOffset_.reset();ride_.reset();cameraBank_=0;viewFov_=normalFov;releaseTime_=idleTime_=0;placedSlot_=-1;placedItem_=Block::Air;
@@ -1723,7 +1908,7 @@ void RealmView::ApplyFoliageBend(Matrix& pose,const FoliageBend& bend){
     pose.m15=float(2+pack(bend.tilt.x)+1024*pack(bend.tilt.y));
 }
 void RealmView::StepTraveler(TitleScene& renderer,VoxelWorld& w,const PlayerMotion& motion,const MoveInput& input,
-                             BlockGesture gesture,Block usedItem,float dt){
+                             BlockGesture gesture,Block usedItem,float dt,bool guard){
     hammerKickAge_=std::min(1.f,hammerKickAge_+dt);
     const auto& p=w.player;
     StepFoliage(w,dt);
@@ -1737,30 +1922,29 @@ void RealmView::StepTraveler(TitleScene& renderer,VoxelWorld& w,const PlayerMoti
         bodyYaw_+=std::remainder(p.yaw+offset-bodyYaw_,2*PI)*(1.f-std::exp(-9.f*dt));
     }
     bodyYaw_=std::remainder(bodyYaw_,2*PI);poseTime_+=dt;
+    const bool right=p.belt[p.selected].amount>0;
+    const bool left=p.Offhand().amount>0&&(!right||(!CarryBlock(p.belt[p.selected].type)&&!CarryBlock(p.Offhand().type)));
+    const bool carry=CarryBlock(p.belt[p.selected].type)||(!right&&CarryBlock(p.Offhand().type));
+    const char* upper=carry?"BlockCarry":p.stance==Stance::Crouching?(speed>.3f?"SwordCrouchWalk":"SwordCrouch"):"SwordIdle";
     const char* clip="Idle";
-    if(auto d=w.Mount()){
-        clip="Mounted";bodyYaw_=-d->yaw;
-    }else if(p.flying||atmosphere::spaceFraction(p.y)>=.99f){
-        if(input.jump!=input.sneak)clip=input.jump?"FlyUp":"FlyDown";
-        else if(speed<=.45f)clip="FlyIdle";
-        else if(std::abs(input.side)>std::abs(input.forward))clip=input.side<0?"FlyLeft":"FlyRight";
-        else clip=input.forward<-.1f?"FlyBackward":"Fly";
-    }
+    if(auto mount=w.Mount()){clip="Mounted";bodyYaw_=-mount->yaw;}
     else if(motion.Swimming()!=WaterMotion::Dry){
-        switch(motion.Swimming()){
-            case WaterMotion::Dive: clip="DiveDown";break;
-            case WaterMotion::Fast: clip="SwimFast";break;
-            case WaterMotion::Slow: clip=input.jump?"SwimUp":input.forward<-.1f?"SwimBack":"SwimSlow";break;
-            default: clip="TreadWater";break;
-        }
-    }else if(!motion.Grounded()&&!PlayerMotion::Underwater(w,p.x,p.y+.09f,p.z)&&!PlayerMotion::InLava(w,p.x,p.y+.09f,p.z))clip=motion.VerticalSpeed()>0?"Jump":"Fall";
-    else if(p.stance==Stance::Crouching)clip=speed>.3f?"CrouchWalk":"Crouch";
-    else if(motion.Sprinting()&&speed>.35f)clip="RunForward";
-    else if(speed>.35f)clip=input.forward<-.1f?"WalkBackward":"WalkForward";
-    if(std::string_view(clip)=="Idle" && gesture==BlockGesture::None){
-        idleTime_=std::fmod(idleTime_+dt,14.f);
-        if(idleTime_>=10.f)clip="Idle_LookAround";
-    }else idleTime_=0;
+        clip=motion.Swimming()==WaterMotion::Tread?"SwimIdle":
+             motion.Swimming()==WaterMotion::Fast?"SwimFreestyle":"SwimBreaststroke";
+    }else if(!motion.Grounded()&&!p.flying){
+        if(!airborne_)runJump_=lastRunning_&&motion.VerticalSpeed()>0?(leftFootAhead_?2:1):0;
+        clip=runJump_==1?"RunJump1":runJump_==2?"RunJump2":motion.VerticalSpeed()>0?"Jump":"Fall";
+    }else if(p.stance==Stance::Crouching)clip=speed>.3f?"CrouchWalk":"CrouchIdle";
+    else if(motion.Sprinting()&&speed>.35f)clip="Run";
+    else if(speed>.35f)clip="Walk";
+    if(guard)upper=right?(left?"SwordGuardDual":"SwordGuardRight"):
+        left?"SwordGuardLeft":(input.sneak?"UnarmedGuardLeft":"UnarmedGuardRight");
+    airborne_=!motion.Grounded();
+    if(!airborne_){
+        lastRunning_=motion.Sprinting()&&speed>.35f;
+        auto soles=renderer.FeetOnGround({},0);
+        leftFootAhead_=soles[0].point.z<soles[1].point.z;
+    }
     releaseTime_=std::max(0.f,releaseTime_-dt);
     if(gesture!=BlockGesture::None){
         releaseTime_=gesture==BlockGesture::Place?.17f:0;
@@ -1772,8 +1956,26 @@ void RealmView::StepTraveler(TitleScene& renderer,VoxelWorld& w,const PlayerMoti
         bodyYaw_+=std::remainder(p.yaw-bodyYaw_,2*PI)*(1.f-std::exp(-10.f*dt));
         hand=Vector3Subtract(Vector3Transform({.5f,.14f,.5f},forgeHammerPose(p,bodyYaw_)),{p.x,p.y,p.z});
     }
-    renderer.PoseTraveler(clip,gesture,poseTime_,dt,bodyYaw_,std::remainder(p.yaw-bodyYaw_,2*PI),p.pitch,p.belt[p.selected].amount>0||(releaseTime_>0&&placedSlot_==p.selected),p.Offhand().amount>0,
-        motion.Grounded()&&!p.flying&&!w.mountedDragon&&motion.Swimming()==WaterMotion::Dry?&w:nullptr,forging?&hand:nullptr);
+    bool slash=gesture==BlockGesture::SlashLeft||gesture==BlockGesture::SlashRight;
+    if(slash||(gesture==BlockGesture::Break&&usedItem!=Block::Air)){
+        swingLeft_=gesture==BlockGesture::SlashLeft;hitThisSwing_=false;
+        swingItem_=slash?IronShortSword:usedItem;
+        const auto* tool=ToolFor(swingItem_);
+        swingRemaining_=tool?1.f/tool->attacksPerSecond:.42f;
+    }
+    if(guard||w.mountedDragon||(swingLeft_?p.Offhand().type:p.belt[p.selected].type)!=swingItem_)swingRemaining_=0;
+    const int samples=swingRemaining_>0?std::max(1,int(std::ceil(dt*120.f))):1;
+    for(int step=0;step<samples;++step){
+        const float delta=dt/samples;
+        renderer.PoseTraveler(clip,step==0?gesture:BlockGesture::None,poseTime_,delta,bodyYaw_,
+            std::remainder(p.yaw-bodyYaw_,2*PI),p.pitch,p.belt[p.selected].amount>0||(releaseTime_>0&&placedSlot_==p.selected),left,
+            motion.Grounded()&&!p.flying&&!w.mountedDragon&&motion.Swimming()==WaterMotion::Dry?&w:nullptr,forging?&hand:nullptr,gesture==BlockGesture::Break&&ToolFor(usedItem)?ToolFor(usedItem)->attacksPerSecond:0.f,upper);
+        if(swingRemaining_>0&&!hitThisSwing_&&ItemTouchesMob(renderer,w,swingItem_,swingLeft_)){
+            hitThisSwing_=true;
+            if(w.recipe.mode!=Mode::Creative&&ToolFor(swingItem_))w.player.Slot(swingLeft_?OffhandSlot:p.selected).Wear();
+        }
+        swingRemaining_=std::max(0.f,swingRemaining_-delta);
+    }
     const bool running=w.mountedDragon?w.riderInput.fast&&w.riderInput.forward>.2f:motion.Sprinting()&&speed>.35f&&!p.flying&&motion.Swimming()==WaterMotion::Dry&&p.stance==Stance::Standing;
     UpdatePlayerCamera(renderer,w,running,dt);
     if(ride_){
@@ -1885,6 +2087,30 @@ void RealmView::DrawSelection(const VoxelWorld& w,const Camera3D& camera,Cell ce
     for(auto it=points.rbegin()+1;it!=points.rend();++it)append(*it,start);
     for(size_t i=1;i<rim.size();++i)
         DrawLine3D(Vector3MoveTowards(rim[i-1].world,camera.position,.009f),Vector3MoveTowards(rim[i].world,camera.position,.009f),ink);
+}
+bool RealmView::ItemTouchesMob(const TitleScene& renderer,VoxelWorld& w,Block item,bool left) const{
+    const auto& p=w.player;
+    Vector3 feet{p.x,p.y,p.z},eye{p.x,p.y+p.Eye(),p.z};
+    Matrix grip{};
+    if(!renderer.TravelerGrip(feet,bodyYaw_,grip,left))return false;
+    const auto shape=CarryBlock(item)?carriedBlock(renderer,feet,bodyYaw_):item==IronShortSword?renderer.SwordTransform(feet,bodyYaw_,left):HeldItemPose(item,grip,PI-bodyYaw_);
+    const Mesh& mesh=item==DragonStaff?*dragonSpear_.RestMeshes()[0]:held_[int(item)];
+    std::optional<ItemContact> geometry;
+    const auto center=Vector3Transform({},shape);
+    auto near=[&](Vector3 point,float radius){
+        float extent=2.f+radius;
+        if(Vector3DistanceSqr(center,point)>extent*extent)return false;
+        if(!w.ClearDropPath({eye.x,eye.y,eye.z},{center.x,center.y,center.z}))return false;
+        if(!geometry)geometry.emplace(mesh,shape);
+        return true;
+    };
+    for(auto& g:w.goblins)if(g.health>0&&near({g.x,g.y+.75f,g.z},1.4f)&&
+        goblinRenderer_.Touches(g,*geometry))return w.StrikeGoblin(g.id,item);
+    for(auto& f:w.fish)if(f.health>0&&near({f.x,f.y,f.z},1.5f*f.Growth())&&
+        fishRenderer_.Touches(f,*geometry))return w.StrikeFish(f.id,item);
+    for(auto& d:w.dragons)if(d.health>0&&near({d.x,d.y,d.z},d.BodyHeight()+d.BodyRadius()*3)&&
+        dragonRenderer_.Touches(d,*geometry))return w.StrikeDragon(d.id,item);
+    return false;
 }
 std::optional<CreatureAim> RealmView::AimedCreature(const VoxelWorld& w,float reach,bool includeAnimals) const{
     auto cam=Follow(w);
@@ -2197,11 +2423,17 @@ bool visible(const BoundingBox& b,const Frustum& frustum,float margin=0){
     return true;
 }
 }
+struct TerrainVertex {Vector3 position,normal;Vector2 uv;Color color;Vector4 tangent;};
 struct SceneryGeometry {
     Batch solid,water,glass;
+    std::vector<TerrainVertex> packedLand,packedWater;
+    std::vector<float> raySurface;
+    BoundingBox waterBounds{};
     MineralGlowField oreGlow;
     ReflectiveSurfaces surfaceAreas;
     std::shared_ptr<SurfaceSheet> survey;
+    std::array<Color,Chunk*Chunk> painting;
+    unsigned paintingDay=0;
     std::array<std::vector<Matrix>,PlantCount> plants;
     std::vector<CanopyCell> canopy;
     std::vector<TerrainRange> ranges;
@@ -2210,18 +2442,63 @@ struct SceneryGeometry {
     void Measure(){
         for(auto p:solid.positions){low=std::min(low,p.y);high=std::max(high,p.y);}
         for(auto p:water.positions){low=std::min(low,p.y);high=std::max(high,p.y);}
-        for(const auto& [type,poses]:trees)for(const auto& pose:poses)high=std::max(high,pose.m13+2.f);
+        for(const auto& [type,poses]:trees)for(const auto& pose:poses){
+            low=std::min(low,pose.m13);high=std::max(high,pose.m13+2.f);
+        }
+    }
+};
+class HorizonColumns {
+    using Key=VoxelWorld::ChunkPos;
+    std::mutex mutex_;
+    std::map<Key,std::shared_future<std::shared_ptr<LodChunk>>> chunks_;
+    std::deque<Key> order_;
+public:
+    const std::filesystem::path directory;
+    std::atomic_uint diskHits{0},written{0};
+    explicit HorizonColumns(std::filesystem::path path):directory(std::move(path)){}
+    std::shared_ptr<LodChunk> get(const VoxelWorld& world,Key key){
+        const bool natural=!world.Explored(key.first*Chunk,key.second*Chunk)&&world.Extras(key).empty();
+        if(!natural)return world.ScenerySnapshot(key).MakeLodChunk();
+        std::promise<std::shared_ptr<LodChunk>> producer;
+        {
+            std::unique_lock lock(mutex_);
+            if(auto it=chunks_.find(key);it!=chunks_.end()){
+                auto result=it->second;lock.unlock();return result.get();
+            }
+            chunks_.emplace(key,producer.get_future().share());
+        }
+        try{
+            auto data=world.ScenerySnapshot(key).MakeLodChunk();
+            producer.set_value(data);
+            std::lock_guard lock(mutex_);
+            order_.push_back(key);
+            if(order_.size()>3072){chunks_.erase(order_.front());order_.pop_front();}
+            return data;
+        }catch(...){
+            producer.set_exception(std::current_exception());
+            std::lock_guard lock(mutex_);chunks_.erase(key);throw;
+        }
     }
 };
 namespace {
-std::shared_ptr<SceneryGeometry> bakeScenery(VoxelWorld snapshot){
+void packTerrain(Batch& batch,std::vector<TerrainVertex>& out){
+    out.reserve(batch.positions.size());
+    for(size_t i=0;i<batch.positions.size();++i)
+        out.push_back({batch.positions[i],batch.normals[i],batch.tex[i],batch.color[i],batch.tangent[i]});
+    auto indices=std::move(batch.indices);
+    batch={};
+    batch.indices=std::move(indices);
+}
+std::shared_ptr<SceneryGeometry> bakeScenery(VoxelWorld snapshot,TerrainDetail detail){
     auto result=std::make_shared<SceneryGeometry>();
+    if(detail!=TerrainDetail::Full&&snapshot.SceneryHasSkyIslands())detail=snapshot.recipe.terrain==TerrainPreset::FloatingIslands?TerrainDetail::Full:TerrainDetail::Surface;
+    else if(detail>=TerrainDetail::Horizon&&snapshot.HasSceneryEdits())detail=TerrainDetail::Surface;
     snapshot.GenerateScenery();
     auto origin=snapshot.ChunkOrigin(0);
     result->survey=std::make_shared<SurfaceSheet>(snapshot.SurveySurface({origin.x/Chunk,origin.z/Chunk}));
     static const std::array<BlockModel,3+TreeLinkCount> unusedModels{};
     std::vector<SceneryProp> props;
-    result->solid=landGeometry(snapshot,0,result->glass,result->oreGlow,result->canopy,result->plants,unusedModels,{}, {}, {},&props);
+    result->solid=landGeometry(snapshot,0,result->glass,result->oreGlow,result->canopy,result->plants,unusedModels,{}, {}, {},&props,nullptr,{},nullptr,detail);
     for(auto [type,p]:props){
         Matrix pose=MatrixTranslate(float(p.x),float(p.y),float(p.z));
         if(TreePart(type)&&!IsTimberJoint(type)&&!ForestBranch(type)){
@@ -2233,10 +2510,207 @@ std::shared_ptr<SceneryGeometry> bakeScenery(VoxelWorld snapshot){
         if(IsSlab(type)&&SlabBase(type)==Block::Grass)instanceTint(pose,BlendedVegetation(p.x+.5f,p.z+.5f,false,[&](int x,int z){return snapshot.At(x,z).habitat;}));
         result->trees[type].push_back(pose);
     }
-    result->water=waterGeometry(snapshot,0,&result->surfaceAreas);
+    result->water=waterGeometry(snapshot,0,&result->surfaceAreas,{},detail!=TerrainDetail::Full);
     result->ranges=result->solid.SurfaceRanges();
     result->solid.CompactQuads();result->water.CompactQuads();
-    result->Measure();return result;
+    result->Measure();
+    packTerrain(result->solid,result->packedLand);packTerrain(result->water,result->packedWater);
+    return result;
+}
+
+std::shared_ptr<SceneryGeometry> bakeColumnHorizon(const VoxelWorld& world,HorizonColumns& cache,
+                                                    int cx,int cz,int span,const std::atomic_bool& cancelled){
+    auto geometry=std::make_shared<SceneryGeometry>();
+    const int step=std::max(4,span*Chunk/8),cells=span*Chunk/step,pitch=cells+2;
+    std::vector<LodColumn> columns(pitch*pitch);
+    const int sample=step>=8?step/2:step;
+    bool pristine=!world.HasSceneryEdits()&&!cache.directory.empty();
+    for(int z=-step;pristine&&z<span*Chunk+step;z+=sample)for(int x=-step;x<span*Chunk+step;x+=sample)
+        if(world.Explored(cx*Chunk+x+sample/2,cz*Chunk+z+sample/2)){pristine=false;break;}
+    auto path=cache.directory/std::to_string(span)/(std::to_string(cx)+"_"+std::to_string(cz)+".awd");
+    if(pristine&&horizon::readSection(path,columns))++cache.diskHits;
+    else{
+        std::map<VoxelWorld::ChunkPos,std::shared_ptr<LodChunk>> sources;
+        auto sampleAt=[&](int wx,int wz)->const LodColumn*{
+            VoxelWorld::ChunkPos key{int(std::floor(wx/16.)),int(std::floor(wz/16.))};
+            auto& data=sources[key];if(!data)data=cache.get(world,key);
+            return &data->columns[((wz&15)/4)*4+(wx&15)/4];
+        };
+        for(int j=-1;j<=cells;++j)for(int i=-1;i<=cells;++i){
+            if(cancelled)return geometry;
+            const int x=cx*Chunk+i*step+sample/2,z=cz*Chunk+j*step+sample/2;
+            auto& c=columns[(j+1)*pitch+i+1];
+            if(sample==step)c=*sampleAt(x,z);
+            else c=horizon::reduce({sampleAt(x,z),sampleAt(x+sample,z),sampleAt(x,z+sample),sampleAt(x+sample,z+sample)});
+        }
+        if(pristine&&!cancelled&&horizon::writeSection(path,columns))++cache.written;
+    }
+    for(int j=0;j<cells;++j)for(int i=0;i<cells;++i){
+        const int index=(j+1)*pitch+1+i;
+        const auto& column=columns[index];
+        const float x=float(cx*Chunk+i*step),z=float(cz*Chunk+j*step);
+        for(size_t n=0;n<column.spans.size();++n){
+            const auto& s=column.spans[n];
+            const auto m=s.material;
+            bool wet=m==Block::Water;
+            Color color=WHITE;
+            if(m==Block::Grass||IsCanopy(m))color=biomeTint(VegetationTint(column.habitat,IsCanopy(m)));
+            if(m==ForestPiece(TreeSpecies::Cherry,1))color={212,199,212,255};
+            auto face=[&](int f,int low,int high){
+                auto& batch=wet?geometry->water:geometry->solid;
+                std::array<Vector3,4> points;
+                const float roof=float(high)-(wet&&high==s.high?1.f-FullSurface:0.f);
+                for(int k=0;k<4;++k){
+                    auto corner=cube[corners[f][k]];
+                    points[k]={x+step*corner.x,corner.y?roof:float(low),z+step*corner.z};
+                }
+                std::array<float,4> ao{1,1,1,1};
+                if(!wet)for(int k=0;k<4;++k){
+                    const auto corner=cube[corners[f][k]];
+                    ao[k]=cornerOcclusion({i,corner.y?high-1:low,j},f,k,[&](Cell q){
+                        const auto& spans=columns[(q.z+1)*pitch+q.x+1].spans;
+                        auto it=std::lower_bound(spans.begin(),spans.end(),q.y,[](const LodSpan& a,int y){return a.high<=y;});
+                        return it!=spans.end()&&it->low<=q.y&&BlocksLight(it->material);
+                    });
+                }
+                batch.Quad(points,wet?16:tileFor(m,f),color,false,ao);
+                if(!wet)for(auto it=batch.tangent.end()-6;it!=batch.tangent.end();++it)*it={1.f-it->w,0,0,-6};
+            };
+            if(n+1==column.spans.size()||column.spans[n+1].low>s.high||
+               (!wet&&column.spans[n+1].material==Block::Water))face(0,s.low,s.high);
+            if(s.low>world.FloorY()&&(n==0||column.spans[n-1].high<s.low))face(1,s.low,s.high);
+            for(int f=2;f<6;++f){
+                auto d=outward[f];
+                const auto& neighbor=columns[index+d.x+d.z*pitch].spans;
+                int y=s.low;
+                auto it=std::lower_bound(neighbor.begin(),neighbor.end(),y,[](const LodSpan& a,int h){return a.high<=h;});
+                for(;it!=neighbor.end()&&it->low<s.high;++it){
+                    if(!wet&&it->material==Block::Water)continue;
+                    if(it->low>y)face(f,y,std::min<int>(s.high,it->low));
+                    y=std::max<int>(y,it->high);
+                    if(y>=s.high)break;
+                }
+                if(y<s.high)face(f,y,s.high);
+            }
+        }
+    }
+    geometry->solid.CompactQuads();geometry->water.CompactQuads();geometry->Measure();
+    return geometry;
+}
+std::shared_ptr<SceneryGeometry> bakeHorizon(VoxelWorld snapshot,int x,int z,int span){
+    auto result=std::make_shared<SceneryGeometry>();
+    const int resolution=span>=2?32:16,step=span*Chunk/resolution;
+    const int ox=x*Chunk,oz=z*Chunk,floor=snapshot.FloorY();
+    const bool floating=snapshot.recipe.terrain==TerrainPreset::FloatingIslands;
+    const auto samples=snapshot.Horizon(ox,oz,span*Chunk/8);
+    // Keep distant contours on an integral voxel grid. Flat runs share faces
+    // so the finer silhouette does not require a quad for every column.
+    std::array<int,81> underside{};
+    if(floating)for(int j=0;j<9;++j)for(int i=0;i<9;++i){
+        int bottom=samples[j*9+i].ground;
+        while(bottom>floor&&IsSolid(snapshot.Get(ox+i*span*Chunk/8,bottom-1,oz+j*span*Chunk/8)))--bottom;
+        underside[j*9+i]=bottom;
+    }
+    struct Top {int height,water,bottom;Block material;Color color;};
+    std::vector<Top> tops;
+    tops.reserve(resolution*resolution);
+    for(int j=0;j<resolution;++j)for(int i=0;i<resolution;++i){
+        const float u=(i+.5f)*8/resolution,v=(j+.5f)*8/resolution;
+        const int a=int(u),b=int(v);
+        auto ground=[&](int dx,int dz){return float(samples[(b+dz)*9+a+dx].ground);};
+        const float h=std::lerp(std::lerp(ground(0,0),ground(1,0),u-a),
+                               std::lerp(ground(0,1),ground(1,1),u-a),v-b);
+        const auto& sample=samples[int(std::round(v))*9+int(std::round(u))];
+        const bool wet=sample.block==Block::Water;
+        const Block material=sample.ground<floor?Block::Air:wet?(sample.surface>snapshot.SeaCell()+2?RiverClay:Block::Sand):sample.block;
+        const int bottom=floating?underside[int(std::round(v))*9+int(std::round(u))]:floor;
+        // Preserve the surveyed river/lake bed below the water surface.
+        // A fixed depth produces an artificial underwater shelf at LOD joins.
+        const int height=material==Block::Air?floor:floating?sample.ground:
+            wet?std::min(sample.surface-1,int(std::lround(h))):int(std::lround(h));
+        const Color tint=material==Block::Grass?biomeTint(VegetationTint(sample.habitat,false)):WHITE;
+        tops.push_back({height,wet?sample.surface:floor,bottom,material,tint});
+    }
+    auto rectangles=[&](int plane){
+        const bool water=plane==1,bottom=plane==2;
+        std::vector<unsigned char> used(tops.size());
+        for(int j=0;j<resolution;++j)for(int i=0;i<resolution;++i){
+            const auto& top=tops[j*resolution+i];
+            if(used[j*resolution+i]||top.material==Block::Air||(water&&top.water<=top.height))continue;
+            auto same=[&](int x,int z){
+                const auto& other=tops[z*resolution+x];
+                if(used[z*resolution+x])return false;
+                if(water)return other.water==top.water&&other.water>other.height;
+                if(bottom)return other.material!=Block::Air&&other.bottom==top.bottom;
+                return other.height==top.height&&other.material==top.material&&ColorIsEqual(other.color,top.color);
+            };
+            int width=1,depth=1;
+            while(i+width<resolution&&same(i+width,j))++width;
+            while(j+depth<resolution){
+                int k=0;while(k<width&&same(i+k,j+depth))++k;
+                if(k<width)break;
+                ++depth;
+            }
+            for(int z=0;z<depth;++z)for(int x=0;x<width;++x)used[(j+z)*resolution+i+x]=1;
+            const float x0=float(ox+i*step),z0=float(oz+j*step);
+            const float y=water?top.water+FullSurface-.03f:bottom?float(top.bottom):top.height+.875f;
+            const std::array<Vector3,4> points{{{x0,y,z0},{x0,y,z0+depth*step},
+                {x0+width*step,y,z0+depth*step},{x0+width*step,y,z0}}};
+            if(water)result->water.Quad(points,16,WHITE);
+            else result->solid.Quad(points,tileFor(bottom?Block::Stone:top.material,0),bottom?WHITE:top.color,bottom);
+        }
+    };
+    rectangles(0);rectangles(1);
+    if(floating){
+        rectangles(2);
+        for(int j=0;j<resolution;++j)for(int i=0;i<resolution;++i){
+            const auto& top=tops[j*resolution+i];if(top.material==Block::Air)continue;
+            const float x0=float(ox+i*step),z0=float(oz+j*step),y=top.height+.875f,low=float(top.bottom);
+            const std::array<Vector3,4> points{{{x0,y,z0},{x0,y,z0+step},{x0+step,y,z0+step},{x0+step,y,z0}}};
+            for(int edge=0;edge<4;++edge){
+                const auto a=points[edge],b=points[(edge+1)%4];
+                const std::array<Vector3,4> side{{a,{a.x,low,a.z},{b.x,low,b.z},b}};
+                result->solid.Quad(side,tileFor(Block::Stone,3),WHITE);
+            }
+        }
+    }
+    // Tiles share terrain samples along their edges. Join the outermost cell
+    // to that edge elevation just as we join adjacent cells inside the tile.
+    auto walls=[&](bool alongX,int edge){
+        auto heights=[&](int u){
+            auto height=[&](int index){
+                if(index<0||index>=resolution){
+                    const int border=index<0?0:8;
+                    const float t=(u+.5f)*8/resolution;
+                    const int k=int(t);
+                    const int first=alongX?k*9+border:border*9+k;
+                    const int second=first+(alongX?9:1);
+                    return float(std::lround(std::lerp(float(samples[first].ground),
+                                                      float(samples[second].ground),t-k)))+.875f;
+                }
+                const auto& top=alongX?tops[u*resolution+index]:tops[index*resolution+u];
+                return top.material==Block::Air?float(floor):top.height+.875f;
+            };
+            const float a=height(edge-1),b=height(edge);
+            return std::tuple{std::min(a,b),std::max(a,b),alongX?a>b:a<b};
+        };
+        for(int u=0;u<resolution;){
+            const auto [low,high,reverse]=heights(u);
+            int end=u+1;
+            while(end<resolution&&heights(end)==std::tuple{low,high,reverse})++end;
+            if(high>low){
+                const Vector3 a=alongX?Vector3{float(ox+edge*step),high,float(oz+u*step)}:
+                                          Vector3{float(ox+u*step),high,float(oz+edge*step)};
+                const Vector3 b=alongX?Vector3{a.x,high,float(oz+end*step)}:Vector3{float(ox+end*step),high,a.z};
+                const std::array<Vector3,4> side{{a,{a.x,low,a.z},{b.x,low,b.z},b}};
+                result->solid.Quad(side,tileFor(Block::Stone,3),WHITE,reverse);
+            }
+            u=end;
+        }
+    };
+    if(!floating)for(int edge=0;edge<=resolution;++edge){walls(true,edge);walls(false,edge);}
+    result->solid.CompactQuads();result->water.CompactQuads();result->Measure();
+    return result;
 }
 void freeGpuMesh(Mesh& m){if(m.vaoId)UnloadMesh(m);m={};}
 Mesh sceneryMesh(Batch& batch){
@@ -2250,12 +2724,40 @@ Mesh sceneryMesh(Batch& batch){
     mesh.vertices=nullptr;mesh.normals=nullptr;mesh.texcoords=nullptr;mesh.colors=nullptr;mesh.tangents=nullptr;
     return mesh;
 }
+Mesh sceneryMesh(const std::vector<TerrainVertex>& vertices,const std::vector<unsigned short>& indices){
+    Mesh mesh{};
+    if(vertices.empty())return mesh;
+    mesh.vertexCount=int(vertices.size());
+    mesh.triangleCount=int(indices.empty()?vertices.size():indices.size())/3;
+    // Raylib owns the VAO and frees each populated vboId exactly once.
+    mesh.vboId=static_cast<unsigned*>(MemAlloc(MAX_MESH_VERTEX_BUFFERS*sizeof(unsigned)));
+    std::fill_n(mesh.vboId,MAX_MESH_VERTEX_BUFFERS,0u);
+    mesh.vaoId=rlLoadVertexArray();rlEnableVertexArray(mesh.vaoId);
+    mesh.vboId[0]=rlLoadVertexBuffer(vertices.data(),int(vertices.size()*sizeof(TerrainVertex)),false);
+    rlEnableVertexBuffer(mesh.vboId[0]);
+    auto attribute=[](int slot,int components,int type,int offset){
+        rlSetVertexAttribute(slot,components,type,type==RL_UNSIGNED_BYTE,sizeof(TerrainVertex),offset);
+        rlEnableVertexAttribute(slot);
+    };
+    attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION,3,RL_FLOAT,offsetof(TerrainVertex,position));
+    attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL,3,RL_FLOAT,offsetof(TerrainVertex,normal));
+    attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD,2,RL_FLOAT,offsetof(TerrainVertex,uv));
+    attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR,4,RL_UNSIGNED_BYTE,offsetof(TerrainVertex,color));
+    attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT,4,RL_FLOAT,offsetof(TerrainVertex,tangent));
+    if(!indices.empty()){
+        mesh.indices=static_cast<unsigned short*>(copy(indices));
+        mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_INDICES]=rlLoadVertexBufferElement(indices.data(),int(indices.size()*sizeof(unsigned short)),false);
+    }
+    rlDisableVertexArray();rlDisableVertexBuffer();
+    return mesh;
+}
 }
 class TerrainBaker {
     using Work=std::packaged_task<std::shared_ptr<SceneryGeometry>()>;
     std::mutex mutex_;
     std::condition_variable wake_;
-    std::deque<Work> queue_;
+    std::deque<Work> resident_,scenery_;
+    unsigned residentStreak_=0;
     bool stopping_=false;
     std::vector<std::thread> threads_;
     void Run(){
@@ -2263,9 +2765,12 @@ class TerrainBaker {
             Work work;
             {
                 std::unique_lock lock(mutex_);
-                wake_.wait(lock,[&]{return stopping_||!queue_.empty();});
+                wake_.wait(lock,[&]{return stopping_||!resident_.empty()||!scenery_.empty();});
                 if(stopping_)return;
-                work=std::move(queue_.front());queue_.pop_front();
+                const bool near=!resident_.empty()&&(scenery_.empty()||residentStreak_<2);
+                auto& queue=near?resident_:scenery_;
+                work=std::move(queue.front());queue.pop_front();
+                residentStreak_=near?std::min(residentStreak_+1,2u):0;
             }
             work();
         }
@@ -2280,54 +2785,361 @@ public:
         wake_.notify_all();
         for(auto& thread:threads_)thread.join();
     }
-    auto Submit(VoxelWorld world){
-        Work job([w=std::move(world)]()mutable{return bakeScenery(std::move(w));});
+    template<class F> auto Submit(F work,bool near=false){
+        Work job(std::move(work));
         auto future=job.get_future();
-        {std::lock_guard lock(mutex_);queue_.emplace_back(std::move(job));}
+        {std::lock_guard lock(mutex_);(near?resident_:scenery_).emplace_back(std::move(job));}
         wake_.notify_one();return future;
     }
 };
+// Keep interaction feedback synchronous, but compile streamed terrain on private
+// world snapshots. Only the render thread owns Mesh and mineral-light textures.
+int RealmView::StreamMeshes(VoxelWorld& w,int budget){
+    auto interactive=[&](int ch){
+        auto o=w.ChunkOrigin(ch);
+        auto touches=[&](Cell p){return p.x>=o.x-1&&p.x<=o.x+Chunk&&p.z>=o.z-1&&p.z<=o.z+Chunk;};
+        return w.felledChunks.contains(ch)||(shaking_&&touches(*shaking_))||
+            std::any_of(placements_.begin(),placements_.end(),[&](const auto& fx){return touches(fx.cell);});
+    };
+    // An older asynchronous result must never replace an immediate player edit.
+    for(auto it=w.dirty.begin();it!=w.dirty.end();){
+        int ch=*it++;
+        if(!interactive(ch))continue;
+        for(auto& job:residentJobs_)if(job.slot==ch)job.land=false;
+        BuildChunk(w,ch,false);
+    }
+    const double deadline=GetTime()+.002;
+    for(auto it=residentJobs_.begin();it!=residentJobs_.end()&&GetTime()<deadline;){
+        if(it->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready){++it;continue;}
+        const int ch=it->slot;
+        auto data=it->result.get();
+        if(w.ChunkOrigin(ch)==it->origin){
+            if(it->land&&!w.dirty.contains(ch)){
+                RelocateLand(w,ch);
+                freeGpuMesh(land_[ch]);freeGpuMesh(glass_[ch]);
+                land_[ch]=sceneryMesh(data->packedLand,data->solid.indices);glass_[ch]=sceneryMesh(data->glass);
+                raySurfaces_[ch]=std::move(data->raySurface);
+                oreGlow_[ch].Upload(data->oreGlow);
+                branches_[ch]=std::move(data->trees);canopies_[ch]=std::move(data->canopy);
+                vegetation_[ch]=std::move(data->plants);landRanges_[ch]=std::move(data->ranges);
+                meshLightVersions_[ch]=it->lightVersion;
+                auto o=it->origin;
+                landBounds_[ch]={{float(o.x-1),data->low-1,float(o.z-1)},
+                                 {float(o.x+Chunk+1),data->high+2,float(o.z+Chunk+1)}};
+            }
+            if(it->water&&!w.waterDirty.contains(ch)){
+                freeGpuMesh(water_[ch]);water_[ch]=sceneryMesh(data->packedWater,data->water.indices);
+                waterOrigins_[ch]=it->origin;surfaceAreas_[ch]=std::move(data->surfaceAreas);
+                if(water_[ch].vertexCount)waterBounds_[ch]=data->waterBounds;
+            }
+        }
+        it=residentJobs_.erase(it);
+    }
+    // An edit can also dirty a neighbouring chunk while a snapshot is compiling.
+    // Its dirty flag survives publication; a job for an old ring slot is discarded.
+    for(int i=0;i<budget&&GetTime()<deadline;++i){
+        int chosen=-1;float best=std::numeric_limits<float>::max();
+        auto consider=[&](int ch){
+            if(std::any_of(residentJobs_.begin(),residentJobs_.end(),[&](const auto& job){return job.slot==ch;}))return;
+            auto o=w.ChunkOrigin(ch);
+            const float dx=w.player.x-o.x-Chunk*.5f,dz=w.player.z-o.z-Chunk*.5f,dist=dx*dx+dz*dz;
+            if(dist<best){best=dist;chosen=ch;}
+        };
+        for(int ch:w.dirty)consider(ch);
+        for(int ch:w.waterDirty)consider(ch);
+        if(chosen<0)break;
+        auto o=w.ChunkOrigin(chosen);
+        if(interactive(chosen)){
+            BuildChunk(w,chosen,!w.dirty.contains(chosen));
+            continue;
+        }
+        if(residentJobs_.size()>=4)break;
+        const bool land=w.dirty.contains(chosen),water=w.waterDirty.contains(chosen);
+        const VoxelWorld::ChunkPos pos{o.x/Chunk,o.z/Chunk};
+        if(!terrainBaker_)terrainBaker_=std::make_shared<TerrainBaker>();
+        auto task=terrainBaker_->Submit([this,input=w.CaptureScenery(pos),land,water]{
+            auto snapshot=input.Materialize();
+            auto data=std::make_shared<SceneryGeometry>();
+            if(land){
+                data->solid=landGeometry(snapshot,0,data->glass,data->oreGlow,data->canopy,data->plants,
+                                         treeParts_,cacti_,desert_,{},nullptr,nullptr,{},&data->trees);
+                data->ranges=data->solid.SurfaceRanges();
+            }
+            if(water)data->water=waterGeometry(snapshot,0,&data->surfaceAreas);
+            data->Measure();
+            if(land){
+                data->raySurface=data->solid.RaySurface();
+                packTerrain(data->solid,data->packedLand);
+            }
+            if(!data->water.positions.empty()){
+                auto& bounds=data->waterBounds;
+                bounds.min=bounds.max=data->water.positions.front();
+                for(auto p:data->water.positions){bounds.min=Vector3Min(bounds.min,p);bounds.max=Vector3Max(bounds.max,p);}
+                packTerrain(data->water,data->packedWater);
+            }
+            return data;
+        },true);
+        residentJobs_.push_back({chosen,o,land,water,w.LightVersion(pos),std::move(task)});
+        w.dirty.erase(chosen);w.waterDirty.erase(chosen);w.lightingDirty.erase(chosen);
+    }
+    return int(residentJobs_.size()+w.dirty.size()+w.waterDirty.size());
+}
+RealmView::~RealmView(){terrainBaker_.reset();}
+namespace {
+void releasePatch(auto& patch){
+    freeGpuMesh(patch.mesh);freeGpuMesh(patch.water);freeGpuMesh(patch.glass);patch.oreGlow.Clear();
+}
+}
+void RealmView::RestartViewDistance(int chunks){
+    // Both streaming queues reconcile pending work against their new radius.
+    // Resident meshes and in-flight snapshots in the overlap are still valid.
+    farChunks_=-1;horizonRange_=-1;
+    revealRadius_=std::min(revealRadius_,float(chunks));
+    publishedRadius_=std::min(publishedRadius_,float(chunks));
+    nextCoverageCheck_=0;
+    TraceLog(LOG_INFO,"TERRAIN RELOAD: %d chunks",chunks);
+}
 void RealmView::ClearScenery(){
-    terrainBaker_.reset();retiringScenery_.clear();
+    for(auto& job:horizonJobs_)*job.cancelled=true;
+    terrainBaker_.reset();
+    if(horizonColumns_)TraceLog(LOG_INFO,"HORIZON CACHE: %u read, %u written",horizonColumns_->diskHits.load(),horizonColumns_->written.load());
+    horizonColumns_.reset();residentJobs_.clear();retiringScenery_.clear();
+    for(auto& patch:fadingScenery_)releasePatch(patch);
+    fadingScenery_.clear();publishedRadius_=revealRadius_=2.f;
+    horizonJobs_.clear();horizonQueue_.clear();
+    for(auto& [key,patch]:horizon_){freeGpuMesh(patch.mesh);freeGpuMesh(patch.water);}
+    if(!horizon_.empty())TraceLog(LOG_INFO,"HORIZON: %u sections resident at shutdown",unsigned(horizon_.size()));
+    horizon_.clear();horizonRange_=-1;
     if(terrainFence_)gfx::Release(terrainFence_);terrainFence_=nullptr;uploadedTerrain_=false;
-    sceneryJobs_.clear();sceneryQueue_.clear();sceneryWanted_.clear();
+    sceneryJobs_.clear();sceneryQueue_.clear();
     for(auto& [key,patch]:distant_){freeGpuMesh(patch.mesh);freeGpuMesh(patch.water);freeGpuMesh(patch.glass);patch.oreGlow.Clear();}
     if(fullUploads_)TraceLog(LOG_INFO,"TERRAIN: uploaded %u block chunks; longest commit %.2f ms",fullUploads_,slowestUpload_);
     distant_.clear();fullUploads_=0;slowestUpload_=0;farChunks_=-1;farResidentRevision_=0;
 }
-void RealmView::UpdateDistance(const VoxelWorld& w,int chunks){
+namespace { constexpr int DetailedTerrainRange=40; }
+std::shared_ptr<HorizonColumns> RealmView::ColumnCache(const VoxelWorld& w){
+    if(!horizonColumns_){
+        const auto& recipe=w.recipe;
+        const auto id=std::to_string(recipe.seed)+"-"+std::to_string(int(recipe.terrain))+"-"+
+            std::to_string(recipe.landscape)+"-"+std::to_string(recipe.relief)+"-"+std::to_string(recipe.plants)+"-"+
+            std::to_string(w.beacon.x)+"-"+std::to_string(w.beacon.z);
+        horizonColumns_=std::make_shared<HorizonColumns>(horizonStorage_.empty()?std::filesystem::path{}:horizonStorage_/"v1"/id);
+    }
+    return horizonColumns_;
+}
+void RealmView::UpdateHorizon(const VoxelWorld& w,int chunks){
+    const int cx=int(std::floor(w.player.x/Chunk)),cz=int(std::floor(w.player.z/Chunk));
+    auto stamp=[&](HorizonKey key){
+        auto [x,z,span]=key;
+        int level=std::min<int>(VoxelWorld::SurveyLevels-1,std::countr_zero(unsigned(span)));
+        int size=1<<level;uint64_t version=0;
+        for(int j=0;j<span;j+=size)for(int i=0;i<span;i+=size)
+            version=std::max(version,w.SurveyStamp(level,{int(std::floor(double(x+i)/size)),int(std::floor(double(z+j)/size))}));
+        return version;
+    };
+    const bool changed=w.mapRevision!=horizonRevision_&&GetTime()>=nextHorizonRevisionCheck_;
+    if(changed){
+        horizonRevision_=w.mapRevision;nextHorizonRevisionCheck_=GetTime()+.4;
+        for(auto& [key,patch]:horizon_)if(patch.visible&&patch.surveyStamp!=stamp(key)&&
+            std::find(horizonQueue_.begin(),horizonQueue_.end(),key)==horizonQueue_.end()&&
+            std::none_of(horizonJobs_.begin(),horizonJobs_.end(),[&](auto& job){return job.key==key;}))
+            horizonQueue_.push_back(key);
+    }
+    const bool moved=horizonRange_!=chunks||horizonCenterX_!=cx||horizonCenterZ_!=cz;
+    if(moved){
+        horizonRange_=chunks;horizonCenterX_=cx;horizonCenterZ_=cz;
+        std::set<HorizonKey> wanted;
+        auto split=[&](auto&& self,int x,int z,int span)->void{
+            const float dx=std::max({float(x-cx),0.f,float(cx-x-span)});
+            const float dz=std::max({float(z-cz),0.f,float(cz-z-span)});
+            const float nearest=std::hypot(dx,dz);
+            const float farthest=std::hypot(float(std::max(std::abs(x-cx),std::abs(x+span-cx))),
+                                           float(std::max(std::abs(z-cz),std::abs(z+span-cz))));
+            if(nearest>chunks+1||farthest<DetailedTerrainRange)return;
+            if(span>1&&(nearest<DetailedTerrainRange+1||span>std::max(2.f,nearest*.25f))){
+                const int half=span/2;
+                for(int j=0;j<2;++j)for(int i=0;i<2;++i)self(self,x+i*half,z+j*half,half);
+            }else wanted.emplace(x,z,span);
+        };
+        if(chunks>DetailedTerrainRange){
+            int span=64;
+            while(span<chunks*2)span*=2;
+            const int x0=int(std::floor(double(cx-chunks)/span))*span,z0=int(std::floor(double(cz-chunks)/span))*span;
+            for(int z=z0;z<cz+chunks;z+=span)for(int x=x0;x<cx+chunks;x+=span)split(split,x,z,span);
+        }
+        for(auto& [key,patch]:horizon_)patch.visible=wanted.contains(key);
+        horizonQueue_.clear();
+        for(auto key:wanted)if((!horizon_.contains(key)||horizon_.at(key).surveyStamp!=stamp(key))&&std::none_of(horizonJobs_.begin(),horizonJobs_.end(),[&](const auto& job){return job.key==key;}))horizonQueue_.push_back(key);
+        for(auto& job:horizonJobs_)if(!wanted.contains(job.key)){*job.cancelled=true;job.key=HorizonKey{0,0,0};}
+    }
+    const auto forward=Vector2Normalize({drawCamera_.target.x-drawCamera_.position.x,drawCamera_.target.z-drawCamera_.position.z});
+    if(moved||changed||Vector2DotProduct(forward,horizonForward_)<.96f){
+        horizonForward_=forward;
+        auto priority=[&](HorizonKey key){
+            auto [x,z,span]=key;
+            const float distance=std::hypot(std::max({float(x-cx),0.f,float(cx-x-span)}),
+                                            std::max({float(z-cz),0.f,float(cz-z-span)}));
+            const Vector2 bearing=Vector2Normalize({x+.5f*span-cx,z+.5f*span-cz});
+            const bool offscreen=Vector2DotProduct(bearing,forward)<cameraCone_;
+            return std::tuple{int(distance/4.f),offscreen,distance,key};
+        };
+        std::sort(horizonQueue_.begin(),horizonQueue_.end(),[&](auto a,auto b){return priority(a)>priority(b);});
+    }
+    const double deadline=GetTime()+.001;
+    for(auto it=horizonJobs_.begin();it!=horizonJobs_.end()&&GetTime()<deadline;){
+        if(it->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready){++it;continue;}
+        auto data=it->result.get();
+        auto [x,z,span]=it->key;
+        if(span){
+            auto& patch=horizon_[it->key];
+            if(!patch.entered)patch.entered=GetTime();
+            patch.surveyStamp=it->stamp;
+            freeGpuMesh(patch.mesh);freeGpuMesh(patch.water);
+            patch.mesh=sceneryMesh(data->solid);patch.water=sceneryMesh(data->water);
+            patch.bounds={{float(x*Chunk),data->low-2,float(z*Chunk)},
+                          {float((x+span)*Chunk),data->high+2,float((z+span)*Chunk)}};
+        }
+        it=horizonJobs_.erase(it);
+    }
+    if(horizonJobs_.size()<(sceneryQueue_.empty()?4u:2u)&&!horizonQueue_.empty()&&GetTime()<deadline){
+        const auto key=horizonQueue_.back();horizonQueue_.pop_back();
+        auto [x,z,span]=key;
+        if(!terrainBaker_)terrainBaker_=std::make_shared<TerrainBaker>();
+        auto snapshot=w.Modern()?w.HorizonSnapshot(x,z,span):w.ScenerySnapshot({x,z},true);
+        auto cancelled=std::make_shared<std::atomic_bool>(false);
+        horizonJobs_.push_back({key,stamp(key),cancelled,terrainBaker_->Submit([snapshot=std::move(snapshot),cache=ColumnCache(w),cancelled,x,z,span]()mutable{
+            if(snapshot.Modern())return bakeColumnHorizon(snapshot,*cache,x,z,span,*cancelled);
+            return bakeHorizon(std::move(snapshot),x,z,span);
+        })});
+    }
+    const double now=GetTime();
+    auto replaced=[&](auto&& self,int x,int z,int span)->bool{
+        const auto nearest=std::hypot(std::max({x-cx,0,cx-x-span}),std::max({z-cz,0,cz-z-span}));
+        if(nearest>chunks+1)return true;
+        for(int size=span;size<=chunks*4;size*=2){
+            const int ax=int(std::floor(double(x)/size))*size,az=int(std::floor(double(z)/size))*size;
+            const auto it=horizon_.find({ax,az,size});
+            if(it!=horizon_.end()&&it->second.visible)return true;
+        }
+        if(span==1){
+            const auto slot=((z%Grid+Grid)%Grid)*Grid+(x%Grid+Grid)%Grid;
+            const auto near=distant_.find({x,z});
+            return (meshOrigins_[slot]==Cell{x*Chunk,0,z*Chunk}&&land_[slot].vaoId)||
+                   (near!=distant_.end()&&near->second.visible);
+        }
+        const int half=span/2;
+        return self(self,x,z,half)&&self(self,x+half,z,half)&&
+               self(self,x,z+half,half)&&self(self,x+half,z+half,half);
+    };
+    for(auto it=horizon_.begin();it!=horizon_.end();){
+        auto& patch=it->second;
+        auto [x,z,span]=it->first;
+        if(patch.visible){patch.leaving=0;++it;continue;}
+        if(!patch.leaving){
+            if(!replaced(replaced,x,z,span)){++it;continue;}
+            patch.leaving=now;
+        }
+        if(now-patch.leaving<.38){++it;continue;}
+        freeGpuMesh(patch.mesh);freeGpuMesh(patch.water);it=horizon_.erase(it);
+    }
+}
+void RealmView::TraceTerrainCoverage(const VoxelWorld& w)const{
+    const float eyeX=drawCamera_.position.x/Chunk,eyeZ=drawCamera_.position.z/Chunk;
+    const Vector2 forward=Vector2Normalize({drawCamera_.target.x-drawCamera_.position.x,
+                                            drawCamera_.target.z-drawCamera_.position.z});
+    constexpr int radii[]{8,16,32};
+    int ready[3]{},total[3]{};
+    const int cx=int(std::floor(eyeX)),cz=int(std::floor(eyeZ)),limit=std::min(farChunks_,32);
+    for(int z=cz-limit;z<=cz+limit;++z)for(int x=cx-limit;x<=cx+limit;++x){
+        const float dx=x+.5f-eyeX,dz=z+.5f-eyeZ,dist=std::hypot(dx,dz);
+        if(dist>limit||dx*forward.x+dz*forward.y<dist*cameraCone_)continue;
+        const int slot=((z%Grid+Grid)%Grid)*Grid+(x%Grid+Grid)%Grid;
+        const Cell origin{x*Chunk,0,z*Chunk};
+        const bool resident=land_[slot].vaoId&&meshOrigins_[slot]==origin&&w.ChunkOrigin(slot)==origin;
+        auto it=distant_.find({x,z});
+        const bool loaded=resident||(it!=distant_.end()&&it->second.visible);
+        for(int i=0;i<3;++i)if(dist<=radii[i]){++total[i];ready[i]+=loaded;}
+    }
+    TraceLog(LOG_INFO,"TERRAIN COVERAGE: %.4f yaw %.3f 8 %d/%d 16 %d/%d 32 %d/%d reveal %.2f",
+             GetTime(),std::atan2(forward.x,-forward.y),ready[0],total[0],ready[1],total[1],ready[2],total[2],revealRadius_);
+}
+void RealmView::UpdateDistance(const VoxelWorld& w,int chunks,int horizon){
     using Key=VoxelWorld::ChunkPos;
     int cx=int(std::floor(w.player.x/Chunk)),cz=int(std::floor(w.player.z/Chunk));
-    if(farChunks_!=chunks||farCenterX_!=cx||farCenterZ_!=cz||farResidentRevision_!=residentRevision_||farLightRevision_!=w.LightRevision()){
+    const int ground=w.MainlandHeight(int(std::floor(w.player.x)),int(std::floor(w.player.z)));
+    // Hysteresis avoids churning cave detail when crossing a hillside or a cave mouth.
+    const bool outdoors=w.recipe.terrain!=TerrainPreset::FloatingIslands&&w.player.y>=ground-(farOutdoors_?4:1);
+    auto wanted=[&](Key key){
+        const int dx=key.first-cx,dz=key.second-cz;
+        if(float(dx*dx+dz*dz)>(chunks+.6f)*(chunks+.6f))return false;
+        const int slot=((key.second%Grid+Grid)%Grid)*Grid+(key.first%Grid+Grid)%Grid;
+        const Cell origin{key.first*Chunk,0,key.second*Chunk};
+        return !land_[slot].vaoId||meshOrigins_[slot]!=origin||w.ChunkOrigin(slot)!=origin;
+    };
+    auto detailAt=[&](int dx,int dz){
+        const int squared=dx*dx+dz*dz;
+        if(!outdoors)return TerrainDetail::Full;
+        if(squared<25){
+            const int x=cx+dx,z=cz+dz;
+            const int slot=((z%Grid+Grid)%Grid)*Grid+(x%Grid+Grid)%Grid;
+            // The simulation worker is already compiling the complete interior.
+            // Publish the outdoor surface first while that mesh is in flight.
+            return w.ChunkOrigin(slot)==Cell{x*Chunk,0,z*Chunk}?TerrainDetail::Surface:TerrainDetail::Full;
+        }
+        if(squared>=(horizon+8)*(horizon+8))return TerrainDetail::DistantCanopy;
+        return squared>=horizon*horizon?TerrainDetail::Horizon:TerrainDetail::Surface;
+    };
+    const bool regionChanged=farOutdoors_!=outdoors||farChunks_!=chunks||horizonChunks_!=horizon||farCenterX_!=cx||farCenterZ_!=cz||farLightRevision_!=w.LightRevision();
+    if(regionChanged){
         if(farChunks_!=chunks){
             if(farChunks_>0)TraceLog(LOG_INFO,"TERRAIN RANGE: %d chunks, full %u, max commit %.2f ms",farChunks_,fullUploads_,slowestUpload_);
             fullUploads_=0;slowestUpload_=0;
         }
-        farCenterX_=cx;farCenterZ_=cz;farChunks_=chunks;farResidentRevision_=residentRevision_;
+        farOutdoors_=outdoors;farCenterX_=cx;farCenterZ_=cz;farChunks_=chunks;horizonChunks_=horizon;
         farLightRevision_=w.LightRevision();
-        std::set<Key> resident;
-        for(int i=0;i<Grid*Grid;++i)if(land_[i].vaoId&&meshOrigins_[i]==w.ChunkOrigin(i)){
-            auto p=w.ChunkOrigin(i);resident.insert({p.x/Chunk,p.z/Chunk});
-        }
-        sceneryQueue_.clear();sceneryWanted_.clear();
+        sceneryQueue_.clear();
         for(int dz=-chunks;dz<=chunks;++dz)for(int dx=-chunks;dx<=chunks;++dx){
-            Key pos{cx+dx,cz+dz};float dist=std::hypot(float(dx),float(dz));
-            if(dist>chunks+.6f||resident.contains(pos))continue;
+            Key pos{cx+dx,cz+dz};
+            if(!wanted(pos))continue;
             auto it=distant_.find(pos);
-            sceneryWanted_.insert(pos);
             const auto version=w.LightVersion(pos);
-            if(it!=distant_.end()&&it->second.lightVersion==version)continue;
-            bool scheduled=std::any_of(sceneryJobs_.begin(),sceneryJobs_.end(),[&](const auto& j){return j.pos==pos&&j.lightVersion==version;});
+            const auto detail=detailAt(dx,dz);
+            if(it!=distant_.end()&&it->second.lightVersion==version&&it->second.detail<=detail)continue;
+            bool scheduled=std::any_of(sceneryJobs_.begin(),sceneryJobs_.end(),[&](const auto& j){return j.pos==pos&&j.lightVersion==version&&j.detail<=detail;});
             if(!scheduled){
-                float facing=(dx*std::sin(w.player.yaw)-dz*std::cos(w.player.yaw))/std::max(1.f,dist);
-                sceneryQueue_.push_back({pos,dist*(1.4f-.65f*facing)});
+                sceneryQueue_.push_back({pos,0,detail});
             }
         }
-        retiringScenery_.clear();
-        for(const auto& [pos,patch]:distant_)if(!sceneryWanted_.contains(pos))retiringScenery_.push_back(pos);
+    }
+    const Vector3 view=Vector3Normalize(Vector3Subtract(drawCamera_.target,drawCamera_.position));
+    const bool turned=Vector3DotProduct(view,queueDirection_)<.985f;
+    if(regionChanged||turned){
+        queueDirection_=view;
+        const float eyeX=drawCamera_.position.x/Chunk,eyeZ=drawCamera_.position.z/Chunk;
+        const float horizontal=std::hypot(view.x,view.z);
+        for(auto& request:sceneryQueue_){
+            const float dx=request.pos.first+.5f-eyeX,dz=request.pos.second+.5f-eyeZ;
+            const float distance=std::hypot(dx,dz);
+            const bool inView=horizontal<.2f||dx*view.x+dz*view.z >= (distance*cameraCone_-.72f)*horizontal;
+            // Fill the nearby ring in all directions, then prioritize the visible sector.
+            request.priority=distance;
+            if(!inView)request.priority+=2.f*std::max(distance-5.f,0.f);
+        }
         std::sort(sceneryQueue_.begin(),sceneryQueue_.end(),[](const auto& a,const auto& b){return a.priority>b.priority;});
     }
+    if(regionChanged||farResidentRevision_!=residentRevision_){
+        farResidentRevision_=residentRevision_;
+        retiringScenery_.clear();
+        for(auto& [pos,patch]:distant_){
+            patch.visible=wanted(pos);
+            if(!patch.visible)retiringScenery_.push_back(pos);
+        }
+    }
     const double start=GetTime();
+    for(auto it=fadingScenery_.begin();it!=fadingScenery_.end();){
+        if(start-it->leaving<.38){++it;continue;}
+        releasePatch(*it);it=fadingScenery_.erase(it);
+    }
     if(terrainFence_&&gfx::Ready(terrainFence_)){
         gfx::Release(terrainFence_);terrainFence_=nullptr;
     }
@@ -2337,33 +3149,52 @@ void RealmView::UpdateDistance(const VoxelWorld& w,int chunks){
     }
     for(auto it=sceneryJobs_.begin();!terrainFence_&&it!=sceneryJobs_.end();){
         if(it->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready){++it;continue;}
-        auto data=it->result.get();auto wanted=sceneryWanted_.find(it->pos);
-        if(wanted!=sceneryWanted_.end()&&it->lightVersion==w.LightVersion(it->pos)){
-            double at=GetTime();auto& patch=distant_[it->pos];freeGpuMesh(patch.mesh);freeGpuMesh(patch.water);freeGpuMesh(patch.glass);
-            patch.oreGlow.Upload(data->oreGlow);patch.glass=sceneryMesh(data->glass);patch.mesh=sceneryMesh(data->solid);patch.water=sceneryMesh(data->water);patch.survey=std::move(data->survey);
+        auto data=it->result.get();
+        const int dx=it->pos.first-cx,dz=it->pos.second-cz;
+        if(wanted(it->pos)&&it->lightVersion==w.LightVersion(it->pos)&&
+           it->detail<=detailAt(dx,dz)){
+            double at=GetTime();auto& patch=distant_[it->pos];
+            if(w.Modern()&&patch.detail==TerrainDetail::DistantCanopy&&it->detail<patch.detail&&(patch.mesh.vaoId||patch.water.vaoId)){
+                auto& prior=fadingScenery_.emplace_back();
+                std::swap(prior.mesh,patch.mesh);std::swap(prior.water,patch.water);
+                prior.bounds=patch.bounds;prior.leaving=at;patch.entered=at;
+            }
+            freeGpuMesh(patch.mesh);freeGpuMesh(patch.water);freeGpuMesh(patch.glass);
+            patch.oreGlow.Upload(data->oreGlow);patch.glass=sceneryMesh(data->glass);
+            patch.mesh=data->packedLand.empty()?sceneryMesh(data->solid):sceneryMesh(data->packedLand,data->solid.indices);
+            patch.water=data->packedWater.empty()?sceneryMesh(data->water):sceneryMesh(data->packedWater,data->water.indices);patch.survey=std::move(data->survey);
             patch.surfaceAreas=std::move(data->surfaceAreas);
             patch.plants=std::move(data->plants);patch.trees=std::move(data->trees);
             patch.canopy=std::move(data->canopy);
             patch.ranges=std::move(data->ranges);
-            patch.lightVersion=it->lightVersion;
+            patch.lightVersion=it->lightVersion;patch.detail=it->detail;patch.visible=true;
             int ox=it->pos.first*Chunk,oz=it->pos.second*Chunk;
             float lo=data->low,hi=data->high;
             patch.bounds={{ox-1.f,lo-1,oz-1.f},{float(ox+Chunk+1),std::max(hi+2,w.SeaSurface()),float(oz+Chunk+1)}};
             w.ChartChunk(it->pos);
-            if(patch.survey)RememberSurvey(w,it->pos,*patch.survey);
+            if(patch.survey&&data->paintingDay==w.calendarDay)RememberSurvey(w,it->pos,data->painting);
             uploadedTerrain_=true;++fullUploads_;slowestUpload_=std::max(slowestUpload_,(GetTime()-at)*1000.);
         }
         it=sceneryJobs_.erase(it);if(GetTime()-start>.002)break;
     }
+    if(uploadedTerrain_){terrainFence_=gfx::InsertFence();uploadedTerrain_=false;}
     while(sceneryJobs_.size()<6&&!sceneryQueue_.empty()&&GetTime()-start<.002){
         auto request=sceneryQueue_.back();sceneryQueue_.pop_back();
+        if(!wanted(request.pos))continue;
         if(!terrainBaker_)terrainBaker_=std::make_shared<TerrainBaker>();
-        auto snapshot=w.ScenerySnapshot(request.pos);
-        sceneryJobs_.push_back({request.pos,w.LightVersion(request.pos),terrainBaker_->Submit(std::move(snapshot))});
+        auto snapshot=w.CaptureScenery(request.pos);
+        auto work=terrainBaker_->Submit([this,snapshot=std::move(snapshot),detail=request.detail,pos=request.pos,
+                                         seed=uint32_t(w.recipe.seed),phase=w.SeasonPhase(),day=w.calendarDay]() mutable {
+            auto geometry=bakeScenery(snapshot.Materialize(),detail);
+            geometry->painting=PaintSurvey(*geometry->survey,pos,seed,phase);
+            geometry->paintingDay=day;
+            return geometry;
+        });
+        sceneryJobs_.push_back({request.pos,w.LightVersion(request.pos),request.detail,std::move(work)});
     }
 }
 
-void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage,float age,bool showSelection,Block benchPreview,bool placeFirst){
+void RealmView::Landscape(TitleScene& renderer,VoxelWorld& w,float time,const GraphicsSettings& settings,bool highlight,Vector4 handMotion,int passage,float age,bool showSelection,Block benchPreview,bool placeFirst){
     GoblinRagdoll::Contacts contacts;
     if(w.goblinCorpses.size()+w.dragonCorpses.size()>1){
         goblinRenderer_.GatherCorpseContacts(contacts);dragonRenderer_.GatherCorpseContacts(contacts);
@@ -2373,11 +3204,8 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
     dragonRenderer_.Collect(w.dragons,w.player.x,w.player.z);
     if(settings.rayShadows&&renderer.Hardware().NeedsGeometry(rayRevision_)){
         std::vector<float> surface;
-        for(const auto& mesh:land_)for(int i=0;i<mesh.vertexCount;i+=3){
-            int tile=int(mesh.texcoords[i*2]*4)+4*int(mesh.texcoords[i*2+1]*32);
-            if(mesh.tangents[i*4+3]<0||(tile>=7&&tile<=11)||tile==23||tile==24||(tile>=26&&tile<=36))continue;
-            const float* v=mesh.vertices+i*3;surface.insert(surface.end(),v,v+9);
-        }
+        for(const auto& triangles:raySurfaces_)
+            surface.insert(surface.end(),triangles.begin(),triangles.end());
         renderer.Hardware().Geometry(rayRevision_,surface);
     }
     auto viewportSize=settings.Viewport();
@@ -2394,13 +3222,12 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         const auto gaze=Vector3Add(camera.position,Vector3Normalize(Vector3Subtract(camera.target,camera.position)));
         camera.position=Vector3Lerp(camera.position,safe,t);camera.target=Vector3Lerp(gaze,anchor,t);
     }else if(passage<0){
-        float lift=ease(age/genesis::DeathSky),pull=ease(age/.95f);
-        Vector3 start=deathCamera_.position;
-        Vector3 end=Vector3Add(feet,{-std::sin(p.yaw+.32f)*3.3f,2.8f,std::cos(p.yaw+.32f)*3.3f});
-        camera.position=Vector3Lerp(start,end,pull);camera.position.y+=lift*14.f;
-        auto gaze=Vector3Lerp(Vector3Add(start,Vector3Normalize(Vector3Subtract(deathCamera_.target,start))),Vector3Add(feet,{0,.62f,0}),pull);
-        gaze=Vector3Lerp(gaze,Vector3Add(camera.position,{.28f,2,-.39f}),ease((age-1.85f)/1.55f));
-        camera.target=gaze;
+        const float pull=ease(age/1.15f);
+        const Vector3 focus=Vector3Add(feet,{0,1.04f,0});
+        const Vector3 desired=Vector3Add(focus,{-std::sin(p.yaw+.68f)*4.1f,1.65f,std::cos(p.yaw+.68f)*4.1f});
+        const auto safe=sweepCamera(w,focus,desired,.14f);
+        camera.position=Vector3Lerp(deathCamera_.position,safe,pull);
+        camera.target=Vector3Lerp(deathCamera_.target,focus,pull);
     }
     if(passage==0&&hammerKickAge_<.22f){
         const float t=hammerKickAge_,fade=1.f-t/.22f;
@@ -2423,6 +3250,11 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
     }
     bool bodyView=!p.station&&(settings.bodyView||ride_.has_value()||p.ForgeInReach())&&passage==0&&distance_<.4f;
     drawCamera_=camera;
+    const auto viewRect=settings.Viewport();
+    const float tanHalfFov=std::tan(camera.fovy*DEG2RAD*.5f)*viewRect.width/std::max(viewRect.height,1.f);
+    const float cone=1.f/std::sqrt(1.f+tanHalfFov*tanHalfFov);
+    if(std::abs(cameraCone_-cone)>.015f){cameraCone_=cone;queueDirection_={};}
+
     auto direction=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
     if(filter_!=settings.textureFilter){
         constexpr int filters[]={TEXTURE_FILTER_POINT,TEXTURE_FILTER_POINT,TEXTURE_FILTER_BILINEAR,TEXTURE_FILTER_TRILINEAR};
@@ -2462,11 +3294,47 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
         }
         UpdateTexture(flowMap_,pixels.data());
     }
-    UpdateDistance(w,GraphicsSettings::ViewChunks[settings.viewDistance]);
-    const float range=float(GraphicsSettings::ViewChunks[settings.viewDistance]*Chunk);
+    const int horizon=2+(std::max({128,settings.leafRadius,settings.branchRadius})+Chunk-1)/Chunk;
+    if(horizonRange_>0&&horizonRange_!=settings.viewDistance)RestartViewDistance(settings.viewDistance);
+    UpdateDistance(w,std::min(DetailedTerrainRange,settings.viewDistance),horizon);
+    UpdateHorizon(w,settings.viewDistance);
+    const float range=float(settings.viewDistance*Chunk);
     auto nearby=[&](int slot){auto o=w.ChunkOrigin(slot);return std::hypot(std::max(0.f,std::abs(p.x-o.x-8.f)-8.f),std::max(0.f,std::abs(p.z-o.z-8.f)-8.f))<=range;};
     for(int i=0;i<Grid*Grid;++i)
-        if(nearby(i)&&meshOrigins_[i]==w.ChunkOrigin(i)&&land_[i].vaoId&&!w.dirty.contains(i))w.Chart(i);
+        if(nearby(i)&&meshOrigins_[i]==w.ChunkOrigin(i)&&land_[i].vaoId){
+            if(!w.dirty.contains(i))w.Chart(i);
+        }
+    if(GetTime()>=nextCoverageCheck_ && publishedRadius_<settings.viewDistance){
+        nextCoverageCheck_=GetTime()+.12;
+        std::array<float,9> covered{};
+        const auto rayDirection=Vector3Subtract(drawCamera_.target,drawCamera_.position);
+        const float yaw=std::atan2(rayDirection.x,-rayDirection.z);
+        for(int ray=0;ray<9;++ray){
+            const float angle=yaw+(ray-4)*.17f,dx=std::sin(angle),dz=-std::cos(angle);
+            for(float d=1.f;d<=settings.viewDistance;){
+                int x=int(std::floor(p.x/Chunk+dx*d)),z=int(std::floor(p.z/Chunk+dz*d));
+                int slot=((z%Grid+Grid)%Grid)*Grid+(x%Grid+Grid)%Grid;
+                auto near=distant_.find({x,z});
+                int span=0;
+                if((land_[slot].vaoId&&meshOrigins_[slot]==Cell{x*Chunk,0,z*Chunk})||
+                   (near!=distant_.end()&&near->second.visible))span=1;
+                if(!span)for(int s=1;s<=settings.viewDistance*2;s*=2){
+                    auto found=horizon_.find({int(std::floor(double(x)/s))*s,int(std::floor(double(z)/s))*s,s});
+                    if(found!=horizon_.end()){span=s;break;}
+                }
+                if(!span)break;
+                covered[ray]=std::min(float(settings.viewDistance),d+1.f);
+                d+=std::max(1.f,span*.25f);
+            }
+        }
+        std::sort(covered.begin(),covered.end());
+        publishedRadius_=std::max(publishedRadius_,covered[2]);
+    }
+    const float target=std::min(publishedRadius_,float(settings.viewDistance));
+    const double now=GetTime();
+    const float elapsed=float(std::clamp(now-revealTime_,0.,.1));
+    revealTime_=now;
+    revealRadius_=std::lerp(revealRadius_,target,1.f-std::exp(-3.f*elapsed));
     std::vector<MineralGlowSource> droppedSources;
     auto snap=[](float v){return std::round(v*32.f)/32.f;};
     for(const auto& drop:w.drops){
@@ -2487,7 +3355,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
     std::sort(torchCells.begin(),torchCells.end(),[&](Cell a,Cell b){
         return Vector3DistanceSqr(feet,{a.x+.5f,a.y+.5f,a.z+.5f})<Vector3DistanceSqr(feet,{b.x+.5f,b.y+.5f,b.z+.5f});
     });
-    const Block handItems[]={p.belt[p.selected].type,p.Offhand().type};
+    const Block handItems[]={p.belt[p.selected].type,(CarryBlock(p.belt[p.selected].type)||(p.belt[p.selected].amount&&CarryBlock(p.Offhand().type)))?Block::Air:p.Offhand().type};
     const bool twoTorches=IsTorch(handItems[0])&&IsTorch(handItems[1]);
     const int placedTorches=std::min<int>(twoTorches?7:8,int(torchCells.size()));
     int torches=placedTorches;
@@ -2526,7 +3394,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             if(ride_)hand.pose.item=MatrixMultiply(hand.pose.item,riderFrame_);
         }else{
             auto view=settings.Viewport();
-            auto pose=firstPersonPose(item,view.width/view.height,time,handMotion,side==1);
+            auto pose=animatedHand(renderer,item,side==1);
             const float spread=std::tan(camera.fovy*.5f*DEG2RAD)/std::tan(25*DEG2RAD);
             auto world=MatrixInvert(GetCameraMatrix(camera));
             auto wick=Vector3Transform({.5f,.79f,.5f},pose.item);
@@ -2552,7 +3420,11 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
     if(immersion<=0){
         auto viewport=settings.Viewport();
         float aspect=viewport.width/viewport.height;
-        Frustum clip(MatrixMultiply(GetCameraMatrix(camera),MatrixPerspective(camera.fovy*DEG2RAD,aspect,.01,1000.)));
+        Frustum clip(MatrixMultiply(GetCameraMatrix(camera),MatrixPerspective(camera.fovy*DEG2RAD,aspect,.01,std::max(1000.,range*1.05+128.))));
+        const Vector3 forward=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
+        const Vector3 right=Vector3Normalize(Vector3CrossProduct(forward,camera.up));
+        const Vector3 up=Vector3CrossProduct(right,forward);
+        const float halfHeight=std::tan(camera.fovy*.5f*DEG2RAD),halfWidth=halfHeight*aspect;
         auto weigh=[&](const ReflectiveSurfaces& areas,BoundingBox bounds){
             if(!visible(bounds,clip))return;
             visibleWater=true;
@@ -2564,31 +3436,63 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 Vector3 center=Vector3Scale(Vector3Add(bounds.min,bounds.max),.5f);
                 auto& mirror=reflectionWeights[height];
                 mirror.weight+=.25f*area/(16.f+Vector3DistanceSqr(center,camera.position));
-                mirror.CoverFrame();
+                // On the reflecting plane the mirrored camera has inverted vertical
+                // coordinates. Cull the mirror pass to pixels that can sample it.
+                for(float x:{bounds.min.x,bounds.max.x})for(float z:{bounds.min.z,bounds.max.z}){
+                    const Vector3 offset=Vector3Subtract({x,height,z},camera.position);
+                    const float depth=Vector3DotProduct(forward,offset);
+                    if(depth<=.01f){mirror.CoverFrame();continue;}
+                    const float u=.5f+.5f*Vector3DotProduct(right,offset)/(halfWidth*depth);
+                    const float v=.5f-.5f*Vector3DotProduct(up,offset)/(halfHeight*depth);
+                    mirror.left=std::min(mirror.left,u);mirror.right=std::max(mirror.right,u);
+                    mirror.bottom=std::min(mirror.bottom,v);mirror.top=std::max(mirror.top,v);
+                }
             }
         };
         for(int i=0;i<Grid*Grid;++i)
             if(nearby(i)&&water_[i].vaoId&&waterOrigins_[i]==w.ChunkOrigin(i))weigh(surfaceAreas_[i],waterBounds_[i]);
         for(const auto& [pos,patch]:distant_){
-            auto wanted=sceneryWanted_.find(pos);
-            if(wanted!=sceneryWanted_.end()&&patch.water.vaoId)
+            if(patch.visible&&patch.water.vaoId)
                 weigh(patch.surfaceAreas,patch.bounds);
         }
+        for(const auto& [key,patch]:horizon_)if(patch.water.vaoId&&visible(patch.bounds,clip)){visibleWater=true;break;}
         if(settings.puddleRadius&&settings.puddleReflection)weather_.AddReflectionWeights(camera,aspect,reflectionWeights);
     }
+    const double lodTime=GetTime();
+    auto horizonFade=[&](const DistantPatch& patch){
+        if(patch.leaving)return -float(std::clamp((lodTime-patch.leaving)/.38,0.,1.));
+        return float(std::clamp(1.-(lodTime-patch.entered)/.38,0.,1.));
+    };
     TitleScene::WaterGeometry drawWater;
     if(visibleWater||(settings.puddleRadius&&weather_.HasPuddles())||!reflectionWeights.empty()||weather_.NeedsDepthCopy())drawWater=[&](Shader shader){
-        Material mat=terrain_;mat.shader=shader;rlDisableBackfaceCulling();
-        Frustum clip(MatrixMultiply(rlGetMatrixModelview(),rlGetMatrixProjection()));
+        rlDisableBackfaceCulling();
+        const Matrix vp=MatrixMultiply(rlGetMatrixModelview(),rlGetMatrixProjection());
+        Frustum clip(vp);
+        SetShaderValueMatrix(shader,shader.locs[SHADER_LOC_MATRIX_MVP],vp);
+        integer(shader,"texture0",0);
+        rlActiveTextureSlot(0);rlEnableTexture(atlas_.id);rlEnableShader(shader.id);
+        bool submitted=false;
+        float currentFade=0;
+        scalar(shader,"lodDissolve",0.f);
+        auto draw=[&](const Mesh& mesh,float fade=0.f){
+            if(fade!=currentFade){scalar(shader,"lodDissolve",fade);currentFade=fade;submitted=false;}
+            rlEnableShader(shader.id);
+            const int first=0,count=mesh.triangleCount*3;
+            rlEnableVertexArray(mesh.vaoId);
+            gfx::Ranges({&first,1},{&count,1},mesh.indices!=nullptr,submitted);
+            submitted=true;
+        };
         for(auto& [pos,patch]:distant_){
-            auto wanted=sceneryWanted_.find(pos);
-            if(wanted!=sceneryWanted_.end()&&patch.water.vaoId&&visible(patch.bounds,clip))DrawMesh(patch.water,mat,MatrixIdentity());
+            if(patch.visible&&patch.water.vaoId&&visible(patch.bounds,clip))draw(patch.water,horizonFade(patch));
         }
-        for(int i=0;i<Grid*Grid;++i)if(nearby(i)&&waterOrigins_[i]==w.ChunkOrigin(i)&&water_[i].vaoId&&visible(waterBounds_[i],clip))DrawMesh(water_[i],mat,MatrixIdentity());
+        for(const auto& patch:fadingScenery_)if(patch.water.vaoId&&visible(patch.bounds,clip))draw(patch.water,horizonFade(patch));
+        for(const auto& [key,patch]:horizon_)if(patch.water.vaoId&&visible(patch.bounds,clip))draw(patch.water,horizonFade(patch));
+        for(int i=0;i<Grid*Grid;++i)if(nearby(i)&&waterOrigins_[i]==w.ChunkOrigin(i)&&water_[i].vaoId&&visible(waterBounds_[i],clip))draw(water_[i]);
+        if(currentFade!=0.f)scalar(shader,"lodDissolve",0.f);
+        rlDisableVertexArray();rlDisableTexture();rlDisableShader();
         rlEnableBackfaceCulling();
     };
     const float leafRange=settings.leafDensity?float(settings.leafRadius):0.f;
-    const Vector4 canopyLod{camera.position.x,camera.position.y,camera.position.z,leafRange};
     std::vector<std::vector<unsigned char>> fallingExposure;
     for(const auto& tree:w.fallingTrees){
         std::unordered_set<VoxelWorld::KeyType> canopy;
@@ -2631,11 +3535,42 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
        std::any_of(w.drops.begin(),w.drops.end(),[](const auto& drop){return drop.kind==DragonStaff;})){
         bloomOnly=[&]{for(const auto& pose:spearCores)dragonSpear_.DrawGlow(pose,time);};
     }
+    const Vector3 spirit=Vector3Add(feet,{0,.34f+1.66f*ease((age-.55f)/(genesis::SoulRise-.55f)),0});
+    const float formed=ease((age-.25f)/.95f);
+    const float portal=passage==2?std::clamp((age-.93f)/.48f,0.f,1.f):0.f;
+    if(passage<0){
+        auto other=bloomOnly;
+        bloomOnly=[&,other]{
+            if(other)other();
+            const auto toward=Vector3Normalize(Vector3Subtract(camera.position,spirit));
+            const auto side=Vector3Normalize(Vector3CrossProduct(camera.up,toward));
+            const auto up=Vector3CrossProduct(toward,side);
+            for(int k=0;k<8;++k){
+                auto tip=[&](int j){
+                    float angle=j*PI*.25f+time*.13f;
+                    float radius=(j%2?.023f:(j%4?.105f:.145f))*formed;
+                    return Vector3Add(spirit,Vector3Add(Vector3Scale(side,std::cos(angle)*radius),Vector3Scale(up,std::sin(angle)*radius)));
+                };
+                DrawTriangle3D(spirit,tip(k),tip(k+1),{221,249,255,255});
+            }
+            DrawBillboard(camera,starlight_,spirit,.42f*formed,Color{201,250,255,255});
+            DrawBillboard(camera,starlight_,spirit,1.25f*formed,Color{24,107,149,105});
+        };
+    }
+    if(passage==2&&portal>0&&portal<1){
+        const Vector3 center=Vector3Add(feet,{0,.45f,0});
+        auto view=settings.Viewport();
+        auto uv=GetWorldToScreenEx(center,camera,int(view.width),int(view.height));
+        renderer.SetSpawnWave({uv.x/view.width,1-uv.y/view.height,portal,1});
+    }
     renderer.RenderView(time,settings,camera,Vector3Add(camera.position,Vector3Scale(direction,5.f)),
         Vector3Add(camera.position,Vector3Scale(direction,33.f)),shrineFire?light:Vector3{0,-5000,0},burning?Vector3Add(camp,{0,.5f,0}):Vector3{0,-5000,0},
         [&](Shader shader,TitleScene::Pass pass){
             const bool pointDepth=pass==TitleScene::Pass::PointShadow;
-            const bool depth=pass==TitleScene::Pass::Shadow||pointDepth;
+            const bool landscapeDepth=pass==TitleScene::Pass::LandscapeShadow;
+            const bool midDepth=pass==TitleScene::Pass::MidShadow;
+            const bool depth=pass==TitleScene::Pass::Shadow||midDepth||landscapeDepth||pointDepth;
+            const float cardRange=midDepth||landscapeDepth?0.f:pass==TitleScene::Pass::Reflection?std::min(32.f,leafRange):leafRange;
             const auto shadowSource=renderer.ShadowSource();
             auto nearSource=[&](Vector3 center,float bound){
                 return !pointDepth||Vector3DistanceSqr(center,{shadowSource.x,shadowSource.y,shadowSource.z})<(shadowSource.w+bound)*(shadowSource.w+bound);
@@ -2674,6 +3609,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             rlActiveTextureSlot(0);rlEnableTexture(atlas_.id);
             std::vector<int> starts;
             std::vector<int> counts;
+            bool reuseTerrainMaterial=false;
             auto drawSurface=[&](const Mesh& mesh,const BoundingBox& bounds,const std::vector<TerrainRange>& ranges){
                 starts.clear();counts.clear();
                 if(ranges.empty()||clip.contains(bounds)){
@@ -2684,20 +3620,20 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 }
                 if(starts.empty())return;
                 rlEnableShader(shader.id);rlEnableVertexArray(mesh.vaoId);
-                gfx::Ranges(starts,counts,mesh.indices!=nullptr);
+                gfx::Ranges(starts,counts,mesh.indices!=nullptr,reuseTerrainMaterial);
+                reuseTerrainMaterial=true;
             };
             std::vector<const DistantPatch*> visibleScenery;
-            struct SurfaceDraw {const Mesh* mesh;const BoundingBox* bounds;const std::vector<TerrainRange>* ranges;const MineralGlowTexture* glow;float distance;};
+            struct SurfaceDraw {const Mesh* mesh;const BoundingBox* bounds;const std::vector<TerrainRange>* ranges;const MineralGlowTexture* glow;float distance,fade;};
             std::vector<SurfaceDraw> surfaces;
             const auto forward=clip.planes.back();
-            auto queueSurface=[&](const Mesh& mesh,const BoundingBox& bounds,const std::vector<TerrainRange>& ranges,const MineralGlowTexture& glow){
+            auto queueSurface=[&](const Mesh& mesh,const BoundingBox& bounds,const std::vector<TerrainRange>& ranges,const MineralGlowTexture& glow,float fade=0.f){
                 auto c=Vector3Scale(Vector3Add(bounds.min,bounds.max),.5f);
-                surfaces.push_back({&mesh,&bounds,&ranges,&glow,c.x*forward.x+c.y*forward.y+c.z*forward.z});
+                surfaces.push_back({&mesh,&bounds,&ranges,&glow,c.x*forward.x+c.y*forward.y+c.z*forward.z,fade});
             };
             for(auto& [pos,patch]:distant_){
-                auto wanted=sceneryWanted_.find(pos);
-                if(wanted==sceneryWanted_.end()||!visible(patch.bounds,clip,leafExtent_+2.f))continue;
-                if(patch.mesh.vaoId)queueSurface(patch.mesh,patch.bounds,patch.ranges,patch.oreGlow);
+                if(!patch.visible||!visible(patch.bounds,clip,leafExtent_+2.f))continue;
+                if(patch.mesh.vaoId)queueSurface(patch.mesh,patch.bounds,patch.ranges,patch.oreGlow,horizonFade(patch));
                 visibleScenery.push_back(&patch);
 
             }
@@ -2705,12 +3641,23 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 queueSurface(land_[i],landBounds_[i],landRanges_[i],oreGlow_[i]);
 
             }
+            for(const auto& patch:fadingScenery_)
+                if(patch.mesh.vaoId&&visible(patch.bounds,clip))queueSurface(patch.mesh,patch.bounds,patch.ranges,patch.oreGlow,horizonFade(patch));
+            for(const auto& [key,patch]:horizon_)
+                if(patch.mesh.vaoId&&visible(patch.bounds,clip))queueSurface(patch.mesh,patch.bounds,patch.ranges,patch.oreGlow,horizonFade(patch));
             std::sort(surfaces.begin(),surfaces.end(),[](auto a,auto b){return a.distance<b.distance;});
-            SetShaderValue(shader,GetShaderLocation(shader,"canopyLod"),&canopyLod,SHADER_UNIFORM_VEC4);
+            const Vector4 passCanopy{camera.position.x,camera.position.y,camera.position.z,cardRange};
+            SetShaderValue(shader,GetShaderLocation(shader,"canopyLod"),&passCanopy,SHADER_UNIFORM_VEC4);
+            float currentFade=0;
+            scalar(shader,"lodDissolve",0.f);
             for(const auto& surface:surfaces){
+                if(currentFade!=surface.fade){scalar(shader,"lodDissolve",surface.fade);currentFade=surface.fade;reuseTerrainMaterial=false;}
+                if(!depth&&surface.glow->texture.id!=boundGlow)reuseTerrainMaterial=false;
                 bindOre(*surface.glow);drawSurface(*surface.mesh,*surface.bounds,*surface.ranges);
             }
             rlDisableVertexArray();rlActiveTextureSlot(0);rlDisableTexture();rlDisableShader();
+            if(currentFade!=0.f)scalar(shader,"lodDissolve",0.f);
+            if(landscapeDepth){rlEnableBackfaceCulling();return;}
             bindOre(emptyGlow);
             for(auto q:torchCells){
                 Vector3 center{q.x+.5f,q.y+.5f,q.z+.5f};
@@ -2884,23 +3831,39 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             std::map<std::pair<int,size_t>,std::vector<Matrix>> pressedGrass;
             leafInstances_.resize(leafCards_.size());
             for(auto& card:leafInstances_)for(auto& poses:card)poses.clear();
+            auto scaledPose=[](Matrix pose,float scale,Vector3 pivot){
+                // Keep the instance centre fixed and leave packed tint components intact.
+                Vector3 offset=Vector3Transform(pivot,pose);
+                pose.m0*=scale;pose.m1*=scale;pose.m2*=scale;
+                pose.m4*=scale;pose.m5*=scale;pose.m6*=scale;
+                pose.m8*=scale;pose.m9*=scale;pose.m10*=scale;
+                Vector3 shift=Vector3Subtract(offset,Vector3Transform(pivot,pose));
+                pose.m12+=shift.x;pose.m13+=shift.y;pose.m14+=shift.z;
+                return pose;
+            };
             auto addLeafCards=[&](float distance,int turn,int mask,int species,const Matrix& pose,const BentPlant* contact=nullptr){
-                float proximity=std::clamp(2.f*(1.f-distance/std::max(1.f,leafRange)),0.f,1.f);
+                float proximity=std::clamp(2.f*(1.f-distance/std::max(1.f,cardRange)),0.f,1.f);
                 float fraction=proximity*settings.leafDensity*.01f;
                 auto primary=sparseLeafCards_[turn][mask];
                 for(size_t j=0;j<leafCards_.size();++j){
                     if(fraction<1.f&&mask!=63&&!(leafCards_[j].sides[turn]&mask))continue;
-                    if(int(j)!=primary[0]&&!(int(j)==primary[1]&&settings.leafDensity>=50)&&
-                       (Hash(int(j),turn,87)&65535)>=65536.f*fraction)continue;
-                    auto& instance=leafInstances_[j][species].emplace_back(pose);
+                    bool leading=int(j)==primary[0]||(int(j)==primary[1]&&settings.leafDensity>=50);
+                    auto seed=Hash(int(std::floor(pose.m12)),int(std::floor(pose.m14)),unsigned(pose.m13+512));
+                    float threshold=leading?0.f:float(Hash(int(j),turn,seed)&65535)/65536.f*.87f;
+                    float growth=leading?std::clamp((cardRange-distance)/std::max(1.f,std::min(18.f,cardRange*.25f)),0.f,1.f):
+                                         std::clamp((fraction-threshold)/.13f,0.f,1.f);
+                    if(growth<=0.f)continue;
+                    growth=growth*growth*(3.f-2.f*growth);
+                    auto& instance=leafInstances_[j][species].emplace_back(scaledPose(pose,growth,{0,.5f,0}));
                     if(contact)ApplyFoliageBend(instance,contact->cards[j]);
                 }
             };
-            auto addCanopy=[&](const std::vector<CanopyCell>& cells){
-                if(leafRange<=0)return;
+            auto addCanopy=[&](const std::vector<CanopyCell>& cells,const BoundingBox& bounds){
+                const Vector3 closest=Vector3Clamp(camera.position,bounds.min,bounds.max);
+                if(cardRange<=0||Vector3DistanceSqr(closest,camera.position)>=cardRange*cardRange)return;
                 for(const auto& leaf:cells){
                     auto cell=leaf.pos;Vector3 center{cell.x+.5f,cell.y+.5f,cell.z+.5f};
-                    float distance=Vector3Distance(center,camera.position);if(distance>=leafRange)continue;
+                    float distance=Vector3Distance(center,camera.position);if(distance>=cardRange)continue;
                     if(!clip.intersects(center,leafExtent_*1.733f)||!nearSource(center,leafExtent_*1.733f))continue;
                     auto pose=canopyRotation(leaf.turn);
                     pose.m12+=center.x;pose.m13+=float(cell.y);pose.m14+=center.z;
@@ -2946,7 +3909,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             for(int i=0;i<Grid*Grid;++i){
                 auto bounds=landBounds_[i];bounds.max.y+=2.f;
                 if(!nearby(i)||meshOrigins_[i]!=w.ChunkOrigin(i)||!land_[i].vaoId||!visible(bounds,clip,leafExtent_+1.f))continue;
-                addCanopy(canopies_[i]);
+                addCanopy(canopies_[i],bounds);
                 for(const auto& [type,parts]:branches_[i])addInstances(visibleTrees[type],parts,type);
                 for(int kind=0;kind<PlantCount;++kind){
                     addInstances(visiblePlants[kind],vegetation_[i][kind],PlantBlock(kind));
@@ -2965,7 +3928,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                     const auto variation=Hash(cell.x,cell.z,uint32_t(cell.y));
                     float distance=Vector3Distance(center,camera.position);
                     const auto mask=fallingExposure[t][i-tree.first];
-                    bool detailed=canopy&&mask&&distance<leafRange;
+                    bool detailed=canopy&&mask&&distance<cardRange;
                     if(detailed)local=MatrixMultiply(MatrixMultiply(canopyRotation(cell),MatrixTranslate(0,-.5f,0)),MatrixScale(size,size,size));
                     Matrix pose=MatrixMultiply(MatrixMultiply(local,rotation),MatrixTranslate(center.x,center.y,center.z));
                     if(!canopy){visibleTrees[type].push_back(pose);continue;}
@@ -2974,11 +3937,11 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                     const auto species=canopySpeciesIndex(type);
                     if(detailed){
                         addLeafCards(distance,variation&15,mask,species,pose);
-                    }else if(mask||distance<leafRange)fallingCubes[species].push_back(pose);
+                    }else if(mask||distance<cardRange)fallingCubes[species].push_back(pose);
                 }
             }
             for(const auto* patch:visibleScenery){
-                addCanopy(patch->canopy);
+                addCanopy(patch->canopy,patch->bounds);
                 Vector3 center=Vector3Scale(Vector3Add(patch->bounds.min,patch->bounds.max),.5f);
                 const bool showGrass=std::hypot(center.x-camera.position.x,center.z-camera.position.z)<128.f;
                 if(showGrass)for(int kind=0;kind<PlantCount;++kind){
@@ -3008,11 +3971,18 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             std::map<int,std::vector<Matrix>> coarseBranches;
             for(auto& [type,items]:visibleTrees){
                 if(TreePart(type)){
-                    auto split=std::partition(items.begin(),items.end(),[&](const Matrix& pose){
-                        return Vector3DistanceSqr(Vector3Transform({.5f,.5f,.5f},pose),camera.position)<settings.branchRadius*settings.branchRadius;
-                    });
                     auto& cubes=coarseBranches[barkTile(type)];
-                    cubes.insert(cubes.end(),split,items.end());items.erase(split,items.end());
+                    size_t count=0;
+                    float band=std::clamp(settings.branchRadius*.25f,1.f,18.f);
+                    for(const Matrix pose:items){
+                        constexpr Vector3 pivot{.5f,.5f,.5f};
+                        float distance=Vector3Distance(Vector3Transform(pivot,pose),camera.position);
+                        float t=std::clamp((settings.branchRadius-distance)/band,0.f,1.f);
+                        t=t*t*(3.f-2.f*t);
+                        if(t<1.f)cubes.push_back(scaledPose(pose,1.f-t,pivot));
+                        if(t>0.f)items[count++]=scaledPose(pose,t,pivot);
+                    }
+                    items.resize(count);
                 }
                 if(!items.empty())DrawMeshInstanced(held_[int(type)],instanced,items.data(),int(items.size()));
             }
@@ -3034,17 +4004,23 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                 if(!depth)integer(shader,"worldSurface",0);
                 if(!depth)integer(shader,"travelerSkin",1);
                 // The first-person flame can be inside the hidden third-person avatar.
-                if(!viewTorch)renderer.DrawTraveler(shader,ride_?Vector3{}:feet,ride_?0:bodyYaw_,clipBody,ride_?&riderFrame_:nullptr);
+                if(passage==2){
+                    float growth=ease((age-1.25f)/.85f);
+                    if(growth>.001f){
+                        auto placement=MatrixMultiply(MatrixScale(growth,growth,growth),MatrixTranslate(feet.x,feet.y,feet.z));
+                        renderer.DrawTraveler(shader,{},bodyYaw_,false,&placement);
+                    }
+                }else if(!viewTorch)renderer.DrawTraveler(shader,ride_?Vector3{}:feet,ride_?0:bodyYaw_,clipBody,ride_?&riderFrame_:nullptr);
                 if(!depth)integer(shader,"travelerSkin",0);
                 if(ride_)DrawReins(renderer,shader);
                 for(int side=0;side<2;++side){
-                    if(casterLight>=0&&casterLight==lit[side].lightSlot)continue;
+                    if(passage!=0||(casterLight>=0&&casterLight==lit[side].lightSlot))continue;
                     Block item=handItems[side];
                     if(side==0&&item==Block::Air&&releaseTime_>0&&placedSlot_==w.player.selected)item=placedItem_;
                     Matrix grip{};
                     if(item==Block::Air||!renderer.TravelerGrip(ride_?Vector3{}:feet,ride_?0:bodyYaw_,grip,side==1))continue;
                     integer(shader,"tileAtlas",1);
-                    Matrix shape=side==0&&p.ForgeInReach()?forgeHammerPose(p,bodyYaw_):HeldItemPose(item,grip,ride_?PI:PI-bodyYaw_);
+                    Matrix shape=CarryBlock(item)?carriedBlock(renderer,ride_?Vector3{}:feet,ride_?0:bodyYaw_):item==IronShortSword?renderer.SwordTransform(ride_?Vector3{}:feet,ride_?0:bodyYaw_,side==1):side==0&&p.ForgeInReach()?forgeHammerPose(p,bodyYaw_):HeldItemPose(item,grip,ride_?PI:PI-bodyYaw_);
                     if(ride_)shape=MatrixMultiply(shape,riderFrame_);
                     if(IsCanopy(item)||IsPlant(item))rlDisableBackfaceCulling();
                     drawItemMesh(item,mat,depth&&lit[side].foreground?lit[side].pose.item:shape,pass);
@@ -3086,12 +4062,46 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             }
             dragonRenderer_.DrawWingTrails(w,camera);
             plasmaEffects_.Draw(w,dragonRenderer_,camera,time);
+            if(passage<0){
+                rlDisableDepthMask();BeginBlendMode(BLEND_ADDITIVE);
+                for(int i=0;i<68;++i){
+                    float t=std::clamp((age-.008f*i)/1.05f,0.f,1.f);
+                    float a=i*2.39996f+3.4f*t,spread=std::sin(PI*t)*(.5f+.08f*(i%8));
+                    auto spark=Vector3Lerp(Vector3Add(feet,{0,.22f,0}),spirit,ease(t));
+                    spark=Vector3Add(spark,{spread*std::cos(a),.28f*std::sin(a*1.7f)*spread,spread*std::sin(a)});
+                    if(t>0&&t<1)DrawBillboard(camera,starlight_,spark,.045f+.065f*std::sin(PI*t),{140,232,255,235});
+                }
+                for(int ring=0;ring<3;++ring)for(int k=0;k<40;++k){
+                    float a=age*(1.7f+ring*.32f)+ring*2.1f-k*.039f;
+                    auto v=Vector3RotateByAxisAngle({.34f*std::cos(a),0,.34f*std::sin(a)},{1,0,0},.38f+ring*.81f);
+                    DrawBillboard(camera,starlight_,Vector3Add(spirit,Vector3Scale(v,formed)),formed*(.048f-.0008f*k),Fade({76,215,255,255},1.f-k/40.f));
+                }
+                EndBlendMode();
+                if(formed>.001f){
+                    DrawSphereEx(spirit,.24f*formed,16,32,{12,48,89,128});
+                    const auto normal=Vector3Normalize(Vector3Subtract(camera.position,spirit));
+                    const auto side=Vector3Normalize(Vector3CrossProduct(camera.up,normal));
+                    const auto up=Vector3CrossProduct(normal,side);
+                    for(int i=0;i<64;++i){
+                        auto point=[&](int j){float a=j*2*PI/64;
+                            return Vector3Add(spirit,Vector3Add(Vector3Scale(side,.24f*formed*std::cos(a)),Vector3Scale(up,.24f*formed*std::sin(a))));};
+                        DrawLine3D(point(i),point(i+1),Fade({117,222,255,255},.36f+.22f*std::sin(i*2*PI/64)));
+                    }
+                }
+                rlDrawRenderBatchActive();rlEnableDepthMask();
+            }
             if(passage>0 && age<2.58f){
                 float opacity=ease(age/.45f)*(1-ease((age-1.62f)/.96f));
                 BeginBlendMode(BLEND_ADDITIVE);rlDisableDepthMask();
+                if(passage==2&&age<1.4f){
+                    DrawSphereEx(Vector3Add(feet,{0,.45f,0}),.20f*(1-ease((age-.9f)/.5f)),16,24,{12,28,59,235});
+                    DrawBillboard(camera,starlight_,Vector3Add(feet,{0,.45f,0}),.46f+1.3f*std::sin(PI*portal),{123,224,255,255});
+                }
                 for(int j=0;j<3;++j)for(int i=0;i<64;++i){
                     float t=i*2*PI/64+age*(j==1?-.85f:.7f),r=(.48f+.24f*j)*(.65f+.35f*ease(age/.9f));
                     Vector3 q{feet.x+r*std::cos(t),feet.y+.06f+.07f*j,feet.z+r*std::sin(t)};
+                    if(passage==2)r*=.40f+.65f*i/64.f+.14f*std::sin(age*4.f+j);
+                    q.x=feet.x+r*std::cos(t);q.z=feet.z+r*std::sin(t);
                     float next=t+2*PI/64;
                     if(i%8<7){
                         float width=j==1?.039f:.017f;
@@ -3145,7 +4155,7 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
             for(int side=0;side<2;++side){
                 const auto& hand=lit[side];
                 if(hand.foreground){
-                    BindViewArm(renderer);
+
                     integer(shader,"insideBody",0);integer(shader,"worldSurface",0);integer(shader,"tileAtlas",0);
                     integer(shader,"travelerSkin",1);DrawViewArm(renderer.PlayerModel(),shader,hand.pose.arm,side);integer(shader,"travelerSkin",0);
                     integer(shader,"tileAtlas",1);integer(shader,"worldSurface",1);
@@ -3155,79 +4165,27 @@ void RealmView::Landscape(TitleScene& renderer,const VoxelWorld& w,float time,co
                     renderer.DrawFire(camera,hand.wick,time,flameSize(hand.pose.item));
             }
             if(highlight&&showSelection&&!AimedCreature(w,4))if(auto aim=Target(w);aim&&aim->tumbleweed<0)DrawSelection(w,camera,aim->solid);
-        },w.OrbitalDay(),immersion,drawWater,reflectionWeights,lights,rayRevision_,weather_.look,[&](Texture2D depth){weather_.Draw(camera,weatherShader_,depth,renderer.FogColor(),renderer.FogRange());},&weather_,inLava,bloomOnly,drawSmoke);
-    if(uploadedTerrain_){terrainFence_=gfx::InsertFence();uploadedTerrain_=false;}
+        },w.OrbitalDay(),immersion,drawWater,reflectionWeights,lights,rayRevision_,weather_.look,[&](Texture2D depth){weather_.Draw(camera,weatherShader_,depth,renderer.FogColor(),renderer.FogRange());},&weather_,inLava,bloomOnly,drawSmoke,revealRadius_*Chunk);
     if(closeHandView&&(!worldLitHand(handItems[0])||(handItems[1]!=Block::Air&&!worldLitHand(handItems[1]))))FirstPerson(renderer,w,settings,time,handMotion,plasmaLights);
 }
-void RealmView::BindViewArm(const TitleScene& renderer){
-    if(!viewArms_[0].empty()&&armRevision_==renderer.PlayerRevision())return;
-    for(auto& arm:viewArms_){for(auto& part:arm)UnloadMesh(part.first);arm.clear();}
-    armRevision_=renderer.PlayerRevision();
-    for(int side=0;side<2;++side)BuildViewArm(renderer,side);
-}
-void RealmView::BuildViewArm(const TitleScene& renderer,int side){
-    auto& armMeshes=viewArms_[side];
-    const Model& player=renderer.PlayerModel();
-    std::vector<std::pair<Batch,int>> parts;
-    int root=-1,hand=-1;
-    for(int i=0;i<player.boneCount;++i){
-        if(std::strcmp(player.bones[i].name,side?"forearm.L":"forearm.R")==0)root=i;
-        if(std::strcmp(player.bones[i].name,side?"hand.L":"hand.R")==0)hand=i;
-    }
-    auto axis=QuaternionIdentity();
-    if(!renderer.CanDress() && root>=0 && hand>=0){
-        auto dir=Vector3Subtract(player.bindPose[root].translation,player.bindPose[hand].translation);
-        if(Vector3LengthSqr(dir)>.000001f)axis=QuaternionFromVector3ToVector3(Vector3Normalize(dir),{0,1,0});
-    }
-    Vector3 lo{1e10f,1e10f,1e10f},hi=Vector3Negate(lo);
-    if(root>=0)for(int j=0;j<player.meshCount;++j){
-        const Mesh& mesh=player.meshes[j];if(!mesh.boneIds||!mesh.boneWeights||!mesh.texcoords||!mesh.normals)continue;
-        Batch arm;
-        for(int t=0;t<mesh.triangleCount;++t){
-            std::array<int,3> indices{};bool member=true;
-            for(int k=0;k<3;++k){
-                int i=indices[k]=mesh.indices?mesh.indices[3*t+k]:3*t+k;
-                const float* weights=mesh.boneWeights+4*i;
-                int b=mesh.boneIds[i*4+int(std::max_element(weights,weights+4)-weights)];
-                for(int n=0;b>=0&&b<player.boneCount&&b!=root&&n<player.boneCount;++n)b=player.bones[b].parent;
-                if(b!=root){member=false;break;}
-            }
-            if(!member)continue;
-            for(int i:indices){
-                auto v=mesh.vertices+3*i,n=mesh.normals+3*i,uv=mesh.texcoords+2*i;
-                arm.positions.push_back({v[0],v[1],v[2]});arm.normals.push_back({n[0],n[1],n[2]});
-                arm.tex.push_back({uv[0],uv[1]});arm.color.push_back(WHITE);
-            }
-        }
-        if(!arm.positions.empty()){
-            for(auto& v:arm.positions){
-                v=Vector3RotateByQuaternion(v,axis);
-                lo=Vector3Min(lo,v);hi=Vector3Max(hi,v);
-            }
-            for(auto& n:arm.normals)n=Vector3RotateByQuaternion(n,axis);
-            parts.emplace_back(std::move(arm),player.meshMaterial[j]);
-        }
-    }
-    Vector3 wrist{(lo.x+hi.x)*.5f,std::lerp(lo.y,hi.y,.31f),(lo.z+hi.z)*.5f};
-    for(auto& [batch,material]:parts){
-        for(auto& v:batch.positions)v=Vector3Scale(Vector3Subtract(v,wrist),.57f/std::max(.001f,hi.y-lo.y));
-        TraceLog(LOG_INFO,"PLAYER: first-person %s arm, %d textured triangles",side?"left":"right",int(batch.positions.size()/3));
-        armMeshes.emplace_back(batch.Upload(),material);
-    }
-    if(armMeshes.empty())armMeshes.emplace_back(GenMeshCube(.15f,.51f,.16f),-1);
-}
-
 void RealmView::DrawViewArm(const Model& player,Shader shader,Matrix transform,int side) const{
-    for(const auto& [mesh,index]:viewArms_[side]){
-        Material material=index>=0?player.materials[index]:handMaterial_;
-        auto& map=material.maps[MATERIAL_MAP_ALBEDO];auto original=map;
-        if(index<0){map.color={224,165,121,255};map.texture={rlGetTextureIdDefault(),1,1,1,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};}
-        material.shader=shader;DrawMesh(mesh,material,transform);map=original;
+    // The new rig has a separate skinned mesh for each limb segment.
+    for(int i=0;i<player.meshCount;++i){
+        const Mesh& mesh=player.meshes[i];
+        if(!mesh.vertexCount||!mesh.boneIds||!mesh.boneWeights)continue;
+        int id=mesh.boneIds[std::max_element(mesh.boneWeights,mesh.boneWeights+4)-mesh.boneWeights];
+        while(id>=0&&id<player.boneCount){
+            if(std::string_view(player.bones[id].name)==(side?"upperarm.L":"upperarm.R")){
+                Material material=player.materials[player.meshMaterial[i]];
+                material.shader=shader;DrawMesh(mesh,material,transform);break;
+            }
+            id=player.bones[id].parent;
+        }
     }
 }
 void RealmView::FirstPerson(const TitleScene& renderer,const VoxelWorld& w,const GraphicsSettings& settings,float time,Vector4 motion,const std::array<Vector4,2>& plasma){
     auto view=settings.Viewport();const auto& player=renderer.PlayerModel();
-    BindViewArm(renderer);
+
     const auto& p=w.player;
     const Camera3D camera{{0,0,0},{0,0,-1},{0,1,0},50,CAMERA_PERSPECTIVE};
     BeginMode3D(camera);
@@ -3252,14 +4210,16 @@ void RealmView::FirstPerson(const TitleScene& renderer,const VoxelWorld& w,const
         renderer.BindPointShadows(handShader_,settings);
     }
     scalar(handShader_,"daylight",day);SetShaderValue(handShader_,GetShaderLocation(handShader_,"key"),&key,SHADER_UNIFORM_VEC3);
-    const Block items[]={p.belt[p.selected].type,p.Offhand().type};
+    const Block main=p.belt[p.selected].type,off=p.Offhand().type;
+    const Block block=CarryBlock(main)?main:main==Block::Air&&CarryBlock(off)?off:Block::Air;
+    const Block items[]={main,main!=Block::Air&&CarryBlock(off)?Block::Air:off};
     for(int side=0;side<2;++side){
-        const auto type=items[side];
-        if(worldLitHand(type)||(side==1&&type==Block::Air))continue;
-        auto pose=firstPersonPose(type,aspect,time,motion,side==1);
+        const auto type=block!=Block::Air?block:items[side];
+        if(worldLitHand(type)||type==Block::Air)continue;
+        auto pose=animatedHand(renderer,type,side==1);
         integer(handShader_,"tileAtlas",0);
-        DrawViewArm(player,handShader_,pose.arm,side);
-        if(type!=Block::Air){
+        if(block==Block::Air)DrawViewArm(player,handShader_,pose.arm,side);
+        if(type!=Block::Air&&(block==Block::Air||side==0)){
             handMaterial_.maps[MATERIAL_MAP_ALBEDO].color=WHITE;handMaterial_.maps[MATERIAL_MAP_ALBEDO].texture=atlas_;
             integer(handShader_,"tileAtlas",1);
             if(IsCanopy(type)||IsPlant(type))rlDisableBackfaceCulling();
@@ -3387,14 +4347,16 @@ void RealmView::BeginDeath(TitleScene& scene,const VoxelWorld& w){
 void RealmView::StepDeath(TitleScene& scene,const VoxelWorld& w,float dt,float age){scene.StepRagdoll(w,dt,age);}
 void RealmView::PrepareAfterlife(const GraphicsSettings& settings,float age){
     BeginFrame(settings.Viewport(),settings);
-    for(auto uniform:{"flash","remnant","horizon"})scalar(cosmic_,uniform,0);
-    scalar(cosmic_,"time",age);scalar(cosmic_,"soul",std::clamp((age-genesis::DeathSky)/(genesis::DeathEnd-genesis::DeathSky-.62f),0.f,1.f));
-    background(cosmic_,width_,height_);EndTextureMode();
+    Vector2 resolution{float(width_),float(height_)};
+    SetShaderValue(cosmic_,GetShaderLocation(cosmic_,"resolution"),&resolution,SHADER_UNIFORM_VEC2);
+    scalar(cosmic_,"time",age);scalar(cosmic_,"soul",std::clamp(age/genesis::SoulJourney,0.f,1.f));
+    BeginShaderMode(cosmic_);
+    DrawTexturePro(descentArt_,{0,0,float(descentArt_.width),float(descentArt_.height)},{0,0,resolution.x,resolution.y},{},0,WHITE);
+    EndShaderMode();EndTextureMode();
 }
 void RealmView::DrawAfterlife(Rectangle view,float age){
-    float fade=ease((age-genesis::DeathSky+.85f)/1.25f);
-    if(fade>0)DrawTexturePro(frame_.texture,{0,0,float(width_),-float(height_)},view,{},0,Fade(WHITE,fade));
-    float black=ease((age-genesis::DeathEnd+.73f)/.7f);
+    DrawTexturePro(frame_.texture,{0,0,float(width_),-float(height_)},view,{},0,WHITE);
+    float black=std::max(1-ease(age/.28f),ease((age-genesis::SoulJourney+.65f)/.65f));
     if(black>0)DrawRectangleRec(view,Fade(BLACK,black));
 }
 void RealmView::Cosmos(float time,uint32_t seed,bool returning){

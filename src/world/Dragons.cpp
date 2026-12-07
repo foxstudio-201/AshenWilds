@@ -251,8 +251,7 @@ DragonSpeeds Dragon::Speeds(int64_t worldSeed) const{
         {1.8f,4.3f,8.2f},{1.25f,2.9f,5.6f},{1.8f,4.2f,9.5f},{1.85f,4.4f,9.8f},
         {1.65f,3.9f,8.5f},{1.6f,3.8f,8.1f},{1.7f,4.15f,9.1f},{2.1f,6.4f,0},
         {2.2f,6.9f,0},{1.75f,4.9f,0},{1.4f,3.2f,6.7f},{1.55f,3.6f,7.1f},
-        {1.85f,4.7f,8.3f},{1.35f,3.3f,6.8f},
-        {1.05f,2.65f,5.25f},{1.65f,4.95f,7.2f},{1.9f,4.55f,8.45f},{1.35f,3.25f,7.7f}
+        {1.85f,4.7f,8.3f},{1.35f,3.3f,6.8f}
     };
     static_assert(std::size(breedSpeed)==DragonCount);
     const auto base=breedSpeed[breed];
@@ -262,18 +261,18 @@ DragonSpeeds Dragon::Speeds(int64_t worldSeed) const{
     return {base.walk*trait(0)*growth,base.run*trait(1)*growth,base.flight*trait(2)*std::sqrt(growth)};
 }
 float Dragon::BodyRadius() const{
-    static constexpr float radius[DragonCount]={1.05f,1.12f,.92f,.98f,.78f,1.20f,1.12f,.42f,.53f,.91f,.29f,.44f,1.08f,1.35f,1.14f,1.20f,.85f,1.26f};
+    static constexpr float radius[DragonCount]={1.05f,1.12f,.92f,.98f,.78f,1.20f,1.12f,.42f,.53f,.91f,.29f,.44f,1.08f,1.35f};
     return radius[breed]*Size();
 }
 float Dragon::BodyHeight() const{
-    static constexpr float height[DragonCount]={2.5f,1.75f,1.85f,1.95f,1.52f,2.85f,2.48f,1.15f,1.52f,1.95f,.67f,1.08f,2.40f,2.75f,1.75f,2.15f,1.65f,1.65f};
+    static constexpr float height[DragonCount]={2.5f,1.75f,1.85f,1.95f,1.52f,2.85f,2.48f,1.15f,1.52f,1.95f,.67f,1.08f,2.40f,2.75f};
     return height[breed]*Size();
 }
 unsigned Dragon::TreatsNeeded(int64_t seed) const{
     // Ranges follow the species order of DragonBreeds.
     static constexpr std::array<std::pair<unsigned,unsigned>,DragonCount> meals{{
         {4,7},{2,4},{9,14},{10,16},{5,9},{12,18},{13,20},
-        {3,5},{6,9},{4,7},{1,3},{4,7},{9,14},{8,13},{3,6},{8,14},{7,12},{9,14}
+        {3,5},{6,9},{4,7},{1,3},{4,7},{9,14},{8,13}
     }};
     auto [low,high]=meals[breed];
     return low+Hash(int(id),breed,uint32_t(seed))%(high-low+1);
@@ -506,7 +505,7 @@ void VoxelWorld::BurstPlasma(const PlasmaBolt& bolt,std::array<float,3> normal,u
     const Dragon* caster=FindDragon(bolt.caster);
     if(bolt.caster!=mountedDragon&&(!caster||!caster->tamed)&&recipe.mode!=Mode::Creative&&player.health>0){
         int hit=damage(player.x,player.y+player.Height()*.5f,player.z);
-        if(hit){int before=player.health;player.Hit(hit);if(player.health<before)DefendOwner(DragonFocus::Dragon,bolt.caster);}
+        if(hit){int before=player.health;player.Hit(hit,Traveler::Cause::Plasma);if(player.health<before)DefendOwner(DragonFocus::Dragon,bolt.caster);}
     }
     for(size_t i=goblins.size();i-->0;){
         auto& g=goblins[i];int hit=std::min(g.health,damage(g.x,g.y+Goblin::Eye*.7f,g.z));
@@ -1115,7 +1114,7 @@ void VoxelWorld::StepDragons(float seconds,std::optional<std::array<float,3>> ri
                     FinishGoblinHit(hit,d.x,d.y,d.z);
                 }
             }else if(sight.kind==DragonFocus::Player){
-                int before=player.health;player.Hit(temper==DragonTemper::Territorial?9:6);
+                int before=player.health;player.Hit(temper==DragonTemper::Territorial?9:6,Traveler::Cause::Dragon);
                 if(player.health<before)DefendOwner(DragonFocus::Dragon,d.id);
             }else if(sight.kind==DragonFocus::Dragon){
                 for(auto& other:dragons)if(other.id==sight.id)DamageMob(other.health,StoneAxe,sight.x,sight.y,sight.z,false);
@@ -1332,7 +1331,7 @@ void VoxelWorld::StepDragons(float seconds,std::optional<std::array<float,3>> ri
                 int damage=int(std::ceil(std::max(0.f,impact-12.f)*1.25f));
                 if(damage){
                     d.health=std::max(0,d.health-damage);
-                    if(recipe.mode!=Mode::Creative)player.Hit((damage+1)/2);
+                    if(recipe.mode!=Mode::Creative)player.Hit((damage+1)/2,Traveler::Cause::Crash);
                     dragonSounds.push_back({d.breed,d.health?DragonCall::Hurt:DragonCall::Death,d.id,d.x,d.y,d.z});
                 }
                 if(down&&d.vy<0){
@@ -1441,17 +1440,17 @@ bool VoxelWorld::ReadDragons(std::istream& in,int version){
     for(size_t i=0;i<live;++i){
         Dragon d;
         if(!(in>>d.id>>d.breed>>d.coat>>d.x>>d.y>>d.z>>d.homeX>>d.homeZ>>d.vx>>d.vy>>d.vz>>d.yaw>>d.age>>d.health)||d.health<=0||d.health>Dragon::MaxHealth||
-           !d.id||d.id>=nextDragon_||!ids.insert(d.id).second||d.breed<0||d.breed>=DragonCount||d.coat<0||d.coat>255||
+           !d.id||d.id>=nextDragon_||!ids.insert(d.id).second||d.breed<0||(d.breed>=DragonCount&&!RetiredDragonBreed(d.breed))||d.coat<0||d.coat>255||
            !validPosition(d.x,d.y,d.z)||!validPosition(d.homeX,d.y,d.homeZ)||!(std::abs(d.vx)+std::abs(d.vy)+std::abs(d.vz)<100)||
            !std::isfinite(d.yaw)||!(d.age>=0&&d.age<1e12))return false;
         if(version>=2){
             int sex,travel;
             if(!(in>>sex>>travel>>d.travelTime>>d.landingX>>d.landingY>>d.landingZ)||sex<0||sex>1||travel<0||travel>3||
-               !(d.travelTime>=0&&d.travelTime<=120)||!validPosition(d.landingX,d.landingY,d.landingZ)||(travel!=0&&!DragonBreeds[d.breed].flies))return false;
+               !(d.travelTime>=0&&d.travelTime<=120)||!validPosition(d.landingX,d.landingY,d.landingZ)||(travel!=0&&!RetiredDragonBreed(d.breed)&&!DragonBreeds[d.breed].flies))return false;
             d.female=sex!=0;d.travel=DragonTravel(travel);
         }else{
             d.female=(Hash(int(d.id),d.breed,uint32_t(recipe.seed))&1)!=0;
-            if(DragonBreeds[d.breed].flies&&d.age>=12&&(std::abs(d.vy)>.05f||std::hypot(d.vx,d.vz)>2))d.travel=DragonTravel::Cruising;
+            if(!RetiredDragonBreed(d.breed)&&DragonBreeds[d.breed].flies&&d.age>=12&&(std::abs(d.vy)>.05f||std::hypot(d.vx,d.vz)>2))d.travel=DragonTravel::Cruising;
             d.travelTime=6+d.id%8;
         }
         if(version>=3){
@@ -1477,6 +1476,10 @@ bool VoxelWorld::ReadDragons(std::istream& in,int version){
             d.order=DragonOrder(order);d.quarry=DragonFocus(focus);
         }
         if(version>=8&&!(in>>d.returningToOwner))return false;
+        if(RetiredDragonBreed(d.breed)){
+            if(d.id==mountedDragon)mountedDragon=0;
+            continue;
+        }
         d.motion=d.travel==DragonTravel::Cruising?DragonMotion::Glide:d.travel==DragonTravel::Approaching?DragonMotion::Land:
             d.travel==DragonTravel::Climbing?DragonMotion::Takeoff:d.resting;
         d.weights.fill(0);d.weights[size_t(d.motion)]=1;d.fadeFrom=d.weights;
@@ -1485,8 +1488,8 @@ bool VoxelWorld::ReadDragons(std::istream& in,int version){
     if(mountedDragon&&(!Mount()||!Mount()->tamed||!Mount()->CanCarry()))return false;
     for(size_t i=0;i<eggs;++i){
         DragonNest n;
-        if(!(in>>n.kind>>n.x>>n.y>>n.z>>n.remaining)||n.kind<0||n.kind>=HatchCount||!Inside(n.x,n.y,n.z)||!(n.remaining>=0&&n.remaining<=60))return false;
-        nests.push_back(n);
+        if(!(in>>n.kind>>n.x>>n.y>>n.z>>n.remaining)||n.kind<0||(n.kind>=HatchCount&&!RetiredDragonNest(n.kind))||!Inside(n.x,n.y,n.z)||!(n.remaining>=0&&n.remaining<=60))return false;
+        if(!RetiredDragonNest(n.kind))nests.push_back(n);
     }
     return true;
 }

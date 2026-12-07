@@ -1,3 +1,4 @@
+#include "render/ItemContact.h"
 #include "render/DragonRenderer.h"
 #include "raymath.h"
 #include "rlgl.h"
@@ -511,7 +512,8 @@ void DragonRenderer::Rig::LoadWingPose(const std::filesystem::path& path,bool ro
     if(!file||get<uint32_t>(file)!=magic)throw std::runtime_error("Invalid wing pose: "+path.string());
     for(unsigned i=0;i<bones.size();++i){
         if(!bones[i].flightWing)continue;
-        if(text(file)!=bones[i].name)throw std::runtime_error("Wing pose does not match joint "+bones[i].name);
+        const auto joint=text(file);
+        if(joint!=bones[i].name)throw std::runtime_error(path.string()+": expected wing joint "+bones[i].name+", found "+joint);
         const auto pose=get<Pose>(file);
         if(rolling)rollPose.push_back({i,{pose,get<Pose>(file)}});
         else foldPose.emplace_back(i,pose);
@@ -1189,6 +1191,10 @@ std::vector<DragonRenderer::CrestTip> DragonRenderer::Crest(const Dragon& d) con
         tips.push_back({Vector3Transform(scale.tip,transform),Vector3Normalize({transform.m4,transform.m5,transform.m6})});
     }
     return tips;
+}
+bool DragonRenderer::Touches(const Dragon& d,const ItemContact& item) const{
+    auto it=instances_.find(d.id);
+    return it!=instances_.end()&&item.Touches(it->second.mesh,DragonTransform(d));
 }
 std::optional<RayCollision> DragonRenderer::Intersect(const Dragon& d,Ray ray) const{
     auto it=instances_.find(d.id);

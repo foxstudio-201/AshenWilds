@@ -58,7 +58,9 @@ void PlayerRig::Bind(Model& m) {
             int b=mesh.boneIds[v*4+(std::max_element(weights,weights+4)-weights)];
             if(b>=m.boneCount) continue;
             Vector3 p{mesh.vertices[3*v],mesh.vertices[3*v+1],mesh.vertices[3*v+2]};
-            if(atlas.width==256 && atlas.height==256 && mesh.texcoords2){
+            if((b==lids_[0]||b==lids_[1]) && mesh.texcoords2 && atlas.width!=256){
+                pixelLids_.push_back({mesh.vertices+3*v+1,p.y,mesh.texcoords2[2*v]});
+            }else if(atlas.width==256 && atlas.height==256 && mesh.texcoords2){
                 for(int k=0;k<2;++k){
                     float offset=mesh.texcoords2[2*v+k];
                     if(std::abs(offset)>1e-7f)pixelLids_.push_back({mesh.vertices+3*v+k+1,mesh.vertices[3*v+k+1],offset});
@@ -273,8 +275,8 @@ void PlayerRig::Face(Pose& pose,float time,float dt,Vector2 gaze) {
     float close=std::max({BlinkAt(phase-1.7f),BlinkAt(phase-5.4f),BlinkAt(phase-5.72f),BlinkAt(phase-8.4f),BlinkAt(manualBlink_)});
     close=Lerp(features_[0],1.f,close);
     float fixation=std::floor(time*1.17f);
-    gaze.x=std::clamp(gaze.x+.35f*std::sin(fixation*2.79f),-1.f,1.f);
-    gaze.y=std::clamp(gaze.y+.24f*std::cos(fixation*1.52f),-1.f,1.f);
+    gaze.x=std::clamp(gaze.x+.025f*std::sin(fixation*2.79f),-1.f,1.f);
+    gaze.y=std::clamp(gaze.y+.02f*std::cos(fixation*1.52f),-1.f,1.f);
     eyesAim_=Vector2Lerp(eyesAim_,gaze,1.f-std::exp(-26.f*dt));
     Quaternion head=QuaternionMultiply(pose[head_].rotation,QuaternionInvert(headBind_));
     auto shift=[&](int i,Vector3 v){if(i>=0)pose[i].translation=Vector3Add(pose[i].translation,Vector3RotateByQuaternion(v,head));};
@@ -285,7 +287,7 @@ void PlayerRig::Face(Pose& pose,float time,float dt,Vector2 gaze) {
     for(auto v:mouthVertices_) *v.coordinate=v.base+v.offset*(features_[4]/.007f);
     for(int i=0;i<2;++i) {
         float side=i ? -1.f : 1.f;
-        shift(eyes_[i],{eyesAim_.x*.009f,-eyesAim_.y*.003f,0});
+        shift(eyes_[i],{eyesAim_.x*.034f,-eyesAim_.y*.019f,0});
         if(pixelLids_.empty()) Rotate(pose,lids_[i],QuaternionFromAxisAngle(Vector3RotateByQuaternion({1,0,0},head),-PI*.5f));
         shift(brows_[i],{0,features_[1],0});
         Rotate(pose,brows_[i],QuaternionFromAxisAngle(Vector3RotateByQuaternion({0,0,1},head),side*features_[2]));

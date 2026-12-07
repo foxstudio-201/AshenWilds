@@ -2,8 +2,10 @@
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
 uniform sampler2D sceneTexture;
+uniform vec4 spawnWave;
 uniform sampler2D diffuseRadiance;
 uniform sampler2D sceneDepth;
+uniform sampler2D titleShadowMask;
 uniform sampler2D kilnSmoke,kilnSmokeDepth;
 uniform int hasKilnSmoke;
 uniform sampler2D opaqueDepth,waves;
@@ -21,6 +23,8 @@ uniform sampler2D moonShadow, moonNearShadow;
 uniform vec3 moonDirection;
 uniform vec3 shaftColor;
 uniform int immersed,depthReadable,causticShadows;
+uniform int titleBackdrop;
+uniform int titleShadowMaskEnabled;
 uniform float daylight,windTime,waterTime,eyeDepth,causticSun;
 uniform float airFogFar;
 uniform vec3 mist; // strength, lowest base, highest top
@@ -34,12 +38,13 @@ uniform float overcast,lightning;
 #include "caustics.glsl"
 out vec4 finalColor;
 
-// raylib desktop's default perspective clip range is 0.01 to 1000.
+uniform vec2 cameraClip;
+float linearDepth(float depth){return cameraClip.x*cameraClip.y/(cameraClip.y-depth*(cameraClip.y-cameraClip.x));}
 vec3 viewPosition(vec2 uv) {
     vec2 halfPixel=.5/vec2(textureSize(sceneDepth,0));
     uv=clamp(uv,halfPixel,1.-halfPixel);
     float depth = textureLod(sceneDepth,uv,0.).r;
-    float z = 10.0 / (1000.0-depth*999.99);
+    float z = linearDepth(depth);
     return vec3((2.*uv-1.)*projectionScale*z,-z);
 }
 // Sample each column at the ray's elevation before interpolating. A cliff or
@@ -85,29 +90,31 @@ vec3 driftingMist(vec3 scene,vec3 eye,vec3 ray,float distanceToSurface){
 }
 float contactOcclusion(vec2 uv) {
     vec3 center = viewPosition(uv);
+    if(textureLod(sceneDepth,uv,0.).r>=1.)return 1.;
     float reach=length(center);
-    float footprint=aoRadius*float(textureSize(sceneDepth,0).y)/(-2.*center.z*projectionScale.y);
-    float confidence=(1.-smoothstep(10.,34.,reach))*smoothstep(1.4,4.2,footprint);
-    if(confidence<=.001)return 1.;
+    float worldPerPixel=-2.*center.z*projectionScale.y/float(textureSize(sceneDepth,0).y);
+    float coarse=smoothstep(12.,90.,reach);
+    float confidence=mix(1.,.66,coarse);
     vec2 texel=1./vec2(textureSize(sceneDepth,0));
     vec3 left=center-viewPosition(uv-vec2(texel.x,0.)),right=viewPosition(uv+vec2(texel.x,0.))-center;
     vec3 down=center-viewPosition(uv-vec2(0.,texel.y)),up=viewPosition(uv+vec2(0.,texel.y))-center;
     vec3 dx=abs(left.z)<abs(right.z)?left:right,dy=abs(down.z)<abs(up.z)?down:up;
     if(max(abs(dx.z),abs(dy.z))>.06-.015*center.z)return 1.;
     vec3 plane=cross(dx,dy),normal=plane/max(length(plane),.00000001);
-    float radius = aoRadius;
+    float radius=max(aoRadius,3.5*worldPerPixel);
     vec2 stepUV = vec2(radius) / (-2.*center.z*projectionScale);
     float blocked=0.;
     for (int i=0;i<16;++i) {
-        float t=(float(i)+.5)/16.;
+        if(coarse>=1. && i>=6)break;
+        float t=i<6?(float(i)+.5)/6.:(float(i-6)+.5)/10.;
         float angle=float(i)*2.39996;
         vec2 p=uv+vec2(cos(angle),sin(angle))*sqrt(t)*stepUV;
         if(any(lessThan(p,texel*.5))||any(greaterThan(p,1.-texel*.5)))continue;
         vec3 delta=viewPosition(p)-center;
         float d=max(length(delta),.0001);
-        blocked+=max(dot(normal,delta/d)-.12,0.)*(1.-smoothstep(.04,radius*1.4,d));
+        blocked+=(i<6?1.:1.-coarse)*max(dot(normal,delta/d)-.12,0.)*(1.-smoothstep(.04,radius*1.4,d));
     }
-    return mix(1.,clamp(1.-blocked*.16,.40,1.),confidence);
+    return mix(1.,clamp(1.-blocked*2.56/(16.-10.*coarse),.40,1.),confidence);
 }
 float luminance(vec3 c) { return dot(c,vec3(.2126,.7152,.0722)); }
 vec3 antialias(vec2 uv) {
@@ -147,50 +154,52 @@ vec3 indirectLight(vec2 uv) {
     }
     return gathered*(1.6/float(giSamples));
 }
-float shadowVisibility(vec3 world) {
-    vec3 q=(moonNearVP*vec4(world,1)).xyz*.5+.5;
-    if(all(greaterThan(q,vec3(.003))) && all(lessThan(q,vec3(.997))))
-        return smoothstep(-.00023,.00010,textureLod(moonNearShadow,q.xy,0.).r-q.z+.0001);
-    q=(moonVP*vec4(world,1)).xyz*.5+.5;
-    if(any(lessThan(q,vec3(0))) || any(greaterThan(q,vec3(1)))) return 1.;
-    return smoothstep(-.00045,.00018,textureLod(moonShadow,q.xy,0.).r-q.z+.0002);
-}
-uniform float atmosphereDensity;
-vec3 shafts(vec2 uv,out float transmission){
-    vec3 view=viewPosition(uv);
-    vec3 dir=normalize(mat3(inverseView)*normalize(view));
-    float reach=min(length(view),immersed!=0?24.:105.);
-    float phaseG=immersed!=0?.76:.69;
-    float mu=dot(dir,moonDirection);
-    float phase=(1.-phaseG*phaseG)/pow(max(.11,1.+phaseG*phaseG-2.*phaseG*mu),1.5);
-    float jitter=fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))));
-    float scattered=0.,throughput=1.;
-    float invCount=1./float(raySamples);
-    // Sample the cloud beam at the beginning, midpoint and end of the
-    // visible segment. Interpolate between these with the local shadow samples.
-    vec3 eye=inverseView[3].xyz;
-    vec3 beamSamples=vec3(1.);
-    if(cloudMode>=2&&immersed==0)
-        for(int j=0;j<3;++j)beamSamples[j]=cloudTransmission(eye+dir*(reach*.5*float(j)),moonDirection,overcast,windTime,cloudShadowQuality);
-    for(int i=0;i<raySamples;++i){
-        float a=float(i)*invCount,b=a+invCount;
-        float t=reach*mix(a*a,b*b,.24+.52*jitter),dt=reach*(b*b-a*a);
-        vec3 world=inverseView[3].xyz+dir*t;
-        float density=immersed!=0?.065:.022*atmosphereDensity*exp(-max(0.,world.y-inverseView[3].y+1.)*.064);
-        float extinction=exp(-density*dt);
-        float beam=shadowVisibility(world);
-        float tCloud=t/max(.001,reach)*2.;
-        beam*=tCloud<1.?mix(beamSamples.x,beamSamples.y,tCloud):mix(beamSamples.y,beamSamples.z,tCloud-1.);
-        scattered+=throughput*(1.-extinction)*beam;throughput*=extinction;
+#include "beam_visibility.glsl"
+uniform sampler2D shaftField,cloudField;
+vec4 sampleCloudLayer(vec2 uv,vec3 view){
+    ivec2 dims=textureSize(cloudField,0);
+    vec2 p=uv*vec2(dims)-.5, f=fract(p);
+    ivec2 base=ivec2(floor(p));
+    float reach=min(-view.z,950.);
+    vec4 layer=vec4(0.);
+    float total=0.;
+    for(int y=0;y<2;++y)for(int x=0;x<2;++x){
+        ivec2 at=clamp(base+ivec2(x,y),ivec2(0),dims-1);
+        vec2 tapUV=(vec2(at)+.5)/vec2(dims);
+        float z=min(linearDepth(textureLod(sceneDepth,tapUV,0.).r),950.);
+        float delta=(z-reach)/max(2.,reach*.04);
+        vec2 weight=mix(1.-f,f,vec2(x,y));
+        float w=weight.x*weight.y/(1.+delta*delta);
+        layer+=w*texelFetch(cloudField,at,0);
+        total+=w;
     }
-    transmission=throughput;
-    float strength=daylight>=0.&&immersed==0 ? .34 : .225;
-    return shaftColor*scattered*(.050+strength*min(phase,8.));
+    return layer/max(total,.0000001);
+}
+vec2 sampleShafts(vec2 uv,float distanceToSurface){
+    ivec2 size=textureSize(shaftField,0);
+    vec2 pixel=uv*vec2(size)-.5,f=fract(pixel);
+    ivec2 base=ivec2(floor(pixel));
+    vec2 light=vec2(0.);
+    float total=0.;
+    for(int y=0;y<2;++y)for(int x=0;x<2;++x){
+        vec3 tap=texelFetch(shaftField,clamp(base+ivec2(x,y),ivec2(0),size-1),0).rgb;
+        vec2 weight=mix(1.-f,f,vec2(x,y));
+        float delta=(tap.b-distanceToSurface)/max(1.,.04*distanceToSurface);
+        float w=weight.x*weight.y/(1.+delta*delta);
+        light+=w*tap.rg;
+        total+=w;
+    }
+    return light/max(total,.000001);
 }
 void main() {
     vec2 uv=fragTexCoord,offset=vec2(0.);
     vec2 dimensions=vec2(textureSize(sceneTexture,0));
     vec2 aspect=vec2(dimensions.x/dimensions.y,1.);
+    if(spawnWave.w>0.){
+        vec2 d=(uv-spawnWave.xy)*aspect;
+        float r=length(d),t=spawnWave.z;
+        offset+=d/max(.001,r)/aspect*.032*sin(3.14159*t)*exp(-90.*abs(r-.42*t));
+    }
     ivec2 tile=clamp(ivec2(uv*8.),ivec2(0),ivec2(7));
     int mask=immersed==0?lensTiles[tile.y*8+tile.x]:0;
     for(int i=0;mask!=0;++i,mask>>=1){
@@ -206,14 +215,32 @@ void main() {
     }
     uv=clamp(uv+offset,.5/dimensions,1.-.5/dimensions);
     vec3 scene=antialias(uv);
+    if(titleBackdrop!=0&&depthReadable!=0&&textureLod(sceneDepth,uv,0.).r>=.99999){
+        vec3 photo=pow(max(scene,vec3(0.)),vec3(1./2.2));
+        if(titleShadowMaskEnabled!=0){
+            vec2 shadowTexel=1./vec2(textureSize(titleShadowMask,0));
+            float shadow=0.;
+            for(int y=-2;y<=2;++y)for(int x=-2;x<=2;++x){
+                float wx=abs(x)==0?6.:abs(x)==1?4.:1.;
+                float wy=abs(y)==0?6.:abs(y)==1?4.:1.;
+                shadow+=wx*wy*textureLod(titleShadowMask,uv+vec2(x,y)*shadowTexel*1.8,0.).r;
+            }
+            shadow=clamp(shadow/256.,0.,1.);
+            photo*=mix(vec3(1.),vec3(.30,.36,.49),shadow*.88);
+        }
+        if(bloomStrength>0.)photo+=texture(texture0,uv).rgb*bloomStrength;
+        finalColor=vec4(photo,1.);
+        return;
+    }
     float visible=1.;
     if(daylight>=0.&&immersed==0&&(aoEnabled!=0||giSamples>0||raySamples>0))
         visible=1.-smoothstep(.27*airFogFar,airFogFar,length(viewPosition(uv)));
-    if (aoEnabled!=0&&visible>0.) scene*=mix(1.,contactOcclusion(uv),visible);
+    if (aoEnabled!=0) scene*=contactOcclusion(uv);
     if(giSamples>0&&visible>0.) scene+=visible*sqrt(max(scene,vec3(.004)))*indirectLight(uv);
     if(raySamples>0){
-        float transmission;
-        vec3 scattered=shafts(uv,transmission);
+        vec2 beam=sampleShafts(uv,min(length(viewPosition(uv)),immersed!=0?24.:105.));
+        float transmission=beam.y;
+        vec3 scattered=shaftColor*beam.x;
         // Attenuate incident radiance along the same visible segment as the in-scattered light.
         if(daylight>=0.&&immersed==0)
             scene*=mix(1.,transmission,.46*visible*(1.-smoothstep(.99985,1.,textureLod(sceneDepth,uv,0.).r)));
@@ -247,13 +274,16 @@ void main() {
     }
     if((cloudMode>=2||mist.x>.001)&&immersed==0&&depthReadable!=0){
         vec3 view=viewPosition(uv),ray=normalize(mat3(inverseView)*view);
-        if(cloudMode>=2)scene=marchClouds(scene,inverseView[3].xyz,ray,length(view),moonDirection,max(daylight,0.),overcast,lightning,skyPigment,windTime);
+        if(cloudMode>=2){
+            vec4 layer=sampleCloudLayer(uv,view);
+            scene=scene*layer.a+layer.rgb;
+        }
         if(mist.x>.001)scene=driftingMist(scene,inverseView[3].xyz,ray,length(view));
         if(hasKilnSmoke!=0){
             vec4 puff=textureLod(kilnSmoke,uv,0.);
             if(puff.a>.001){
                 float depth=textureLod(kilnSmokeDepth,uv,0.).r;
-                float distanceToPuff=length(view)/(-view.z)*10./(1000.-depth*999.99);
+                float distanceToPuff=length(view)/(-view.z)*linearDepth(depth);
                 vec3 lit=puff.rgb/puff.a;
                 if(cloudMode>=2)lit=marchClouds(lit,inverseView[3].xyz,ray,distanceToPuff,moonDirection,max(daylight,0.),overcast,lightning,skyPigment,windTime);
                 if(mist.x>.001)lit=driftingMist(lit,inverseView[3].xyz,ray,distanceToPuff);

@@ -9,6 +9,7 @@ struct Material {
     explicit Material(Renderer& renderer) : pipeline(renderer) {}
     DirectDraw pipeline;
     std::vector<std::string> uniforms;
+    std::unordered_map<std::string,int> locations;
     std::unordered_map<std::string,unsigned> textureUnits;
 };
 

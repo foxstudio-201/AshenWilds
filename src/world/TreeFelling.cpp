@@ -24,13 +24,15 @@ float FallingTree::Scale(size_t i)const{
     if(!landed||i!=first||release<=0)return 1.f;
     float t=std::min(1.f,release/Interval());return 1-t*t*(3-2*t);
 }
-bool VoxelWorld::FellTree(Cell cut,float dx,float dz){
+bool VoxelWorld::FellTree(Cell cut,float dx,float dz,bool dropsOnly){
     Block material=Get(cut.x,cut.y,cut.z);
-    if(!timber(material))return false;
+    if(!IsTrunk(material))return false;
     const auto cutKey=Key(cut.x,cut.y,cut.z);
+    if(stumpCells_.contains(cutKey))return false;
     auto owner=treeOwners_.find(cutKey);
     bool natural=owner!=treeOwners_.end()&&!edits_.contains(cutKey);
-    Cell origin=natural?Decode(owner->second):cut;
+    const auto ownerKey=natural?owner->second:cutKey;
+    Cell origin=natural?Decode(ownerKey):cut;
     std::vector<TreeCell> nodes;
     std::unordered_map<KeyType,int> index;
     auto add=[&](Cell p,Block block){
@@ -40,7 +42,7 @@ bool VoxelWorld::FellTree(Cell cut,float dx,float dz){
         for(int z=chunk(origin.z-TreeReach);z<=chunk(origin.z+TreeReach);++z)for(int x=chunk(origin.x-TreeReach);x<=chunk(origin.x+TreeReach);++x){
             for(auto k:Extras({x,z})){
                 auto it=treeOwners_.find(k);
-                if(it!=treeOwners_.end()&&it->second==owner->second&&!edits_.contains(k))add(Decode(k),trees_.at(k));
+                if(it!=treeOwners_.end()&&it->second==ownerKey&&!edits_.contains(k))add(Decode(k),trees_.at(k));
             }
         }
     }else{
@@ -54,12 +56,10 @@ bool VoxelWorld::FellTree(Cell cut,float dx,float dz){
                 if(it!=edits_.end()&&timber(it->second))add(q,it->second);
             }
         }
-        if(std::none_of(nodes.begin(),nodes.end(),[](auto n){return IsCanopy(n.type);}))return false;
     }
-    if(nodes.size()<2||!index.contains(cutKey))return false;
+    if(!index.contains(cutKey)||std::none_of(nodes.begin(),nodes.end(),[](auto n){return IsCanopy(n.type);}))return false;
     int base=TopY()+1;
     for(auto n:nodes)if(IsTrunk(n.type))base=std::min(base,n.cell.y);
-    if(base>TopY())return false;
     const int count=int(nodes.size()),cutIndex=index.at(cutKey);
     std::vector<int> cost(count,std::numeric_limits<int>::max()),parent(count,-1),order;
     using Visit=std::pair<int,int>;
@@ -85,18 +85,34 @@ bool VoxelWorld::FellTree(Cell cut,float dx,float dz){
     if(!std::isfinite(length)||length<.001f){dx=0;dz=1;length=1;}
     tree.dx=dx/length;tree.dz=dz/length;
     for(int i:order){
-        falls[i]=i==cutIndex||(natural&&IsTrunk(material)&&IsTrunk(nodes[i].type)&&nodes[i].cell.y>cut.y)||
+        falls[i]=i==cutIndex||(natural&&IsTrunk(nodes[i].type)&&nodes[i].cell.y>cut.y)||
             (parent[i]>=0&&falls[parent[i]]);
     }
     int wood=0,top=cut.y;
     for(int i=0;i<count;++i){
         auto n=nodes[i];
-        if(i==cutIndex||(!falls[i]&&!(natural&&IsTrunk(material)&&cost[i]==std::numeric_limits<int>::max()&&n.cell.y>cut.y)))continue;
+        if(i==cutIndex||(IsTrunk(n.type)&&n.cell.y<=cut.y))continue;
+        if(!falls[i]&&!(natural&&n.cell.y>cut.y))continue;
         tree.cells.push_back(n);top=std::max(top,n.cell.y);wood+=!IsCanopy(n.type);
     }
-    if(tree.cells.empty()||!Set(cut,Block::Air))return false;
+    // A bare tip above a lower crown is itself the whole detached section.
+    if(tree.cells.empty()){tree.cells.push_back(nodes[cutIndex]);++wood;}
+    if(!Set(cut,Block::Air))return false;
+    // A low branch can remain on a tall stump after its crown has fallen.
+    // For constructed trees only mark the trunk leading back to this cut.
+    if(natural){
+        for(auto [p,type]:nodes)
+            if(IsTrunk(type)&&p.y<=cut.y&&p!=cut)stumpCells_.insert(Key(p.x,p.y,p.z));
+    }else{
+        for(int i=parent[cutIndex];i>=0;i=parent[i]){
+            auto p=nodes[i].cell;
+            stumpCells_.insert(Key(p.x,p.y,p.z));
+        }
+    }
+    tree.dropsOnly=dropsOnly;
+    if(dropsOnly){tree.landed=true;tree.spin=0;}
     for(auto n:tree.cells){
-        Set(n.cell,Block::Air);
+        if(n.cell!=cut)Set(n.cell,Block::Air);
         auto pos=ChunkPos{chunk(n.cell.x),chunk(n.cell.z)};
         int slot=(pos.first%Grid+Grid)%Grid+Grid*((pos.second%Grid+Grid)%Grid);
         if(resident_[slot]==pos)felledChunks.insert(slot);
@@ -117,33 +133,17 @@ void VoxelWorld::StepFallingTrees(float dt){
     if(fallingTrees.empty()||!(dt>0))return;
     int ticks=std::max(1,int(std::ceil(std::min(dt,.2f)*120.f)));
     float step=std::min(dt,.2f)/ticks;
-    auto footing=[&](float x,float z,int start){
-        int ix=int(std::floor(x)),iz=int(std::floor(z));
-        for(int y=std::min(start,TopY());y>FloorY();--y){
-            Block b=Get(ix,y,iz);
-            if(IsSolid(b)&&!timber(b))return y+BlockSurface(b,x-ix,z-iz);
-        }
-        return float(FloorY()+1);
-    };
     for(auto& tree:fallingTrees){
-        float mass=0,momentX=0,momentY=0;
-        int woody=0;
-        auto weigh=[&](TreeCell n,int sign){
-            float m=sign*(IsTrunk(n.type)?1.f:IsCanopy(n.type)?.12f:.38f);
-            mass+=m;
-            momentX+=m*((n.cell.x-tree.pivot.x)*tree.dx+(n.cell.z-tree.pivot.z)*tree.dz);
-            momentY+=m*(n.cell.y-tree.pivot.y-.5f);
-            if(!IsCanopy(n.type))woody+=sign;
-        };
-        for(size_t i=tree.first;i<tree.cells.size();++i)weigh(tree.cells[i],1);
-        float rest=tree.angle;
+        float axialMoment=0,sideMoment=0,inertia=0;
         if(!tree.landed){
-            float baseX=tree.pivot.x+.5f,baseZ=tree.pivot.z+.5f;
-            float span=std::max(2.f,tree.lever*.82f);
-            int scan=tree.pivot.y+int(span*.65f)+2;
-            float near=footing(baseX,baseZ,scan);
-            float far=footing(baseX+tree.dx*span,baseZ+tree.dz*span,scan);
-            rest=std::clamp(1.5707963f-std::atan2(far-near,span),.86f,2.20f);
+            for(const auto& [cell,type]:tree.cells){
+                const float mass=IsTrunk(type)?1.f:IsCanopy(type)?.12f:.38f;
+                const float height=cell.y-tree.pivot.y-.5f;
+                const float along=(cell.x-tree.pivot.x)*tree.dx+(cell.z-tree.pivot.z)*tree.dz;
+                axialMoment+=mass*height;
+                sideMoment+=mass*along;
+                inertia+=mass*(height*height+along*along+1.f/6.f);
+            }
         }
         for(int tick=0;tick<ticks&&tree.first<tree.cells.size();++tick){
             if(tree.landed){
@@ -151,7 +151,6 @@ void VoxelWorld::StepFallingTrees(float dt){
                 while(tree.release>=tree.Interval()&&tree.first<tree.cells.size()){
                     tree.release-=tree.Interval();
                     auto piece=tree.cells[tree.first++];auto at=tree.Center(piece.cell);
-                    weigh(piece,-1);
                     int x=int(std::floor(at[0])),z=int(std::floor(at[2]));
                     for(int y=int(std::floor(at[1]));y<=TopY();++y){
                         Block surface=Get(x,y,z);
@@ -163,31 +162,22 @@ void VoxelWorld::StepFallingTrees(float dt){
                 }
                 if(tree.first==tree.cells.size())break;
             }
-            const float oldAngle=tree.angle;
-            const float localX=momentX/mass,localY=momentY/mass;
-            if(tree.landed){
-                tree.angle=std::clamp(tree.angle+step*tree.spin,.02f,3.12f);
-                const float dc=std::cos(oldAngle)-std::cos(tree.angle),ds=std::sin(oldAngle)-std::sin(tree.angle);
-                tree.slide+=step*tree.slideSpeed+localX*dc+localY*ds;
-                tree.lift+=localY*dc-localX*ds;
-            }else{
-                tree.spin=std::min(2.6f,tree.spin+step*(15.f/tree.lever)*(.35f+std::sin(tree.angle)));
-                tree.angle=std::min(rest,tree.angle+step*tree.spin);
+            if(tree.dropsOnly)continue;
+            // The cut end stays on the fall line. Once the crown lands, the
+            // remaining pieces can settle vertically as their supports disappear.
+            constexpr float maxTilt=1.90f;
+            if(!tree.landed){
+                const float torque=axialMoment*std::sin(tree.angle)+sideMoment*std::cos(tree.angle);
+                const float acceleration=std::max(4.f/tree.lever,15.f*torque/std::max(.01f,inertia));
+                tree.spin=std::min(2.6f,tree.spin+step*acceleration);
+                tree.angle=std::min(maxTilt,tree.angle+step*tree.spin);
             }
-            tree.verticalSpeed=std::max(-24.f,tree.verticalSpeed-step*15.f);
+            tree.verticalSpeed=std::max(-24.f,std::min(0.f,tree.verticalSpeed)-step*15.f);
             tree.lift+=step*tree.verticalSpeed;
-            bool contact=false;
             float penetration=0;
+            bool crownContact=false;
             const float s=std::sin(tree.angle),c=std::cos(tree.angle);
             const float verticalExtent=.5f*(std::abs(c)+s*(std::abs(tree.dx)+std::abs(tree.dz)));
-            const float centerAlong=tree.slide+localX*c+localY*s;
-            float supportMin=0,supportMax=0;
-            auto support=[&](float depth,float along){
-                if(depth<=0)return;
-                if(!contact||depth>penetration+.035f)supportMin=supportMax=along;
-                if(depth>=penetration-.035f){supportMin=std::min(supportMin,along);supportMax=std::max(supportMax,along);}
-                contact=true;penetration=std::max(penetration,depth);
-            };
             for(size_t i=tree.first;i<tree.cells.size();++i){
                 const auto piece=tree.cells[i];
                 auto pos=tree.Center(piece.cell);
@@ -196,38 +186,33 @@ void VoxelWorld::StepFallingTrees(float dt){
                 if(!tree.hit&&recipe.mode!=Mode::Creative&&player.health>0&&tree.angle>.07f&&
                    std::abs(pos[0]-player.x)<radius+.3f&&std::abs(pos[2]-player.z)<radius+.3f&&
                    pos[1]+radius>player.y&&pos[1]-radius<player.y+player.Height()){
-                    if(tree.heavy)player.health=0;
-                    else player.Hit(std::clamp(int(tree.lever*3+tree.spin*4),5,45));
+                    if(tree.heavy&&player.health>0){player.health=0;player.deathCause=Traveler::Cause::Tree;}
+                    else player.Hit(std::clamp(int(tree.lever*3+tree.spin*4),5,45),Traveler::Cause::Tree);
                     tree.hit=true;
                 }
-                if(leaf&&woody)continue;
                 const float bottom=pos[1]-(leaf||TreePart(piece.type)?radius:verticalExtent);
                 float along=(pos[0]-tree.pivot.x-.5f)*tree.dx+(pos[2]-tree.pivot.z-.5f)*tree.dz;
-                if(bottom<=FloorY()){support(FloorY()-bottom,along);continue;}
+                if(bottom<=FloorY()){penetration=std::max(penetration,FloorY()-bottom);crownContact|=along>tree.lever*.3f;continue;}
                 int y=int(std::floor(bottom));
                 for(float ox:{-.28f,.28f})for(float oz:{-.28f,.28f}){
                     float px=pos[0]+ox,pz=pos[2]+oz;
                     int x=int(std::floor(px)),z=int(std::floor(pz));
                     Block ground=Get(x,y,z);
-                    if(!IsSolid(ground)||timber(ground))continue;
+                    const bool stump=x==tree.pivot.x&&z==tree.pivot.z&&y<tree.pivot.y;
+                    if(!IsSolid(ground)||(timber(ground)&&!stump))continue;
                     float depth=y+BlockSurface(ground,px-x,pz-z)-bottom;
-                    support(depth,along+ox*tree.dx+oz*tree.dz);
+                    penetration=std::max(penetration,depth);
+                    if(depth>0&&along>tree.lever*.3f)crownContact=true;
                 }
             }
-            if(contact){
+            if(penetration>0){
                 tree.lift+=penetration;
-                if(tree.landed){
-                    const float arm=centerAlong-std::clamp(centerAlong,supportMin,supportMax);
-                    const float inertia=std::max(1.f,std::abs(arm)*std::abs(arm)+.06f*tree.lever*tree.lever);
-                    tree.spin=std::clamp((tree.spin+step*15.f*arm/inertia)*std::exp(-step*(std::abs(arm)<.08f?12.f:2.f)),-1.5f,1.5f);
-                    tree.slideSpeed*=std::exp(-step*4.f);
-                    tree.verticalSpeed=tree.verticalSpeed< -1.2f?-.14f*tree.verticalSpeed:0;
-                }else if(tree.angle>=rest-.0001f){
-                    tree.landed=true;tree.release=-.22f;
-                    tree.slideSpeed=std::min(2.f,.18f*tree.lever*tree.spin);
-                    tree.verticalSpeed=std::min(1.1f,.18f*tree.spin*tree.lever);
-                    tree.spin*=.16f;
-                }else tree.verticalSpeed=0;
+                tree.verticalSpeed=0;
+                if(!tree.landed&&(crownContact||tree.angle>=maxTilt)){
+                    tree.landed=true;
+                    tree.release=-.22f;
+                }
+                if(tree.landed){tree.spin=0;tree.slideSpeed=0;}
             }
         }
     }

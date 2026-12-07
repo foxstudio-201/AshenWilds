@@ -8,7 +8,8 @@
 namespace {
 constexpr const char* audioRoot="assets/audio/dsurround/";
 Music loop(const std::string& name){
-    auto stream=LoadMusicStream((audioRoot+std::string("loops/")+name+".ogg").c_str());
+    const std::string path=name=="rain"?"assets/audio/weather/rain.wav":audioRoot+std::string("loops/")+name+".ogg";
+    auto stream=LoadMusicStream(path.c_str());
     if(IsMusicValid(stream)){stream.looping=true;SetMusicVolume(stream,0);PlayMusicStream(stream);}
     return stream;
 }

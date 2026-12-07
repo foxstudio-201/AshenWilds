@@ -151,6 +151,16 @@ void TitleScreen::Initialize(const std::filesystem::path& profile,const std::fil
             SetTextureFilter(logo,TEXTURE_FILTER_TRILINEAR);
         }
     }
+    constexpr std::array allyAccessPaths{"assets/ui/ally_access/ally_access_01.png",
+                                        "assets/ui/ally_access/ally_access_02.png",
+                                        "assets/ui/ally_access/ally_access_03.png"};
+    for(size_t i=0;i<allyAccessBackgrounds_.size();++i){
+        allyAccessBackgrounds_[i]=LoadTexture(allyAccessPaths[i]);
+        if(IsTextureValid(allyAccessBackgrounds_[i])){
+            GenTextureMipmaps(&allyAccessBackgrounds_[i]);
+            SetTextureFilter(allyAccessBackgrounds_[i],TEXTURE_FILTER_TRILINEAR);
+        }
+    }
 }
 
 void TitleScreen::Label(const char* text, float x, float y, float size, Color tint, float spacing) const {
@@ -200,8 +210,7 @@ std::vector<TitleScreen::Option> TitleScreen::GraphicsOptions(int group,int sect
         static constexpr const char* names[]={"Low","Medium","High","Ultra","Custom"};
         return {{"Graphics preset",names[graphics_.Preset()],Action::Preset},
                 value("Texture quality",&G::textures,{"Low (original)","Medium","High","Ultra"}),
-                graphics_.dlss&&scene_.Hardware().Dlss()?Option{"Render scale","Controlled by DLSS"}:value("Render scale",&G::renderScale,{"60%","80%","100%","125%","150%"}),
-                Option{"View distance",TextFormat("%d %s",G::ViewChunks[graphics_.viewDistance],Tr("chunks")),Action::Value,&G::viewDistance,int(G::ViewChunks.size())}};
+                graphics_.dlss&&scene_.Hardware().Dlss()?Option{"Render scale","Controlled by DLSS"}:value("Render scale",&G::renderScale,{"60%","80%","100%","125%","150%"})};
     }
     if(group==1 && section==1) return {
         value("Shadow maps",&G::shadows,{"Off","512 px","1024 px","2048 px"}),
@@ -223,11 +232,17 @@ std::vector<TitleScreen::Option> TitleScreen::GraphicsOptions(int group,int sect
 #else
     constexpr const char* renderer="OpenGL";
 #endif
-    return {{"Renderer",renderer},
-            scene_.Hardware().Dlss()?value("NVIDIA DLSS",&G::dlss,{"Off","Quality","Balanced","Performance"}):Option{"NVIDIA DLSS","Unavailable"},
-            scene_.Hardware().Rays()?switcher("Ray-traced contact shadows",&G::rayShadows):Option{"Ray-traced contact shadows","Unavailable"}};
+    auto unavailable=[](const char* label){
+        Option row{label,"Unavailable"};
+        row.disabled=true;
+        return row;
+    };
+    return {{"Renderer",renderer},{"Graphics card",scene_.Hardware().AdapterName()},
+            scene_.Hardware().Dlss()?value("NVIDIA DLSS",&G::dlss,{"Off","Quality","Balanced","Performance"}):unavailable("NVIDIA DLSS"),
+            scene_.Hardware().Rays()?switcher("Ray-traced contact shadows",&G::rayShadows):unavailable("Ray-traced contact shadows")};
 }
 void TitleScreen::Change(const Option& option,int dir) {
+    if(option.disabled)return;
     const auto cycle=[dir](int current,int count){return (current+dir+count)%count;};
     switch(option.action) {
         case Action::Value: graphics_.*option.member=cycle(graphics_.*option.member,option.count); break;
@@ -334,6 +349,9 @@ void TitleScreen::Activate() {
     } else Back();
 }
 void TitleScreen::Update(float delta, ModRegistry& mods) {
+    constexpr float slideSeconds=5.f;
+    if(page_==Page::Main)
+        allyAccessTime_=std::fmod(allyAccessTime_+delta,slideSeconds*(1+allyAccessBackgrounds_.size()));
     FinishSkinImport(mods);
     controls_.Poll();
     bool playing=page_==Page::Playing;
@@ -477,7 +495,10 @@ void TitleScreen::BeginFrame(float time){
     if(page_==Page::Splash){
         BeginDrawing();
         ClearBackground(BLACK);
-    }else if(!BeginRealmFrame(time))scene_.BeginFrame(time,graphics_);
+    }else if(!BeginRealmFrame(time)){
+        const Texture2D backdrop=IsTextureValid(allyAccessBackgrounds_[1])?allyAccessBackgrounds_[1]:creativeLandscape_;
+        scene_.BeginFrame(time,graphics_,backdrop);
+    }
 }
 void TitleScreen::Draw(const ModRegistry& mods) {
     DrawPage(mods);
@@ -525,7 +546,14 @@ void TitleScreen::DrawPage(const ModRegistry& mods) {
     if(page_==Page::Name) {DrawName(); return;}
     if(page_==Page::Dressing) {DrawDressing();return;}
     if(page_==Page::Profile) {DrawProfile();return;}
-    if(page_==Page::Settings){DrawPreferences();return;}
+    auto drawMenuFade=[&]{
+        if(fade_<1) DrawRectangle(0,0,w,h,Fade(BLACK,(1-fade_)*.75f));
+    };
+    if(page_==Page::Settings){
+        DrawPreferences();
+        drawMenuFade();
+        return;
+    }
     const bool main=page_==Page::Main;
     DrawRectangleGradientH(0,0,static_cast<int>(w*(main?.69f:.79f)),h,{11,18,22,250},{11,18,22,0});
     if (!main) DrawRectangleGradientH(0,0,static_cast<int>(w*.70f),h,{10,16,19,165},{10,16,19,0});
@@ -572,14 +600,34 @@ void TitleScreen::DrawPage(const ModRegistry& mods) {
     Label(hint,left,h*.92f,h*.020f,muted,.35f);
     if(main) {
         DrawIdentity();
+        const float right=w-h*.033f;
+        const float width=std::min(w*.21f,h*.35f);
+        const float height=width*9.f/16.f;
+        const Rectangle card{right-width,h*.895f-height,width,height};
+        const std::array slides{creativeLandscape_,allyAccessBackgrounds_[0],allyAccessBackgrounds_[1],allyAccessBackgrounds_[2]};
+        auto drawSlide=[&](Texture2D texture,float opacity){
+            if(!IsTextureValid(texture))return;
+            const float scale=std::max(width/texture.width,height/texture.height);
+            const float sw=width/scale,sh=height/scale;
+            DrawTexturePro(texture,{(texture.width-sw)*.5f,(texture.height-sh)*.5f,sw,sh},card,{},0,Fade(WHITE,opacity));
+        };
+        const int slide=int(allyAccessTime_/5.f)%slides.size();
+        DrawRectangleRec(card,{18,24,26,255});
+        drawSlide(slides[slide],1.f);
+        const float blend=smoothFade((std::fmod(allyAccessTime_,5.f)-4.3f)/.7f);
+        if(blend>0)drawSlide(slides[(slide+1)%slides.size()],blend);
+        const float caption=height*.29f;
+        DrawRectangleRec({card.x,card.y+height-caption,width,caption},{13,18,21,214});
+        Label("Early Access",card.x+caption*.32f,card.y+height-caption*.83f,caption*.64f,ivory,.4f);
+        DrawRectangleLinesEx(card,1.f,bronze);
         const char* version=TextFormat(Tr("Version %s"),ASHEN_VERSION);
         const float size=h*.022f;
-        float right=w-h*.033f,tw=MeasureTextEx(font_,version,size,.4f).x;
+        float tw=MeasureTextEx(font_,version,size,.4f).x;
         DrawRectangleRec({right-tw-h*.018f,h*.909f,tw+h*.018f,h*.048f},{17,23,25,190});
         Label(version,right-tw-h*.009f,h*.921f,size,ivory,.4f);
     }
     if(main || page_==Page::Character) DrawNameTag();
-    if(fade_<1) DrawRectangle(0,0,w,h,Fade(BLACK,(1-fade_)*.75f));
+    drawMenuFade();
 }
 void TitleScreen::DrawPerformance(const PerformanceStats& stats) const{
     if(page_==Page::Splash)return;
@@ -624,6 +672,7 @@ void TitleScreen::Shutdown() {
     UnloadTexture(seal_);
     if(titleLogo_.id)UnloadTexture(titleLogo_);
     for(auto logo:technologyLogos_)if(IsTextureValid(logo))UnloadTexture(logo);
+    for(auto background:allyAccessBackgrounds_)if(IsTextureValid(background))UnloadTexture(background);
     UnloadTexture(uiWeave_);
     if(ownsNameFont_) UnloadFont(nameFont_);
     if (ownsFont_) UnloadFont(font_);

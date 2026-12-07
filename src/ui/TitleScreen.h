@@ -35,6 +35,13 @@ public:
     void BeginFrame(float time);
     double MapPrepareMs() const {return mapPrepareMs_;}
     bool ReadingWorld() const {return realmRead_.valid();}
+    bool TerrainSettled() const {return page_==Page::Playing&&realm_&&realm_->SimulationChunksReady()&&realmView_.TerrainSettled();}
+    void ReplayTurnAround(){
+        if(page_==Page::Playing&&realm_)realmView_.Look(realm_->player,{PI,0},false,false,0);
+    }
+    void TraceTerrainCoverage() const {
+        if(page_==Page::Playing&&realm_)realmView_.TraceTerrainCoverage(*realm_);
+    }
     bool ShouldQuit() const { return shouldQuit_; }
 private:
     bool BeginRealmFrame(float time);
@@ -57,6 +64,7 @@ private:
     std::filesystem::path realmFile_;
     Texture2D modeArt_{},creativeLandscape_{},climateIcons_{};
     float orbit_=0,waterClock_=0,saveClock_=0,swingTime_=0,equipTime_=0;
+    bool soulJourney_=false,returningSoul_=false;
     float passage_=0,damage_=0,heartbeat_=0;
     void BeginArrival();
     void BeginDeath();
@@ -127,6 +135,7 @@ private:
     void DrawForgeMeter();
     void DrawClimate(Rectangle area);
     void DrawItemCard(Rectangle card,wilds::Stack stack);
+    bool nextSwordLeft_=false,guardCursor_=false;
     void DrawItemTooltip(wilds::Stack stack,Vector2 cursor);
     void UpdatePack(Vector2 mouse);
     void ReturnToGame();
@@ -182,7 +191,7 @@ private:
     std::array<Texture2D,8> orbitalIcons_{};
     void WorldParagraph(const char* text,Rectangle rect,float size,Color tint) const;
     enum class Action { Value, Window, WindowSize, Vsync, FrameCap, Preset, Info, Language, Binding, Deadzone, Slider, Brightness };
-    struct Option { const char* label; std::string value; Action action=Action::Info; int GraphicsSettings::*member=nullptr; int count=0; const char* section=nullptr; int binding=-1; int minimum=0; };
+    struct Option { const char* label; std::string value; Action action=Action::Info; int GraphicsSettings::*member=nullptr; int count=0; const char* section=nullptr; int binding=-1; int minimum=0; bool disabled=false; };
     std::vector<Option> GraphicsOptions(int group,int section) const;
     std::vector<Option> SettingsRows() const;
     void Change(const Option& option,int dir);
@@ -308,8 +317,9 @@ private:
     Texture2D seal_{},titleLogo_{},uiWeave_{};
     void DrawGameTitle(Rectangle box) const;
     std::array<Texture2D,3> technologyLogos_{};
+    std::array<Texture2D,3> allyAccessBackgrounds_{};
     bool ownsFont_ = false, shouldQuit_ = false;
-    float elapsed_ = 0, fade_ = 0;
+    float elapsed_ = 0, fade_ = 0, allyAccessTime_ = 0;
     float splashReveal_ = 0;
     Page page_ = Page::Splash;
     int selected_ = 0, lastMain_ = 0, tab_ = 0, currentClip_ = 0;

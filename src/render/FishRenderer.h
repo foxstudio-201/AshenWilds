@@ -3,13 +3,16 @@
 #include "raylib.h"
 
 namespace wilds {
+class ItemContact;
 class FishRenderer {
 public:
     void Load();
     void Release();
+    bool Touches(const Fish& mob,const ItemContact& item) const;
     void Draw(const Fish& fish,Material terrain) const;
     void DrawRoe(const FishRoe& roe,Material terrain) const;
 private:
+    std::array<Matrix,32> Pose(const Fish& fish) const;
     static constexpr int Frames=24;
     struct Bone {
         int parent,spine;

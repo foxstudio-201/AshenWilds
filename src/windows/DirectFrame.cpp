@@ -15,13 +15,14 @@ unsigned Frame::NewMaterial(const std::filesystem::path& vertex, const std::file
 
 int Frame::Location(unsigned id, const std::string& name) {
     auto& material = materials.at(id);
-    auto& pipeline = material.pipeline;
-    if (pipeline.vs.HasTexture(name) || pipeline.ps.HasTexture(name)) material.textureUnits.try_emplace(name, 0);
-    else if (!pipeline.vs.HasConstant(name) && !pipeline.ps.HasConstant(name)) return -1;
-    auto it = std::find(material.uniforms.begin(), material.uniforms.end(), name);
-    auto result = int(it - material.uniforms.begin());
-    if (it == material.uniforms.end()) material.uniforms.push_back(name);
-    return result;
+    auto [entry,fresh]=material.locations.try_emplace(name,-1);
+    if(!fresh)return entry->second;
+    const auto& pipeline=material.pipeline;
+    if(pipeline.vs.HasTexture(name)||pipeline.ps.HasTexture(name))material.textureUnits.try_emplace(name,0);
+    else if(!pipeline.vs.HasConstant(name)&&!pipeline.ps.HasConstant(name))return -1;
+    entry->second=int(material.uniforms.size());
+    material.uniforms.push_back(name);
+    return entry->second;
 }
 
 void Frame::Constant(unsigned id, int location, const void* data, size_t size, size_t count) {

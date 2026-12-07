@@ -328,6 +328,8 @@ void WeatherEffects::Draw(const Camera3D& cam,Shader shader,Texture2D opaqueDept
     };
     auto uniform=[&](const char* name,const void* value,int type){SetShaderValue(shader,GetShaderLocation(shader,name),value,type);};
     uniform("fogColor",&fog,SHADER_UNIFORM_VEC3);uniform("fogRange",&fogRange,SHADER_UNIFORM_VEC2);
+    const Vector2 cameraClip{float(rlGetCullDistanceNear()),float(rlGetCullDistanceFar())};
+    uniform("cameraClip",&cameraClip,SHADER_UNIFORM_VEC2);
     uniform("eye",&cam.position,SHADER_UNIFORM_VEC3);
     int volume=0;
     if(front_.vortex>.01f){

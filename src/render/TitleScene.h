@@ -20,8 +20,8 @@
 class TitleScene {
 public:
     void Initialize(int width, int height, const ModRegistry& mods);
-    void BeginFrame(float timeSeconds, const GraphicsSettings& settings);
-    enum class Pass { Shadow, PointShadow, Reflection, Opaque };
+    void BeginFrame(float timeSeconds, const GraphicsSettings& settings, Texture2D titleBackdrop = {});
+    enum class Pass { Shadow, MidShadow, LandscapeShadow, PointShadow, Reflection, Opaque };
     static constexpr size_t PlasmaLightSlot=12;
     using LocalLights=std::array<Vector4,PlasmaLightSlot+2>;
     static Shader LoadWorldShader(const char* vertexPath,const char* fragmentPath);
@@ -35,15 +35,19 @@ public:
     using GeometryPass = std::function<void(Shader shader,Pass pass)>;
     using WaterGeometry = std::function<void(Shader)>;
     void RenderView(float time,const GraphicsSettings& settings,const Camera3D& viewCamera,
-                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false,const std::function<void()>& bloomOnly={},const std::function<void(bool)>& kilnSmoke={});
+                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false,const std::function<void()>& bloomOnly={},const std::function<void(bool)>& kilnSmoke={},float terrainReveal=0);
     HardwareFX& Hardware(){return hardware_;}
+    void SetSpawnWave(Vector4 wave){spawnWave_=wave;}
     void ResetTravelerPose() { travelerAnimator_.Reset(); }
-    void PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float bodyYaw,float headYaw,float pitch,bool rightHeld=false,bool leftHeld=false,const wilds::VoxelWorld* ground=nullptr,const Vector3* forgeHand=nullptr);
+    void PoseTraveler(const char* motion,BlockGesture gesture,float time,float dt,float bodyYaw,float headYaw,float pitch,bool rightHeld=false,bool leftHeld=false,const wilds::VoxelWorld* ground=nullptr,const Vector3* forgeHand=nullptr,float attackRate=0,const char* upperPose=nullptr);
     void BeginRagdoll(Vector3 feet,float yaw);
     void StepRagdoll(const wilds::VoxelWorld& world,float dt,float time);
     std::array<SoleContact,2> FeetOnGround(Vector3 feet,float yaw) const;
     std::optional<Vector3> TravelerEyeOffset(float bodyYaw) const;
     void DrawTraveler(Shader shader,Vector3 feet,float bodyYaw,bool firstPerson=false,const Matrix* mount=nullptr);
+    Matrix SwordTransform(Vector3 feet,float yaw,bool left) const;
+    float PlayerScale() const {return playerScale_;}
+    float FootOffset() const {return footOffset_;}
     bool TravelerGrip(Vector3 feet,float bodyYaw,Matrix& grip,bool left=false) const;
     Vector3 RiderHipOffset() const;
     void DrawFire(const Camera3D& camera,Vector3 base,float time,float size);
@@ -76,6 +80,7 @@ public:
     void Shutdown();
 
 private:
+    Vector4 spawnWave_{};
     struct Ember { Vector3 position; float phase; float size; };
 
     void ResizeTargets(int width, int height);
@@ -134,7 +139,7 @@ private:
     Camera3D camera_{};
     Camera3D shadowNearCamera_{};
     Camera3D shadowFarCamera_{};
-    RenderTexture2D sceneTarget_{},opaqueCopy_{},smokeTarget_{};
+    RenderTexture2D sceneTarget_{},opaqueCopy_{},smokeTarget_{},titleShadowTarget_{};
     bool smokeHasDepth_=false;
     std::array<RenderTexture2D,2> waterMirrors_{};
     std::array<float,2> mirrorHeights_{-10000.f,-10000.f};
@@ -143,9 +148,19 @@ private:
     unsigned int cloudVolume_=0;
     Texture2D waveNormals_{};
     std::array<RenderTexture2D,5> bloomLevels_{};
-    RenderTexture2D radianceTarget_{};
+    RenderTexture2D radianceTarget_{},shaftTarget_{},cloudTarget_{};
     RenderTexture2D shadowNear_{};
     RenderTexture2D shadowFar_{};
+    RenderTexture2D shadowLandscape_{};
+    Vector3 landscapeShadowCenter_{},landscapeShadowDirection_{};
+    float landscapeShadowSpan_=0;
+    double landscapeShadowTime_=-1;
+    struct CascadeFrame {
+        double time=-1;
+        Vector3 center{},direction{};
+        uint64_t revision=0;
+    };
+    std::array<CascadeFrame,2> cascadeFrames_{};
     RenderTexture2D pointAtlas_{};
     struct ShadowRow {Vector4 light{};float time=0;uint64_t revision=0;};
     Vector3 atmosphere_{};
@@ -154,10 +169,11 @@ private:
     Vector4 shadowSource_{};
     int shadowSourceSlot_=-1;
     Shader sceneShader_{};
+    Shader titleBackdropShader_{};
     Shader depthShader_{};
     Shader skyShader_{};
     Shader flameShader_{};
-    Shader bloomShader_{};
+    Shader bloomShader_{},shaftShader_{};
     Shader radianceShader_{};
     Shader compositeShader_{};
     BlockModel leafBlock_;
@@ -170,10 +186,12 @@ private:
     std::vector<BlockMaterial> worldMaterials_;
     std::vector<Texture2D> worldTiles_;
     Model cube_{};
+    Model shadowReceiver_{};
     Model sphere_{};
     Model skyDome_{};
+    Texture2D titleBackdrop_{};
     Model importedPlayer_{};
-    std::array<Matrix, 2> lightMatrices_{};
+    std::array<Matrix, 3> lightMatrices_{};
     ModelAnimation* animations_ = nullptr;
     int animationCount_ = 0;
     std::vector<int> clipIndices_;
@@ -198,6 +216,7 @@ private:
     Vector3 playerPosition_{ 4.0f, 0.0f, 12.0f };
     bool initialized_ = false;
     bool hasSceneDepth_ = false;
+    bool titleShadowEnabled_ = false;
     int targetWidth_ = 0;
     int targetHeight_ = 0;
 };

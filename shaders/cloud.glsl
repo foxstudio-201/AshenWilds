@@ -2,15 +2,15 @@
 uniform float stormDark;
 uniform float lightVisibility;
 
-vec3 marchClouds(vec3 backdrop,vec3 eye,vec3 ray,float surface,vec3 lamp,float day,float cover,float flash,vec3 pigment,float clock){
+vec4 cloudLayer(vec3 eye,vec3 ray,float surface,vec3 lamp,float day,float cover,float flash,vec3 pigment,float clock){
     float base=mix(146.,104.,cover),thickness=mix(48.,78.,cover);
     vec2 bounds=cloudMode==3?vec2(base-32.,base+80.+21.+7.*cover):vec2(base,base+thickness);
     float limit=min(surface,950.),start=0.,end=limit;
     if(abs(ray.y)>.0001){
         vec2 hit=(bounds-eye.y)/ray.y;
         start=max(0.,min(hit.x,hit.y));end=min(limit,max(hit.x,hit.y));
-    }else if(eye.y<=bounds.x||eye.y>=bounds.y)return backdrop;
-    if(end<=start)return backdrop;
+    }else if(eye.y<=bounds.x||eye.y>=bounds.y)return vec4(0.,0.,0.,1.);
+    if(end<=start)return vec4(0.,0.,0.,1.);
     int steps=int(clamp(ceil((end-start)/5.),6.,cloudMode==3?56.:44.));
     float stride=(end-start)/float(steps),transmission=1.;
     vec3 scatter=vec3(0.);
@@ -30,5 +30,9 @@ vec3 marchClouds(vec3 backdrop,vec3 eye,vec3 ray,float surface,vec3 lamp,float d
             if(transmission<.012)break;
         }
     }
-    return backdrop*transmission+scatter;
+    return vec4(scatter,transmission);
+}
+vec3 marchClouds(vec3 backdrop,vec3 eye,vec3 ray,float surface,vec3 lamp,float day,float cover,float flash,vec3 pigment,float clock){
+    vec4 layer=cloudLayer(eye,ray,surface,lamp,day,cover,flash,pigment,clock);
+    return backdrop*layer.a+layer.rgb;
 }
