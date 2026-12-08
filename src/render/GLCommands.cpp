@@ -19,6 +19,7 @@ void Ranges(std::span<const int> starts,std::span<const int> counts,bool indexed
     for(int first:starts)offsets.push_back(reinterpret_cast<const void*>(size_t(first)*sizeof(unsigned short)));
     glMultiDrawElements(GL_TRIANGLES,counts.data(),GL_UNSIGNED_SHORT,offsets.data(),GLsizei(counts.size()));
 }
+void DrawInstancedFoliage(unsigned,int,bool,const float*,int,bool){}
 void CopyPositions(unsigned from,unsigned to,int bytes){
     glBindBuffer(GL_COPY_READ_BUFFER,from);glBindBuffer(GL_COPY_WRITE_BUFFER,to);
     glCopyBufferSubData(GL_COPY_READ_BUFFER,GL_COPY_WRITE_BUFFER,0,0,bytes);

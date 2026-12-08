@@ -228,7 +228,7 @@ void rlBlitFramebuffer(int sx,int sy,int ex,int ey,int dx,int dy,int ax,int ay,i
         dev.context->CopyResource(f.images.Get(r.screenCopy)->resource.Get(),src);image=r.screenCopy;
     }
     if(!r.blitProgram)r.blitProgram=f.NewMaterial("shaders/direct/blit.vs.cso","shaders/direct/blit.ps.cso");
-    auto& blit=f.materials.at(r.blitProgram).pipeline;
+    auto& blit=f.AtMaterial(r.blitProgram).pipeline;
     float u0=float(sx)/extent.Width,u1=float(ex)/extent.Width;
     float v0=float(sy)/extent.Height,v1=float(ey)/extent.Height;
     if(!r.readTarget){v0=1-v0;v1=1-v1;}
@@ -241,7 +241,9 @@ void rlBlitFramebuffer(int sx,int sy,int ex,int ey,int dx,int dy,int ax,int ay,i
     auto state=r.state;r.state.blend=r.state.depth=r.state.cull=r.state.scissor=false;r.state.mask=15;r.ApplyState();
     auto* im=f.images.Get(image);
     blit.ps.BindImage(dev.context.Get(),"sourceImage",im->view.Get(),im->sampler.Get());
-    dev.context->IASetInputLayout(nullptr);blit.Draw(0,3,1,false,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    dev.context->IASetInputLayout(nullptr);dev.lastLayout=nullptr;
+    blit.Draw(0,3,1,false,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     blit.ps.BindImage(dev.context.Get(),"sourceImage",nullptr,nullptr);
-    r.state=state;if(n)dev.context->RSSetViewports(1,&old);
+    dev.ClearTextureBindings();
+    r.state=state;if(n){dev.context->RSSetViewports(1,&old);dev.lastViewport=old;}
 }

@@ -135,6 +135,7 @@ void Renderer::BeginFrame() {
         Resize(rect.right, rect.bottom);
     }
     if (acquired_) return;
+    ResetBindings();
     index_ = swap_->GetCurrentBackBufferIndex();
     ID3D11Resource* resource = buffers_[index_].Get();
     bridge->AcquireWrappedResources(&resource, 1);

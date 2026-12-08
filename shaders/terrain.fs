@@ -50,6 +50,7 @@ uniform int horizontalFog;
 uniform float fogNear;
 uniform float fogFar;
 uniform float terrainReveal;
+uniform vec2 cameraFromPlayer;
 uniform mat4 lightVP0;
 uniform mat4 lightVP1;
 uniform sampler2D shadowMap0;
@@ -213,7 +214,7 @@ void main() {
     if(plant!=0){leaf=cutoutSample(fragTexCoord);if(leaf.a<.40){if(plant!=7)discard;leaf.rgb=mineralTile(fragTexCoord)==62?vec3(.47,.31,.37):vec3(.19,.30,.14);}}
     float distanceToCamera=length(viewPos-fragPosition);
     float fogDistance=horizontalFog!=0?length(relativePosition.xz):distanceToCamera;
-    float edge=terrainEdge(terrainReveal,length(relativePosition.xz));
+    float edge=terrainEdge(terrainReveal,length(relativePosition.xz+cameraFromPlayer));
     if(fogDistance>=fogFar&&(bakedCave==0||outdoorView>=1.)&&
        (tileAtlas==0||!crystalGlass(mineralTile(fragTexCoord)))){
         finalColor=vec4(fogColor,1.);
@@ -251,7 +252,17 @@ void main() {
     vec3 axes=abs(fragNormal);
     if(tileAtlas!=0&&plant==0&&max(axes.x,max(axes.y,axes.z))==1.&&dot(axes,vec3(1.))==1.)
         receiverNormal=fragNormal;
-    float shadow=shadowsEnabled==0?0.:shadowAmount(receiverNormal,length(relativePosition));
+    float distCam=length(relativePosition);
+    float shadow=shadowsEnabled==0?0.:shadowAmount(receiverNormal,distCam);
+    if(shadowsEnabled!=0&&worldSurface!=0&&distCam>560.){
+        float horizonRange=smoothstep(560.,3200.,distCam);
+        float sunHeight=smoothstep(.02,.32,L.y);
+        float leeward=smoothstep(.44,-.10,dot(N,L))*sunHeight;
+        float valley=(1.-clamp(aoFactor>.01?aoFactor:1.,.76,1.))*2.6*smoothstep(.04,.68,1.-dot(N,L));
+        float ridgeShade=smoothstep(.92,.45,N.y)*smoothstep(.35,-.05,dot(normalize(vec3(N.x,0.,N.z)+vec3(1e-5)),normalize(vec3(L.x,0.,L.z)+vec3(1e-5))))*sunHeight;
+        float macroShadow=clamp(.68*leeward+.56*valley+.24*ridgeShade,0.,.82);
+        shadow=max(shadow,macroShadow*horizonRange);
+    }
     if(titleShadowOnly!=0){
         float strength=smoothstep(.012,.72,shadow);
         if(strength<=.005)discard;

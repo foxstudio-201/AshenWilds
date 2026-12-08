@@ -150,8 +150,8 @@ def main():
             raise RuntimeError("Stationary 180-degree camera turn was not observed")
         elapsed = [float(row[0])-float(turn[1]) for row in coverage[1:]]
         radii=[float(x) for x in re.findall(r"TERRAIN COVERAGE:[^\n]* reveal ([\d.]+)",log)]
-        if len(radii)!=len(coverage) or any(b<a for a,b in zip(radii,radii[1:])):
-            raise RuntimeError("Terrain reveal radius contracted or telemetry is incomplete")
+        if len(radii)!=len(coverage) or any(radius!=args.chunks for radius in radii):
+            raise RuntimeError("Terrain radius differed from the selected distance during the camera turn")
         for i,radius in enumerate((8,16,32)):
             if radius>args.chunks:
                 continue
@@ -179,11 +179,14 @@ def main():
     if len(samples) != args.frames:
         raise RuntimeError("Incomplete frame series")
     ordered = sorted(samples)
+    fastest_window = min(sum(samples[i:i+60]) for i in range(len(samples)-59))
     p95 = ordered[math.ceil(.95*len(samples))-1]
     p99 = ordered[math.ceil(.99*len(samples))-1]
     print(f"{travel:.1f} blocks, {len(samples)} frames, {1000/statistics.mean(samples):.1f} FPS, "
           f"mean {statistics.mean(samples):.2f} ms, median {statistics.median(samples):.2f} ms, p95 {p95:.2f} ms, p99 {p99:.2f} ms, max {max(samples):.2f} ms, "
           f"{sum(x>33.33 for x in samples)} frames >33.33 ms")
+    if fastest_window > 0:
+        print(f"Fastest 60 consecutive frames: {60000/fastest_window:.1f} FPS")
     print(next(line for line in reversed(log.splitlines()) if "TERRAIN: uploaded " in line))
     if ((args.max_p95_ms is not None and p95 > args.max_p95_ms) or
             (args.max_p99_ms is not None and p99 > args.max_p99_ms)):

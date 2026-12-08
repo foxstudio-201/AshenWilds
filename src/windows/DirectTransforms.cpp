@@ -36,8 +36,13 @@ void rlSetClipPlanes(double n,double f){R().nearClip=n;R().farClip=f;}
 double rlGetCullDistanceNear(){return R().nearClip;}
 double rlGetCullDistanceFar(){return R().farClip;}
 void rlViewport(int x,int y,int w,int h){
-    D3D11_VIEWPORT view{float(x),float(R().frame.boundTarget?y:int(R().device.Height())-y-h),float(w),float(h),0,1};
-    R().device.context->RSSetViewports(1,&view);
+    auto& dev=R().device;
+    D3D11_VIEWPORT view{float(x),float(R().frame.boundTarget?y:int(dev.Height())-y-h),float(w),float(h),0,1};
+    if(view.TopLeftX==dev.lastViewport.TopLeftX&&view.TopLeftY==dev.lastViewport.TopLeftY&&
+       view.Width==dev.lastViewport.Width&&view.Height==dev.lastViewport.Height&&
+       view.MinDepth==dev.lastViewport.MinDepth&&view.MaxDepth==dev.lastViewport.MaxDepth)return;
+    dev.lastViewport=view;
+    dev.context->RSSetViewports(1,&view);
 }
 void rlSetFramebufferWidth(int w){R().width=w;}
 void rlSetFramebufferHeight(int h){R().height=h;}
@@ -60,9 +65,13 @@ void rlEnablePointMode(){R().points=true;}
 void rlEnableScissorTest(){R().state.scissor=true;}
 void rlDisableScissorTest(){R().state.scissor=false;}
 void rlScissor(int x,int y,int w,int h){
-    int top=R().frame.boundTarget?y:int(R().device.Height())-y-h;
+    auto& dev=R().device;
+    int top=R().frame.boundTarget?y:int(dev.Height())-y-h;
     D3D11_RECT rect{x,top,x+w,top+h};
-    R().device.context->RSSetScissorRects(1,&rect);
+    if(rect.left==dev.lastScissor.left&&rect.top==dev.lastScissor.top&&
+       rect.right==dev.lastScissor.right&&rect.bottom==dev.lastScissor.bottom)return;
+    dev.lastScissor=rect;
+    dev.context->RSSetScissorRects(1,&rect);
 }
 void rlClearColor(unsigned char r,unsigned char g,unsigned char b,unsigned char a){
     auto& v=R().rgba;v[0]=r/255.f;v[1]=g/255.f;v[2]=b/255.f;v[3]=a/255.f;

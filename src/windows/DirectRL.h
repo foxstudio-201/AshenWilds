@@ -27,7 +27,10 @@ struct Runtime {
     Frame frame{device};
     unsigned white{}, basic{}, shader{}, batchShader{}, vao{}, vbo{}, activeUnit{}, readTarget{};
     std::array<int,32> basicLocations{};
-    std::unordered_map<unsigned,VertexArray> arrays{{0,{}}};
+    std::vector<VertexArray> arrays{VertexArray{}};
+    std::vector<unsigned> freeArrays;
+    std::vector<bool> activeArrays{true};
+    VertexArray batchVertices;
     std::array<unsigned,16> defaultStreams{};
     std::array<std::array<float,4>,16> defaultValues{};
     int width{}, height{}, mode{RL_MODELVIEW};
@@ -38,10 +41,13 @@ struct Runtime {
     float rgba[4]{0,0,0,1};
     BatchVertex vertex;
     std::vector<BatchVertex> batch;
+    std::vector<BatchVertex> expandedScratch;
     std::vector<BatchRun> runs;
-    unsigned stream{},streamCapacity{},texture{};
-    struct InstanceBuffer { unsigned id{},capacity{}; };
-    std::array<InstanceBuffer,32> instanceStreams{};
+    struct BatchDraw { unsigned start, count, texture; D3D11_PRIMITIVE_TOPOLOGY topology; };
+    std::vector<BatchDraw> drawsScratch;
+    unsigned stream{},streamCapacity{},streamCursor{},texture{};
+    unsigned instanceStream{},instanceCapacity{},instanceCursor{};
+    std::vector<float16> instanceScratch;
     unsigned blitProgram{}, screenCopy{};
     UINT copyWidth{},copyHeight{};
     int primitive=RL_QUADS;
@@ -50,6 +56,8 @@ struct Runtime {
     bool points{};
     std::array<Matrix,2> eyeProjection{MatrixIdentity(),MatrixIdentity()},eyeOffset{MatrixIdentity(),MatrixIdentity()};
     DrawState state;
+    DrawState appliedState;
+    bool hasAppliedState{};
     std::map<DrawState, StateObjects> states;
     void ApplyState();
     void Flush();

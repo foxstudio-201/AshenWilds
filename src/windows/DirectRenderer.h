@@ -35,6 +35,36 @@ public:
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11DeviceContext1> depthRectContext;
     ComPtr<ID3D11On12Device> bridge;
+    ID3D11InputLayout* lastLayout{};
+    ID3D11Buffer* lastIndexBuffer{};
+    ID3D11VertexShader* lastVs{};
+    ID3D11PixelShader* lastPs{};
+    std::array<ID3D11Buffer*,4> lastVsCb{}, lastPsCb{};
+    std::array<ID3D11ShaderResourceView*,24> lastVsSrv{}, lastPsSrv{};
+    std::array<ID3D11SamplerState*,24> lastVsSamp{}, lastPsSamp{};
+    bool hasIndexBinding{};
+    D3D11_PRIMITIVE_TOPOLOGY lastTopology{D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED};
+    D3D11_VIEWPORT lastViewport{-1,-1,-1,-1,-1,-1};
+    D3D11_RECT lastScissor{-1,-1,-1,-1};
+    void ClearTextureBindings() {
+        lastVsSrv.fill(reinterpret_cast<ID3D11ShaderResourceView*>(uintptr_t(1)));
+        lastPsSrv.fill(reinterpret_cast<ID3D11ShaderResourceView*>(uintptr_t(1)));
+        lastVsSamp.fill(reinterpret_cast<ID3D11SamplerState*>(uintptr_t(1)));
+        lastPsSamp.fill(reinterpret_cast<ID3D11SamplerState*>(uintptr_t(1)));
+    }
+    void ResetBindings() {
+        lastLayout = nullptr;
+        lastIndexBuffer = nullptr;
+        lastVs = nullptr;
+        lastPs = nullptr;
+        lastVsCb.fill(nullptr);
+        lastPsCb.fill(nullptr);
+        ClearTextureBindings();
+        lastViewport = {-1,-1,-1,-1,-1,-1};
+        lastScissor = {-1,-1,-1,-1};
+        hasIndexBinding = false;
+        lastTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    }
 private:
     void AllocateTargets();
     void ReleaseFrame();

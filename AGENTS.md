@@ -58,6 +58,9 @@ Loại bỏ dấu hiệu văn AI: đối lập kiểu "không phải X mà là Y
 
 ## Quyết định cần giữ
 
+- `RealmView::Landscape` lấy bán kính ngang từ player bằng số chunk đã chọn nhân 16. Replay trên world phẳng tăng từ 16 lên 1024 chunk rồi quay 180° tại chỗ. Giới hạn giữ ở 16.384 block trong khi các mesh tiếp tục nạp.
+- Replay Sinh tồn đã kiểm tra cảnh ngã chết, chờ bấm Hồi sinh, hành trình trên ảnh `soul_descent.png` và lúc player lấy lại điều khiển ở điểm spawn.
+
 - `BlockCarry` lấy tư thế đã lưu ở frame 1 của `Player_Nam - Copy.blend` để ghép thân trên khi cầm block. Đã đối chiếu vị trí và góc của tám khớp hai tay trong hai GLB với Blender; bài kiểm tra năm clip di chuyển xác nhận hông và chân vẫn theo dáng gốc.
 - `TravelerAnimator` ghép tay cầm item và động tác đỡ lên chuyển động chân. `check_traveler_animation` đã đối chiếu hông, hai chân qua 5 clip trên cả hai GLB. Replay xác nhận hai tay cầm block và tâm khiên 16×16 xuất hiện khi giữ đỡ, biến mất khi nhả.
 - Exporter ghi độ dịch chuyển mí khi nhắm từ Blender vào UV thứ hai và gắn toàn bộ mesh ngực nam vào `spine_02`. Replay Release đã chụp được mí đóng rồi mở và mặt ngực phẳng ở menu; trong world, cape bám ngang lưng trên theo atlas 512×512.
@@ -120,7 +123,7 @@ Loại bỏ dấu hiệu văn AI: đối lập kiểu "không phải X mà là Y
 - `RealmView::UpdateDistance` ưu tiên các chunk trước camera. Khi thả thanh View distance, `RestartViewDistance` giữ mesh và công việc còn nằm trong cả hai bán kính. `UpdateHorizon` phụ trách vùng ngoài 40 chunk.
 - Preset đảo bay riêng dùng đáy khối thật khi dựng horizon, không kéo thành cột xuống đáy world.
 - `bakeColumnHorizon` dựng cột LOD nhiều lớp và AO ở góc mặt. Trong ảnh kiểm tra GPU 48 chunk, vùng ngoài 640 block có 7.295 điểm ảnh nhận bóng địa hình và 6.768 điểm ảnh có AO. Khi mở lại cùng save ở 48 chunk, log `HORIZON CACHE` ghi nhận đọc 12 section từ đĩa.
-- `TitleScene::RenderView` tính khoảng sương ngoài trời theo khoảng cách ngang, bán kính chunk, thời tiết và độ cao. Khi tắt fog, thời tiết vẫn giữ dải chuyển tiếp ở mép vùng đã tải. `terrainReveal` giữ phần giao khi tăng bán kính và thu lại khi giảm.
+- `TitleScene::RenderView` tính khoảng sương ngoài trời theo khoảng cách ngang, bán kính chunk, thời tiết và độ cao. Khi tắt fog, thời tiết vẫn giữ dải chuyển tiếp ở mép vùng đã tải.
 - `Overworld263::State::biomesAt` dùng lại dữ liệu biome 3×3 giữa các worker. So với bản cũ trên 144 chunk seed 95431, checksum toàn bộ block và tên biome trùng nhau. `PrepareNeighborhood` ưu tiên chunk trung tâm.
 - Người dùng cho biết đã được tác giả cấp phép sử dụng ba mod trong Downloads. `StreamPlanner` gọi `RiverEngine` của StreamsReflowing qua thư viện native. `tools/streams/AshenStreams.java` cấu hình preset MEDIUM với vùng 768 block cho world mới.
 - `VoxelWorld::Flow` xét tối đa 512 ô nước mỗi nhịp. `SetWater` chỉ yêu cầu dựng lại mesh đất khi nước làm đổi loại block hiển thị. Trong save thử có kênh qua x=31→32, ô bên kia nhận 8 đơn vị nước ngay nhịp đầu sau khi mở lại. Mesh nước ở ranh giới được đánh dấu cập nhật.
@@ -129,6 +132,8 @@ Loại bỏ dấu hiệu văn AI: đối lập kiểu "không phải X mà là Y
 - Kiểm tra 06/12/2026 đã qua chuyển cấu hình cũ, lưu/đọc các mốc 2–4096, replay kéo đến 1024 và bật DLSS Quality trên RTX 2060. Replay 1024 với `--settled --frames 240 --world-time 194` đã nạp xong vùng ban đầu, bay 74 block và thoát bình thường, đạt 47,4 FPS trung bình, khung lâu nhất 168 ms. Phần nạp đầu ở khoảng nhìn lớn cần thời gian.
 
 ## Build và đo
+
+`check_world <thư-mục-tạm> water-seam` kiểm tra dòng nước qua ranh giới chunk. Sau khi phá vách tại x=32, hai ô trong máng kín nhận mỗi ô một nửa lượng nước ban đầu. Trong `RealmView.cpp`, hai ô nước hở dùng chung cao độ ở cạnh tiếp giáp khi dựng mesh.
 
 Từ PowerShell ở gốc dự án, bản Release dùng cấu hình Visual Studio hiện có trên máy này.
 

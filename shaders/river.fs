@@ -64,6 +64,7 @@ float waterCoverage(){
 }
 uniform vec3 fogColor,skyPigment;
 uniform float terrainReveal;
+uniform vec2 cameraFromPlayer;
 uniform int horizontalFog;
 uniform float fogNear,fogFar,overcast,lightning,stormDark;
 uniform int submerged,hasDepth;
@@ -146,7 +147,7 @@ void main(){
     float coverage=film!=0?waterCoverage():1.;
     if(coverage<=.002)discard;
     float fogDistance=horizontalFog!=0?length(eyeOffset.xz):length(eyeOffset);
-    float edge=terrainEdge(terrainReveal,length(eyeOffset.xz));
+    float edge=terrainEdge(terrainReveal,length(eyeOffset.xz+cameraFromPlayer));
     vec3 V=normalize(-eyeOffset);
     vec3 geometric=normalize(normal);
     bool top=abs(geometric.y)>.5;
@@ -243,9 +244,11 @@ void main(){
     }
     for(int slot=0;slot<11;++slot){
         vec4 source=flames[slot];
+        if(source.w<=0.)continue;
         vec3 delta=(source.xyz-eye)-eyeOffset;
-        float d=length(delta);
-        if(d>=source.w||d<.001)continue;
+        float d2=dot(delta,delta);
+        if(d2>=source.w*source.w||d2<.000001)continue;
+        float d=sqrt(d2);
         vec3 L=delta/d;
         vec3 surface=dot(geometric,V)<0.?-geometric:geometric;
         if(dot(surface,L)<=0.)continue;

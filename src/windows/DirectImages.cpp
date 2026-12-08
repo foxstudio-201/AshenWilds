@@ -9,8 +9,15 @@ unsigned Images::Store(Image image) {
     desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
     desc.MaxAnisotropy = 1;
     desc.MaxLOD = D3D11_FLOAT32_MAX;
-    unsigned id = next_++;
-    images_.emplace(id, std::move(image));
+    unsigned id = 0;
+    if (!freeIds_.empty()) {
+        id = freeIds_.back();
+        freeIds_.pop_back();
+        images_[id] = std::move(image);
+    } else {
+        id = static_cast<unsigned>(images_.size());
+        images_.push_back(std::move(image));
+    }
     try { SetSampling(id, desc); } catch (...) { Remove(id); throw; }
     return id;
 }
@@ -90,11 +97,6 @@ unsigned Images::AddVolume(UINT size, const void* density) {
     sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     SetSampling(id, sampler);
     return id;
-}
-
-Image* Images::Get(unsigned id) {
-    auto it = images_.find(id);
-    return it == images_.end() ? nullptr : &it->second;
 }
 
 void Images::SetSampling(unsigned id, const D3D11_SAMPLER_DESC& desc) {

@@ -31,13 +31,40 @@ float directionalShadow(sampler2D depthMap,mat4 lightVP,vec3 projected,vec3 face
     return filteredShadow(depthMap,projected.xy,projected.z-bias,gradient,radius);
 }
 
+float softWideShadow(sampler2D depthMap,mat4 lightVP,vec3 projected,vec3 faceNormal,float spread){
+    mat3 axes=transpose(mat3(lightVP));
+    vec3 u=axes[0],v=axes[1],z=axes[2];
+    float nz=dot(faceNormal,z);
+    if(abs(nz)<length(z)*.0001)return 0.;
+    vec2 size=vec2(textureSize(depthMap,0));
+    vec2 invSize=1./size;
+    vec2 slope=vec2(dot(faceNormal,u)/dot(u,u),dot(faceNormal,v)/dot(v,v));
+    vec2 gradient=-slope*(dot(z,z)/nz)*invSize;
+    float bias=.000018+.0055*(abs(gradient.x)+abs(gradient.y))*spread;
+    float refDepth=projected.z-bias;
+    vec2 pixel=projected.xy*size-.5;
+    const vec2 taps[4]=vec2[4](vec2(-.65,-.25),vec2(.65,.25),vec2(-.25,.65),vec2(.25,-.65));
+    float blocked=0.;
+    for(int i=0;i<4;++i){
+        vec2 off=taps[i]*spread;
+        ivec2 at=ivec2(clamp(floor(pixel+off+.5),vec2(0.),size-1.));
+        blocked+=step(texelFetch(depthMap,at,0).r,refDepth+dot(off,gradient));
+    }
+    return blocked*.25;
+}
+
 float landscapeVisibility(sampler2D midMap,mat4 midVP,vec3 mid,sampler2D wideMap,mat4 wideVP,vec3 wide,vec3 N){
     vec3 margin=min(mid,1.-mid);
     float midWeight=smoothstep(.002,.075,min(margin.x,min(margin.y,margin.z)));
     if(midWeight>=1.)return directionalShadow(midMap,midVP,mid,N,min(1,pcfRadius));
     float distant=0.;
-    if(all(greaterThan(wide,vec3(0.)))&&all(lessThan(wide,vec3(1.))))
-        distant=directionalShadow(wideMap,wideVP,wide,N,min(1,pcfRadius));
+    if(all(greaterThan(wide,vec3(0.)))&&all(lessThan(wide,vec3(1.)))){
+        vec3 wideMargin=min(wide,1.-wide);
+        float edgeFade=smoothstep(.004,.11,min(wideMargin.x,min(wideMargin.y,wideMargin.z)));
+        float radial=clamp(length(wide.xy-.5)*2.,0.,1.);
+        float spread=mix(1.15,2.45,radial);
+        distant=softWideShadow(wideMap,wideVP,wide,N,spread)*edgeFade*mix(.95,.78,radial);
+    }
     if(midWeight<=0.)return distant;
     return mix(distant,directionalShadow(midMap,midVP,mid,N,min(1,pcfRadius)),midWeight);
 }

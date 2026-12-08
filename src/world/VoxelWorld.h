@@ -890,8 +890,10 @@ public:
     VoxelWorld ScenerySnapshot(ChunkPos pos,bool surveyOnly=false) const;
     VoxelWorld HorizonSnapshot(int cx,int cz,int span) const;
     std::shared_ptr<LodChunk> MakeLodChunk();
+    std::shared_ptr<LodChunk> MakeCoarseLodChunk(ChunkPos pos) const;
     void GenerateScenery();
     bool HasSceneryEdits() const {return !edits_.empty()||!liquid_.empty();}
+    bool HasTrackedTerrain() const {return !explored_.empty()||!extras_.empty()||!wet_.empty();}
     SurfaceSheet SurveySurface(ChunkPos chunk) const;
     std::array<SurveyColumn,81> Horizon(int x,int z,int step) const;
     bool SceneryHasSkyIslands()const;

@@ -396,13 +396,17 @@ struct Overworld263::State {
                     if(x==15)chunk->edgeWater[1].push_back(p);
                     if(z==0)chunk->edgeWater[2].push_back(p);
                     if(z==15)chunk->edgeWater[3].push_back(p);
-                    if((y>-64 && chunk->At(x,y-1,z)==Block::Air) ||
-                       (x>0 && chunk->At(x-1,y,z)==Block::Air) || (x<15 && chunk->At(x+1,y,z)==Block::Air) ||
-                       (z>0 && chunk->At(x,y,z-1)==Block::Air) || (z<15 && chunk->At(x,y,z+1)==Block::Air))
+                    auto open=[&](Block other){return !IsSolid(other)&&other!=Block::Water&&other!=TerrainLava;};
+                    if((y>-64 && open(chunk->At(x,y-1,z))) ||
+                       (x>0 && open(chunk->At(x-1,y,z))) || (x<15 && open(chunk->At(x+1,y,z))) ||
+                       (z>0 && open(chunk->At(x,y,z-1))) || (z<15 && open(chunk->At(x,y,z+1))))
                         chunk->openWater.push_back(p);
                 }
-                auto exposed=[&](Block other){return !IsSolid(other)&&other!=b;};
-                if(x==0||x==15||z==0||z==15||exposed(chunk->At(x,y+1,z))||exposed(chunk->At(x,y-1,z))||
+                auto exposed=[&](Block other){return (!IsSolid(other)||IsSlab(other)||IsStair(other)||other==StoneFragments)&&other!=b;};
+                const bool stepWall=b==Block::Water&&y<319&&chunk->At(x,y+1,z)==Block::Water&&
+                    ((x>0&&chunk->At(x-1,y+1,z)!=Block::Water)||(x<15&&chunk->At(x+1,y+1,z)!=Block::Water)||
+                     (z>0&&chunk->At(x,y+1,z-1)!=Block::Water)||(z<15&&chunk->At(x,y+1,z+1)!=Block::Water));
+                if(x==0||x==15||z==0||z==15||stepWall||exposed(chunk->At(x,y+1,z))||exposed(chunk->At(x,y-1,z))||
                    exposed(chunk->At(x-1,y,z))||exposed(chunk->At(x+1,y,z))||
                    exposed(chunk->At(x,y,z-1))||exposed(chunk->At(x,y,z+1)))
                     (b==Block::Water?chunk->waterFaces:chunk->lavaFaces).push_back({wx,y,wz});

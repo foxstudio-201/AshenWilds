@@ -133,7 +133,7 @@ private:
     float flowAge_=-1;
     struct DistantPatch {
         MineralGlowTexture oreGlow;
-        Mesh mesh{},water{},glass{};BoundingBox bounds{};
+        Mesh mesh{},water{},glass{};BoundingBox bounds{},waterBounds{};
         ReflectiveSurfaces surfaceAreas;
         bool visible=true;
         double entered=0,leaving=0;
@@ -171,8 +171,7 @@ private:
     void ClearScenery();
     void RestartViewDistance(int chunks);
     std::vector<DistantPatch> fadingScenery_;
-    float publishedRadius_=2.f,revealRadius_=2.f;
-    double revealTime_=0,nextCoverageCheck_=0,nextHorizonRevisionCheck_=0;
+    double nextHorizonRevisionCheck_=0;
     uint64_t horizonRevision_=0;
     std::map<VoxelWorld::ChunkPos,DistantPatch> distant_;
     int farCenterX_=0,farCenterZ_=0,farChunks_=-1;
@@ -320,5 +319,9 @@ public:
 private:
     RenderTexture2D frame_{};
     int width_=0,height_=0,filter_=-1;
+    PlantInstances visiblePlantsScratch_{};
+    std::map<Block,std::vector<Matrix>> visibleTreesScratch_;
+    std::map<int,std::vector<Matrix>> coarseBranchesScratch_;
+    std::vector<float> instanceColumnsScratch_;
 };
 }

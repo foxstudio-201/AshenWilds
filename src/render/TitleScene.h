@@ -35,7 +35,7 @@ public:
     using GeometryPass = std::function<void(Shader shader,Pass pass)>;
     using WaterGeometry = std::function<void(Shader)>;
     void RenderView(float time,const GraphicsSettings& settings,const Camera3D& viewCamera,
-                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false,const std::function<void()>& bloomOnly={},const std::function<void(bool)>& kilnSmoke={},float terrainReveal=0);
+                    Vector3 nearFocus,Vector3 farFocus,Vector3 fireLeft,Vector3 fireRight,const GeometryPass& draw,double phase=-1.f,float immersion=0,const WaterGeometry& water={},const wilds::ReflectionAreas& reflectionWeights={},LocalLights lights={},uint64_t casterRevision=0,const wilds::WeatherLook& weather={},const std::function<void(Texture2D)>& particles={},const wilds::WeatherEffects* pools=nullptr,bool inLava=false,const std::function<void()>& bloomOnly={},const std::function<void(bool)>& kilnSmoke={},float terrainReveal=0,Vector2 cameraFromPlayer={});
     HardwareFX& Hardware(){return hardware_;}
     void SetSpawnWave(Vector4 wave){spawnWave_=wave;}
     void ResetTravelerPose() { travelerAnimator_.Reset(); }

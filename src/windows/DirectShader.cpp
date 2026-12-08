@@ -66,15 +66,22 @@ void ShaderStage::Load(ID3D11Device* device, const std::filesystem::path& path, 
     }
 }
 
-bool ShaderStage::HasConstant(const std::string& name) const { return fields_.contains(name); }
-bool ShaderStage::HasTexture(const std::string& name) const { return textures_.contains(name); }
+bool ShaderStage::HasConstant(std::string_view name) const { return fields_.contains(name); }
+bool ShaderStage::HasTexture(std::string_view name) const { return textures_.contains(name); }
 
-void ShaderStage::Set(const std::string& name, const void* value, size_t size, size_t count) {
+const ShaderStage::Field* ShaderStage::FindConstant(std::string_view name) const {
     auto found = fields_.find(name);
-    if (found == fields_.end()) return;
-    auto& field = found->second;
+    return found == fields_.end() ? nullptr : &found->second;
+}
+
+const ShaderStage::ImageSlot* ShaderStage::FindTexture(std::string_view name) const {
+    auto found = textures_.find(name);
+    return found == textures_.end() ? nullptr : &found->second;
+}
+
+void ShaderStage::SetField(const Field& field, const void* value, size_t size, size_t count) {
     if (!count || count > field.elements || size > field.stride || (count - 1) * field.stride + size > field.size)
-        throw std::runtime_error("Uniform size mismatch for " + name);
+        throw std::runtime_error("Uniform size mismatch");
     auto* data = static_cast<const unsigned char*>(value);
     for (size_t i = 0; i < count; ++i) {
         auto* dest = values_.data() + field.offset + i * field.stride;
@@ -83,6 +90,10 @@ void ShaderStage::Set(const std::string& name, const void* value, size_t size, s
             changed_ = true;
         }
     }
+}
+
+void ShaderStage::Set(std::string_view name, const void* value, size_t size, size_t count) {
+    if (const auto* field = FindConstant(name)) SetField(*field, value, size, count);
 }
 
 void ShaderStage::Bind(ID3D11DeviceContext* context) {
@@ -102,11 +113,38 @@ void ShaderStage::Bind(ID3D11DeviceContext* context) {
     }
 }
 
-void ShaderStage::BindImage(ID3D11DeviceContext* context, const std::string& name, ID3D11ShaderResourceView* view,
-                            ID3D11SamplerState* sampler) const {
-    auto i = textures_.find(name);
-    if (i == textures_.end()) return;
-    auto slot = i->second;
+void ShaderStage::Bind(Renderer& renderer) {
+    auto* context = renderer.context.Get();
+    if (changed_) {
+        D3D11_MAPPED_SUBRESOURCE mapping{};
+        Check(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapping), "Map shader constants");
+        std::memcpy(mapping.pData, values_.data(), values_.size());
+        context->Unmap(constants_.Get(), 0);
+        changed_ = false;
+    }
+    if (vertex_) {
+        if (renderer.lastVs != vs_.Get()) {
+            context->VSSetShader(vs_.Get(), nullptr, 0);
+            renderer.lastVs = vs_.Get();
+        }
+        if (constants_ && (constantSlot_ >= renderer.lastVsCb.size() || renderer.lastVsCb[constantSlot_] != constants_.Get())) {
+            context->VSSetConstantBuffers(constantSlot_, 1, constants_.GetAddressOf());
+            if (constantSlot_ < renderer.lastVsCb.size()) renderer.lastVsCb[constantSlot_] = constants_.Get();
+        }
+    } else {
+        if (renderer.lastPs != ps_.Get()) {
+            context->PSSetShader(ps_.Get(), nullptr, 0);
+            renderer.lastPs = ps_.Get();
+        }
+        if (constants_ && (constantSlot_ >= renderer.lastPsCb.size() || renderer.lastPsCb[constantSlot_] != constants_.Get())) {
+            context->PSSetConstantBuffers(constantSlot_, 1, constants_.GetAddressOf());
+            if (constantSlot_ < renderer.lastPsCb.size()) renderer.lastPsCb[constantSlot_] = constants_.Get();
+        }
+    }
+}
+
+void ShaderStage::BindSlot(ID3D11DeviceContext* context, ImageSlot slot, ID3D11ShaderResourceView* view,
+                           ID3D11SamplerState* sampler) const {
     if (vertex_) {
         context->VSSetShaderResources(slot.texture, 1, &view);
         if (slot.sampler != UINT_MAX) context->VSSetSamplers(slot.sampler, 1, &sampler);
@@ -114,6 +152,11 @@ void ShaderStage::BindImage(ID3D11DeviceContext* context, const std::string& nam
         context->PSSetShaderResources(slot.texture, 1, &view);
         if (slot.sampler != UINT_MAX) context->PSSetSamplers(slot.sampler, 1, &sampler);
     }
+}
+
+void ShaderStage::BindImage(ID3D11DeviceContext* context, std::string_view name, ID3D11ShaderResourceView* view,
+                            ID3D11SamplerState* sampler) const {
+    if (const auto* slot = FindTexture(name)) BindSlot(context, *slot, view, sampler);
 }
 
 ComPtr<ID3D11InputLayout> ShaderStage::Layout(ID3D11Device* device, std::span<const D3D11_INPUT_ELEMENT_DESC> attrs) const {

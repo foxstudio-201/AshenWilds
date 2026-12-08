@@ -734,7 +734,7 @@ static void overworldTrials(const std::filesystem::path& directory){
     require(!PlantSubstrate(Block::MeadowGrass,Block::Sand,false)&&!PlantSubstrate(Block::Flower,Block::Stone,false)&&
             !PlantSubstrate(Block::Pondweed,Block::Sand,false)&&PlantSubstrate(Block::Pondweed,Block::Gravel,true),"dry and aquatic ecosystems");
     require(VegetationTint(Habitat::Savanna,true)!=VegetationTint(Habitat::Forest,true),"canopy colors reflect biome");
-    VoxelWorld desert({"Desert ecology",Mode::Creative,0,1,2,TerrainPreset::Default});
+    VoxelWorld desert({"Desert ecology",Mode::Creative,0,1,2,TerrainPreset::Default,0});
     const Cell cactus{34667,77,19925};
     auto scenery=desert.ScenerySnapshot({cactus.x/Chunk,cactus.z/Chunk});scenery.GenerateScenery();
     require(scenery.At(cactus.x,cactus.z).habitat==Habitat::Desert&&scenery.Get(cactus.x,cactus.y-1,cactus.z)==Block::Sand&&
@@ -1459,7 +1459,27 @@ static void environmentTrials(const std::filesystem::path& dir){
     require(springRain>winterRain&&summerStorm>winterStorm,"regional rain and storms respond to season");
     std::cout<<"PASS: grass decay, seasonal fronts, lava transport, thermal damage and saves.\n";
 }
+static void waterSeamTrial(){
+    VoxelWorld world({"Water seam",Mode::Creative,42,1,0,TerrainPreset::Superflat});
+    world.GenerateRows(Side);
+    constexpr int y=100,z=31;
+    for(int x=30;x<=33;++x){
+        world.Set({x,y-1,z},Block::Stone);
+        world.Set({x,y,z-1},Block::Stone);
+        world.Set({x,y,z+1},Block::Stone);
+    }
+    for(int x:{30,32,33})require(world.Set({x,y,z},Block::Stone),"channel wall");
+    require(world.AddWater({31,y,z},Full)==Full,"fill enclosed channel");
+    world.Flow();
+    require(world.Water(31,y,z)==Full,"water stays behind closed wall");
+    require(world.Set({32,y,z},Block::Air),"open wall across chunk seam");
+    for(int i=0;i<8;++i)world.Flow();
+    require(world.Water(32,y,z)==Full/2&&world.Water(31,y,z)==Full/2,"water crosses opened seam and settles evenly");
+    std::cout<<"PASS: removing a wall across the chunk seam redistributes the original water volume.\n";
+}
 int main(int argc,char** argv) try {
+    if(argc==3&&std::string_view(argv[2])=="overworld"){std::filesystem::create_directories(argv[1]);overworldTrials(argv[1]);return 0;}
+    if(argc==3&&std::string_view(argv[2])=="water-seam"){waterSeamTrial();return 0;}
     if(argc==3&&std::string_view(argv[2])=="fish"){std::filesystem::create_directories(argv[1]);fishTrials(argv[1]);chatTrials(argv[1]);return 0;}
     if(argc==3&&std::string_view(argv[2])=="trees"){treeFallTrials(argv[1]);return 0;}
     if(argc==3&&std::string_view(argv[2])=="mining"){std::filesystem::create_directories(argv[1]);miningTrials(argv[1]);return 0;}
@@ -1476,6 +1496,7 @@ int main(int argc,char** argv) try {
     if(argc==3&&std::string_view(argv[2])=="dragons"){CheckDragons(argv[1]);return 0;}
     if(argc==3&&std::string_view(argv[2])=="goblins"){CheckGoblins(argv[1]);return 0;}
     if(argc!=2)return 2;
+    waterSeamTrial();
     std::filesystem::create_directories(argv[1]);
     CheckSkyIslands(argv[1]);
     fishTrials(argv[1]);

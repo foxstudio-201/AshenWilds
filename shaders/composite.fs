@@ -32,6 +32,8 @@ uniform vec2 mistOrigin;
 uniform vec4 mistField[49];
 uniform vec4 lensDrops[16],lensShape[16];
 uniform int lensTiles[64];
+uniform int hasLensDrops;
+uniform int hasVolumeClouds;
 uniform vec3 skyPigment;
 uniform float overcast,lightning;
 #include "cloud.glsl"
@@ -88,10 +90,10 @@ vec3 driftingMist(vec3 scene,vec3 eye,vec3 ray,float distanceToSurface){
     }
     return scene*transmission+lighting*scatter;
 }
-float contactOcclusion(vec2 uv) {
-    vec3 center = viewPosition(uv);
-    if(textureLod(sceneDepth,uv,0.).r>=1.)return 1.;
+float contactOcclusion(vec2 uv,float rawDepth,vec3 center) {
+    if(rawDepth>=.99999)return 1.;
     float reach=length(center);
+    if(reach>115.)return 1.;
     float worldPerPixel=-2.*center.z*projectionScale.y/float(textureSize(sceneDepth,0).y);
     float coarse=smoothstep(12.,90.,reach);
     float confidence=mix(1.,.66,coarse);
@@ -118,21 +120,19 @@ float contactOcclusion(vec2 uv) {
 }
 float luminance(vec3 c) { return dot(c,vec3(.2126,.7152,.0722)); }
 vec3 antialias(vec2 uv) {
+    vec3 c=textureLod(sceneTexture,uv,0.).rgb;
+    if(edgeFilter==0&&sharpness<=.0001)return c;
     vec2 inv=1./vec2(textureSize(sceneTexture,0));
-    vec3 c=texture(sceneTexture,uv).rgb;
     vec2 first=inv*.5,last=1.-first;
-    vec3 n=texture(sceneTexture,min(last,uv+vec2(0,inv.y))).rgb, s=texture(sceneTexture,max(first,uv-vec2(0,inv.y))).rgb;
-    vec3 e=texture(sceneTexture,min(last,uv+vec2(inv.x,0))).rgb, w=texture(sceneTexture,max(first,uv-vec2(inv.x,0))).rgb;
+    vec3 n=textureLod(sceneTexture,min(last,uv+vec2(0,inv.y)),0.).rgb, s=textureLod(sceneTexture,max(first,uv-vec2(0,inv.y)),0.).rgb;
+    vec3 e=textureLod(sceneTexture,min(last,uv+vec2(inv.x,0)),0.).rgb, w=textureLod(sceneTexture,max(first,uv-vec2(inv.x,0)),0.).rgb;
     float dx=abs(luminance(e)-luminance(w)), dy=abs(luminance(n)-luminance(s));
     float edge=smoothstep(.025,.18,max(dx,dy));
     vec3 filtered=mix(c,dx>dy ? (e+w)*.5 : (n+s)*.5,edge*.28*float(edgeFilter));
     vec3 residual=c-.25*(n+s+e+w);
     return clamp(filtered+sharpness*clamp(residual,-.12,.12),min(c,min(min(n,s),min(e,w))),max(c,max(max(n,s),max(e,w))));
 }
-// Gather direct radiance from nearby visible surfaces. Reject samples behind
-// the receiving plane and attenuate distant geometry in view space.
-vec3 indirectLight(vec2 uv) {
-    vec3 center=viewPosition(uv);
+vec3 indirectLight(vec2 uv,vec3 center) {
     vec3 n=normalize(cross(dFdx(center),dFdy(center)));
     if(center.z < -45.) return vec3(0.);
     const float reach=.48;
@@ -160,13 +160,13 @@ vec4 sampleCloudLayer(vec2 uv,vec3 view){
     ivec2 dims=textureSize(cloudField,0);
     vec2 p=uv*vec2(dims)-.5, f=fract(p);
     ivec2 base=ivec2(floor(p));
-    float reach=min(-view.z,950.);
+    float reach=min(-view.z,1480.);
     vec4 layer=vec4(0.);
     float total=0.;
     for(int y=0;y<2;++y)for(int x=0;x<2;++x){
         ivec2 at=clamp(base+ivec2(x,y),ivec2(0),dims-1);
         vec2 tapUV=(vec2(at)+.5)/vec2(dims);
-        float z=min(linearDepth(textureLod(sceneDepth,tapUV,0.).r),950.);
+        float z=min(linearDepth(textureLod(sceneDepth,tapUV,0.).r),1480.);
         float delta=(z-reach)/max(2.,reach*.04);
         vec2 weight=mix(1.-f,f,vec2(x,y));
         float w=weight.x*weight.y/(1.+delta*delta);
@@ -207,22 +207,33 @@ void main() {
         float ring=r-.55*t;
         offset+=d/max(.001,r)/aspect*(.05*sin(3.14159*t)*exp(-70.*abs(ring))-.02*(1.-t)*t*4.*exp(-12.*r));
     }
-    ivec2 tile=clamp(ivec2(uv*8.),ivec2(0),ivec2(7));
-    int mask=immersed==0?lensTiles[tile.y*8+tile.x]:0;
-    for(int i=0;mask!=0;++i,mask>>=1){
-        if((mask&1)==0)continue;
-        vec4 drop=lensDrops[i];
-        vec2 q=(uv-drop.xy)*aspect/drop.z;
-        vec4 shape=lensShape[i];
-        if(abs(q.x)>1.5||q.y < -1.4||q.y>shape.z*1.5)continue;
-        vec2 bulb=vec2(q.x*1.18,(q.y-.12)/max(.72,shape.z));
-        float head=dot(bulb,bulb);
-        float body=max(0.,1.-head);
-        offset+=drop.w*drop.z/aspect*bulb*(body*.90);
+    if(hasLensDrops!=0&&immersed==0){
+        ivec2 tile=clamp(ivec2(uv*8.),ivec2(0),ivec2(7));
+        int mask=lensTiles[tile.y*8+tile.x];
+        for(int i=0;mask!=0;++i,mask>>=1){
+            if((mask&1)==0)continue;
+            vec4 drop=lensDrops[i];
+            vec2 q=(uv-drop.xy)*aspect/drop.z;
+            vec4 shape=lensShape[i];
+            if(abs(q.x)>1.5||q.y < -1.4||q.y>shape.z*1.5)continue;
+            vec2 bulb=vec2(q.x*1.18,(q.y-.12)/max(.72,shape.z));
+            float head=dot(bulb,bulb);
+            float body=max(0.,1.-head);
+            offset+=drop.w*drop.z/aspect*bulb*(body*.90);
+        }
     }
     uv=clamp(uv+offset,.5/dimensions,1.-.5/dimensions);
     vec3 scene=antialias(uv);
-    if(titleBackdrop!=0&&depthReadable!=0&&textureLod(sceneDepth,uv,0.).r>=.99999){
+    bool needDepth=depthReadable!=0&&(titleBackdrop!=0||aoEnabled!=0||giSamples>0||raySamples>0||hasVolumeClouds!=0||mist.x>.001);
+    float rawDepth=needDepth?textureLod(sceneDepth,uv,0.).r:1.;
+    vec3 centerView=vec3(0.);
+    float centerDist=0.;
+    if(needDepth){
+        float z=linearDepth(rawDepth);
+        centerView=vec3((2.*uv-1.)*projectionScale*z,-z);
+        centerDist=length(centerView);
+    }
+    if(titleBackdrop!=0&&depthReadable!=0&&rawDepth>=.99999){
         vec3 photo=pow(max(scene,vec3(0.)),vec3(1./2.2));
         if(titleShadowMaskEnabled!=0){
             vec2 shadowTexel=1./vec2(textureSize(titleShadowMask,0));
@@ -241,16 +252,15 @@ void main() {
     }
     float visible=1.;
     if(daylight>=0.&&immersed==0&&(aoEnabled!=0||giSamples>0||raySamples>0))
-        visible=1.-smoothstep(.27*airFogFar,airFogFar,length(viewPosition(uv)));
-    if (aoEnabled!=0) scene*=contactOcclusion(uv);
-    if(giSamples>0&&visible>0.) scene+=visible*sqrt(max(scene,vec3(.004)))*indirectLight(uv);
+        visible=1.-smoothstep(.27*airFogFar,airFogFar,centerDist);
+    if (aoEnabled!=0) scene*=contactOcclusion(uv,rawDepth,centerView);
+    if(giSamples>0&&visible>0.) scene+=visible*sqrt(max(scene,vec3(.004)))*indirectLight(uv,centerView);
     if(raySamples>0){
-        vec2 beam=sampleShafts(uv,min(length(viewPosition(uv)),immersed!=0?24.:105.));
+        vec2 beam=sampleShafts(uv,min(centerDist,immersed!=0?24.:105.));
         float transmission=beam.y;
         vec3 scattered=shaftColor*beam.x;
-        // Attenuate incident radiance along the same visible segment as the in-scattered light.
         if(daylight>=0.&&immersed==0)
-            scene*=mix(1.,transmission,.46*visible*(1.-smoothstep(.99985,1.,textureLod(sceneDepth,uv,0.).r)));
+            scene*=mix(1.,transmission,.46*visible*(1.-smoothstep(.99985,1.,rawDepth)));
         scene+=scattered;
     }
     vec3 glow=bloomStrength>0. ? texture(texture0,uv).rgb : vec3(0.);
@@ -279,20 +289,20 @@ void main() {
         vec3 downLight=exp(-vec3(.13,.073,.055)*min(eyeDepth,45.));
         scene=mix(inscatter,scene,trans)*downLight;
     }
-    if((cloudMode>=2||mist.x>.001)&&immersed==0&&depthReadable!=0){
-        vec3 view=viewPosition(uv),ray=normalize(mat3(inverseView)*view);
-        if(cloudMode>=2){
+    if((hasVolumeClouds!=0||mist.x>.001)&&immersed==0&&depthReadable!=0){
+        vec3 view=centerView,ray=normalize(mat3(inverseView)*view);
+        if(hasVolumeClouds!=0){
             vec4 layer=sampleCloudLayer(uv,view);
             scene=scene*layer.a+layer.rgb;
         }
-        if(mist.x>.001)scene=driftingMist(scene,inverseView[3].xyz,ray,length(view));
+        if(mist.x>.001)scene=driftingMist(scene,inverseView[3].xyz,ray,centerDist);
         if(hasKilnSmoke!=0){
             vec4 puff=textureLod(kilnSmoke,uv,0.);
             if(puff.a>.001){
                 float depth=textureLod(kilnSmokeDepth,uv,0.).r;
-                float distanceToPuff=length(view)/(-view.z)*linearDepth(depth);
+                float distanceToPuff=centerDist/(-view.z)*linearDepth(depth);
                 vec3 lit=puff.rgb/puff.a;
-                if(cloudMode>=2)lit=marchClouds(lit,inverseView[3].xyz,ray,distanceToPuff,moonDirection,max(daylight,0.),overcast,lightning,skyPigment,windTime);
+                if(hasVolumeClouds!=0)lit=marchClouds(lit,inverseView[3].xyz,ray,distanceToPuff,moonDirection,max(daylight,0.),overcast,lightning,skyPigment,windTime);
                 if(mist.x>.001)lit=driftingMist(lit,inverseView[3].xyz,ray,distanceToPuff);
                 scene=mix(scene,lit,puff.a);
             }
